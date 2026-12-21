@@ -52,6 +52,34 @@ pub struct NodeId(pub String);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgb(pub [f64; 3]);
 
+/// Linear ACEScg (AP1, D60) to linear Rec.709 (sRGB primaries, D65), Bradford-adapted:
+/// the colors glTF, Blender and PNG textures hold.
+pub const AP1_TO_REC709: [[f64; 3]; 3] = [
+    [1.7050509926, -0.6217921206, -0.0832588720],
+    [-0.1302564175, 1.1408047366, -0.0105483191],
+    [-0.0240033568, -0.1289689761, 1.1529723329],
+];
+
+impl Rgb {
+    pub fn to_rec709(self) -> [f64; 3] {
+        AP1_TO_REC709.map(|row| row[0] * self.0[0] + row[1] * self.0[1] + row[2] * self.0[2])
+    }
+
+    /// `AP1_TO_REC709` inverted.
+    pub fn from_rec709(c: [f64; 3]) -> Rgb {
+        let m = &AP1_TO_REC709;
+        let col = |k: usize| [m[0][k], m[1][k], m[2][k]];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        };
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (a, b, d) = (col(0), col(1), col(2));
+        let rows = [cross(b, d), cross(d, a), cross(a, b)];
+        let det = dot(a, rows[0]);
+        Rgb(rows.map(|r| dot(r, c) / det))
+    }
+}
+
 /// Display sRGB, 0..1, applied after the view transform: for screen text.
 #[dsl]
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -3,7 +3,7 @@
 use aes_ir::{Grade, Tonemap};
 use aes_media::Image;
 
-pub(crate) type M3 = [[f64; 3]; 3];
+type M3 = [[f64; 3]; 3];
 
 const AP1_TO_XYZ: M3 = [
     [0.6624541811, 0.1340042065, 0.1561876870],
@@ -18,11 +18,6 @@ const XYZ_TO_AP1: M3 = [
 const BRADFORD: M3 = [[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]];
 const BRADFORD_INV: M3 =
     [[0.9869929, -0.1470543, 0.1599627], [0.4323053, 0.5183603, 0.0492912], [-0.0085287, 0.0400428, 0.9684867]];
-const AP1_TO_REC709: M3 = [
-    [1.7050509926, -0.6217921206, -0.0832588720],
-    [-0.1302564175, 1.1408047366, -0.0105483191],
-    [-0.0240033568, -0.1289689761, 1.1529723329],
-];
 /// ACEScg's white, (1, 1, 1).
 const ACES_WHITE: [f64; 2] = [0.32168, 0.33767];
 const LUMA: [f64; 3] = AP1_TO_XYZ[1];
@@ -41,7 +36,7 @@ const AGX_OUTSET: M3 = [
 ];
 const AGX_EV: [f64; 2] = [-12.47393, 4.026069];
 
-pub(crate) fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
+fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
     m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
 }
 
@@ -71,16 +66,6 @@ fn planck(kelvin: f64) -> [f64; 2] {
 
 fn xyz(xy: [f64; 2]) -> [f64; 3] {
     [xy[0] / xy[1], 1.0, (1.0 - xy[0] - xy[1]) / xy[1]]
-}
-
-/// Linear Rec.709 to ACEScg: `AP1_TO_REC709` inverted.
-pub(crate) fn from_rec709() -> M3 {
-    let m = &AP1_TO_REC709;
-    let col = |k: usize| [m[0][k], m[1][k], m[2][k]];
-    let (a, b, c) = (col(0), col(1), col(2));
-    let rows = [aes_geom::cross(b, c), aes_geom::cross(c, a), aes_geom::cross(a, b)];
-    let det = aes_geom::dot(a, rows[0]);
-    rows.map(|r| r.map(|x| x / det))
 }
 
 /// A blackbody's color in ACEScg, at luminance 1: what a light of `kelvin` emits.
@@ -151,7 +136,7 @@ pub(crate) fn luma(c: [f64; 3]) -> f64 {
 
 /// Display-encoded Rec.709 from ACEScg.
 fn agx(c: [f64; 3], look: Tonemap) -> [f64; 3] {
-    let c = mul(&AGX_INSET, mul(&AP1_TO_REC709, c));
+    let c = mul(&AGX_INSET, mul(&aes_ir::AP1_TO_REC709, c));
     let c = c.map(|v| {
         let x = (v.max(1e-10).log2().clamp(AGX_EV[0], AGX_EV[1]) - AGX_EV[0]) / (AGX_EV[1] - AGX_EV[0]);
         let (x2, x4) = (x * x, x * x * x * x);

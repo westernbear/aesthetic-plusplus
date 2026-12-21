@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use aes_assets::{Kind, Registry};
 use aes_geom::{Transform, add, cross, dot, length, normalize, scale, sub};
-use aes_ir::{LightKind, Material, NodeId, Sky, TexParam};
+use aes_ir::{LightKind, Material, NodeId, Rgb, Sky, TexParam};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
@@ -162,9 +162,8 @@ pub fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u
         Sky::Hdri { key, .. } => {
             let bytes = assets.file(&key.0, Kind::Hdri).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
             let image = hdr::decode(&bytes).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
-            let to_ap1 = grade::from_rec709();
             let (size, pixels) = shrink(image.size, image.pixels);
-            (size, pixels.iter().map(|p| grade::mul(&to_ap1, p.map(f64::from))).collect::<Vec<_>>())
+            (size, pixels.iter().map(|p| Rgb::from_rec709(p.map(f64::from)).0).collect::<Vec<_>>())
         }
         Sky::Flat { color } => ([64, 32], vec![color.0; 64 * 32]),
     };
@@ -438,7 +437,7 @@ impl Table {
             tex[slot / 4][slot % 4] = self.textures.len() as i32;
             self.textures.push(Texture { offset, w, h, scale: t.scale as f32 });
         }
-        let c = |c: aes_ir::Rgb, w: f64| v4(c.0, w);
+        let c = |c: Rgb, w: f64| v4(c.0, w);
         let emission = scale(m.emission_color.0, m.emission_luminance);
         self.materials.push(GpuMaterial {
             v: [
@@ -478,7 +477,6 @@ impl Table {
         }
         let bytes = assets.file(key, Kind::Image).map_err(|e| format!("image `{key}`: {e}"))?;
         let (w, h, px) = png_rgba(&bytes).map_err(|e| format!("image `{key}`: {e}"))?;
-        let to_ap1 = grade::from_rec709();
         let decode = |c: f32| {
             let c = f64::from(c);
             if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -486,7 +484,7 @@ impl Table {
         let offset = self.texels.len() as u32;
         self.texels.extend(px.iter().map(|p| {
             if color {
-                let lin = grade::mul(&to_ap1, [p[0], p[1], p[2]].map(decode));
+                let lin = Rgb::from_rec709([p[0], p[1], p[2]].map(decode)).0;
                 pack([lin[0] as f32, lin[1] as f32, lin[2] as f32, p[3]])
             } else {
                 pack(*p)

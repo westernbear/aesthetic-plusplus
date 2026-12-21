@@ -8,5 +8,14 @@ publish.workspace = true
 [dependencies]
 aes-ir.workspace = true
 aes-dsl.workspace = true
+aes-assets.workspace = true
+aes-geom.workspace = true
+aes-scene.workspace = true
+aes-render.workspace = true
+aes-media.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+aes-dsl.workspace = true

@@ -58,6 +58,27 @@ pub fn euler(xyz: [f64; 3]) -> [f64; 4] {
     mul(q([0.0, 0.0, 1.0], xyz[2]), mul(q([0.0, 1.0, 0.0], xyz[1]), q([1.0, 0.0, 0.0], xyz[0])))
 }
 
+/// The rotation taking +X, +Y and +Z to the orthonormal, right-handed `x`, `y` and `z`
+/// (Shepperd's method).
+pub fn from_axes(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [f64; 4] {
+    let trace = x[0] + y[1] + z[2];
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        [(y[2] - z[1]) / s, (z[0] - x[2]) / s, (x[1] - y[0]) / s, 0.25 * s]
+    } else if x[0] > y[1] && x[0] > z[2] {
+        let s = (1.0 + x[0] - y[1] - z[2]).sqrt() * 2.0;
+        [0.25 * s, (y[0] + x[1]) / s, (z[0] + x[2]) / s, (y[2] - z[1]) / s]
+    } else if y[1] > z[2] {
+        let s = (1.0 + y[1] - x[0] - z[2]).sqrt() * 2.0;
+        [(y[0] + x[1]) / s, 0.25 * s, (z[1] + y[2]) / s, (z[0] - x[2]) / s]
+    } else {
+        let s = (1.0 + z[2] - x[0] - y[1]).sqrt() * 2.0;
+        [(z[0] + x[2]) / s, (z[1] + y[2]) / s, 0.25 * s, (x[1] - y[0]) / s]
+    };
+    let n = q.iter().map(|c| c * c).sum::<f64>().sqrt();
+    q.map(|c| c / n)
+}
+
 pub fn axis_angle(axis: [f64; 3], angle: f64) -> [f64; 4] {
     let (s, c) = (angle / 2.0).sin_cos();
     let a = normalize(axis);

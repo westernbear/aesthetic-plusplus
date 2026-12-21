@@ -3,7 +3,7 @@
 //! ingested like any other file, so a scene never depends on a remote service after ingest.
 
 use aes_ir::schema::{Dsl, Shape, Ty, TypeDef};
-use aes_ir::{Diagnostic, FontKey, HdriKey, ImageKey, MeshKey, NodeKind, Scene};
+use aes_ir::{Diagnostic, FontKey, HdriKey, ImageKey, Material, MeshKey, NodeKind, Rgb, Scene};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -452,6 +452,89 @@ impl Glb {
             })
             .collect();
         self.push("meshes", json!({"primitives": primitives}))
+    }
+
+    /// Adds `m` as glTF 2.0 metallic-roughness, plus the KHR extensions for whatever of
+    /// emission, IOR, transmission, absorption, clearcoat, sheen, specular and thin film
+    /// differs from glTF's defaults, and returns the material index. Colors become linear
+    /// Rec.709; a glass with no depth passes its transmission color as the base color, as
+    /// glTF tints transmission by it.
+    // ponytail: no anisotropy (glTF needs tangents), textures or subsurface.
+    pub fn material(&mut self, m: &Material) -> usize {
+        let rgb = |c: [f64; 3]| Rgb(c).to_rec709().map(|v| v.clamp(0.0, 1.0));
+        let surface_tint = if m.transmission_depth.0 > 0.0 { 0.0 } else { m.transmission_weight };
+        let base: [f64; 3] = std::array::from_fn(|k| {
+            let b = m.base_color.0[k] * m.base_weight;
+            b + (m.transmission_color.0[k] - b) * surface_tint
+        });
+        let [r, g, b] = rgb(base);
+        let mut out = json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [r, g, b, m.geometry_opacity],
+                "metallicFactor": m.base_metalness,
+                "roughnessFactor": m.specular_roughness,
+            },
+            "alphaMode": if m.geometry_opacity < 1.0 { "BLEND" } else { "OPAQUE" },
+            "doubleSided": m.geometry_thin_walled,
+        });
+        let mut ext = serde_json::Map::new();
+        let emission = m.emission_color.to_rec709().map(|v| v.max(0.0) * m.emission_luminance);
+        let peak = emission.iter().copied().fold(0.0, f64::max);
+        if peak > 0.0 {
+            out["emissiveFactor"] = json!(emission.map(|v| v / peak));
+            ext.insert("KHR_materials_emissive_strength".into(), json!({"emissiveStrength": peak}));
+        }
+        if m.specular_ior != 1.5 {
+            ext.insert("KHR_materials_ior".into(), json!({"ior": m.specular_ior}));
+        }
+        if m.transmission_weight > 0.0 {
+            ext.insert("KHR_materials_transmission".into(), json!({"transmissionFactor": m.transmission_weight}));
+        }
+        if m.transmission_weight > 0.0 && m.transmission_depth.0 > 0.0 {
+            let volume = json!({
+                "thicknessFactor": 1.0,
+                "attenuationColor": rgb(m.transmission_color.0),
+                "attenuationDistance": m.transmission_depth.0,
+            });
+            ext.insert("KHR_materials_volume".into(), volume);
+        }
+        if m.coat_weight > 0.0 {
+            let coat = json!({"clearcoatFactor": m.coat_weight, "clearcoatRoughnessFactor": m.coat_roughness});
+            ext.insert("KHR_materials_clearcoat".into(), coat);
+        }
+        if m.fuzz_weight > 0.0 {
+            let sheen = json!({
+                "sheenColorFactor": rgb(m.fuzz_color.0.map(|c| c * m.fuzz_weight)),
+                "sheenRoughnessFactor": m.fuzz_roughness,
+            });
+            ext.insert("KHR_materials_sheen".into(), sheen);
+        }
+        if m.specular_weight != 1.0 || m.specular_color != Rgb([1.0; 3]) {
+            let spec = json!({"specularFactor": m.specular_weight, "specularColorFactor": rgb(m.specular_color.0)});
+            ext.insert("KHR_materials_specular".into(), spec);
+        }
+        if m.thin_film_weight > 0.0 {
+            let nm = m.thin_film_thickness.0 * 1e9;
+            let film = json!({
+                "iridescenceFactor": m.thin_film_weight,
+                "iridescenceIor": m.thin_film_ior,
+                "iridescenceThicknessMinimum": nm,
+                "iridescenceThicknessMaximum": nm,
+            });
+            ext.insert("KHR_materials_iridescence".into(), film);
+        }
+        for name in ext.keys() {
+            let Value::Array(used) = self.json.entry("extensionsUsed").or_insert_with(|| json!([])) else {
+                unreachable!("`extensionsUsed` is only ever an array")
+            };
+            if !used.iter().any(|u| u == name) {
+                used.push(json!(name));
+            }
+        }
+        if !ext.is_empty() {
+            out["extensions"] = Value::Object(ext);
+        }
+        self.push("materials", out)
     }
 
     /// Writes `data` (f32 or u32 words) to the buffer and returns its accessor index.

@@ -202,3 +202,15 @@ fn hangul_with_counters_extrudes_into_one_closed_solid() {
     let s = s.unwrap();
     assert!(s.solid && volume(&s) > 0.0);
 }
+
+#[test]
+fn a_rotation_comes_back_from_the_axes_it_turns_onto() {
+    // Turns whose matrices have each diagonal entry largest, and a positive trace.
+    for xyz in [[0.3, -0.2, 0.1], [3.0, 0.1, 0.2], [0.1, 3.0, 0.2], [0.2, 0.1, 3.0], [2.5, -1.0, 2.0]] {
+        let q = aes_geom::euler(xyz);
+        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| aes_geom::rotate(q, e));
+        let back = aes_geom::from_axes(x, y, z);
+        let same = (0..4).all(|k| (back[k] - q[k]).abs() < 1e-9) || (0..4).all(|k| (back[k] + q[k]).abs() < 1e-9);
+        assert!(same, "{xyz:?}: {q:?} vs {back:?}");
+    }
+}

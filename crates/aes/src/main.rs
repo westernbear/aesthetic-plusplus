@@ -1,8 +1,13 @@
 //! `aes`: the pipeline from the command line. Diagnostics go to stdout as a JSON array
 //! (exit 1); I/O failures go to stderr (exit 2).
 
+use aes_assets::{Glb, Registry};
 use aes_ir::{Diagnostic, Scene, Severity, canonical_json};
+use aes_media::{Codec, Encoder, Image};
+use aes_render::{Gpu, View, draft, grade, production};
+use aes_scene::{Frame, Resolved};
 use clap::{Parser, Subcommand};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -19,21 +24,28 @@ enum Cmd {
     Compile { program: PathBuf },
     /// Check an IR file's structure.
     Validate { ir: PathBuf },
-    /// Render an IR file: draft views, or with --spp a production video.
+    /// Render an IR file: the four draft views of the rest pose as PNGs into the `--out`
+    /// directory, or with --spp a production video (`.mp4` is H.264, `.mov` ProRes 4444).
     Render {
         ir: PathBuf,
         #[arg(long)]
         out: PathBuf,
         #[arg(long)]
         spp: Option<u32>,
+        /// The asset registry.
+        #[arg(long, default_value = "assets")]
+        assets: PathBuf,
     },
     /// Print the nodes and sections that differ between two IR files.
     Diff { before: PathBuf, after: PathBuf },
-    /// Write the resolved scene as glTF.
+    /// Write the resolved rest pose as binary glTF: meshes, materials and the camera.
     Export {
         ir: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// The asset registry.
+        #[arg(long, default_value = "assets")]
+        assets: PathBuf,
     },
     /// Direct a brief (a text file) with the LLM loop.
     Agent { brief: PathBuf },
@@ -55,6 +67,106 @@ fn read_ir(path: &Path) -> Result<Scene, Fail> {
     Scene::from_value(value).map_err(Fail::Found)
 }
 
+fn io<T>(r: std::io::Result<T>, what: &Path) -> Result<T, Fail> {
+    r.map_err(|e| Fail::Io(format!("{}: {e}", what.display())))
+}
+
+/// The scene resolved against the registry at `assets`; its warnings are printed.
+fn resolve(ir: &Path, assets: &Path) -> Result<(Resolved, Registry), Fail> {
+    let scene = read_ir(ir)?;
+    let registry = io(Registry::open(assets), assets)?;
+    let mut found = vec![];
+    let resolved = aes_scene::resolve(&scene, &registry, &mut found).ok_or_else(|| Fail::Found(found.clone()))?;
+    if !found.is_empty() {
+        println!("{}", serde_json::to_string(&found).expect("diagnostics serialize"));
+    }
+    Ok((resolved, registry))
+}
+
+/// Draft views are this wide, at the output's aspect.
+const DRAFT_WIDTH: u32 = 960;
+
+fn render(scene: &Resolved, registry: &Registry, out: &Path, spp: Option<u32>) -> Result<(), Fail> {
+    let gpu = Gpu::new().map_err(Fail::Io)?;
+    let look = &scene.scene.look;
+    let overlay = |image: &mut Image, frame: &Frame| {
+        let pairs: Vec<_> = scene.scene.overlays.iter().map(|o| (o, &frame.overlays[&o.id])).collect();
+        io(aes_media::draw(image, &pairs, registry), out)
+    };
+    let Some(spp) = spp else {
+        io(std::fs::create_dir_all(out), out)?;
+        let [w, h] = scene.scene.output.resolution;
+        let size = [DRAFT_WIDTH, (DRAFT_WIDTH * h / w).max(1)];
+        let frame = scene.rest_frame();
+        for (view, name) in [(View::Camera, "camera"), (View::Front, "front"), (View::Side, "side"), (View::Top, "top")]
+        {
+            let mut image = grade(&draft(&gpu, scene, &frame, view, size).color, &look.grade, 0);
+            if view == View::Camera {
+                overlay(&mut image, &frame)?;
+            }
+            let path = out.join(format!("{name}.png"));
+            io(write_png(&path, &image), &path)?;
+        }
+        return Ok(());
+    };
+    let codec = match out.extension().and_then(|e| e.to_str()) {
+        Some("mp4") => Codec::H264,
+        Some("mov") => Codec::ProRes4444,
+        _ => return Err(Fail::Io(format!("{}: a video ends in .mp4 or .mov", out.display()))),
+    };
+    let output = &scene.scene.output;
+    let frames = ((scene.duration * f64::from(output.fps)).ceil() as u64).max(1);
+    let mut encoder = io(Encoder::start(out, codec, output.fps, output.resolution), out)?;
+    for i in 0..frames {
+        let t = i as f64 / f64::from(output.fps);
+        let mut image = grade(&production(&gpu, scene, registry, t, spp).map_err(Fail::Io)?, &look.grade, i);
+        overlay(&mut image, &scene.at(t))?;
+        io(encoder.push(&image), out)?;
+        eprintln!("frame {}/{frames}", i + 1);
+    }
+    io(encoder.finish(), out)
+}
+
+/// 8-bit RGBA from display-encoded pixels.
+fn write_png(path: &Path, image: &Image) -> std::io::Result<()> {
+    let mut encoder = png::Encoder::new(std::fs::File::create(path)?, image.size[0], image.size[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    let bytes: Vec<u8> = image.pixels.iter().flatten().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    encoder.write_header()?.write_image_data(&bytes).map_err(std::io::Error::other)
+}
+
+/// The rest pose: a node a mesh with its materials, and the camera (looking down its -Z).
+// ponytail: no lights, motion or text; KHR_lights_punctual has no area lights.
+fn export(scene: &Resolved) -> Vec<u8> {
+    let mut glb = Glb::default();
+    let frame = scene.rest_frame();
+    let mut roots = vec![];
+    for (id, (pose, _)) in &frame.nodes {
+        let shape = &scene.shapes[id];
+        if shape.mesh.triangles.is_empty() {
+            continue;
+        }
+        let materials: Vec<usize> = shape.materials.iter().map(|m| glb.material(m)).collect();
+        let mesh = glb.mesh(&shape.mesh, Some(&materials));
+        let node = json!({
+            "name": id.0, "mesh": mesh,
+            "translation": pose.translation, "rotation": pose.rotation, "scale": [pose.scale, pose.scale, pose.scale],
+        });
+        roots.push(glb.push("nodes", node));
+    }
+    let cam = &frame.camera;
+    let [w, h] = scene.scene.output.resolution.map(f64::from);
+    let tan_v = aes_ir::SENSOR / (2.0 * cam.lens) * h / w;
+    let perspective = json!({"yfov": 2.0 * tan_v.atan(), "aspectRatio": w / h, "znear": 0.01});
+    let camera = glb.push("cameras", json!({"type": "perspective", "perspective": perspective}));
+    let (r, u, f) = cam.basis();
+    let rotation = aes_geom::from_axes(r, u, aes_geom::scale(f, -1.0));
+    let node = json!({"name": scene.scene.camera.id.0, "camera": camera, "translation": cam.eye, "rotation": rotation});
+    roots.push(glb.push("nodes", node));
+    glb.push("scenes", json!({"nodes": roots}));
+    glb.finish()
+}
+
 fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Compile { program } => {
@@ -73,8 +185,14 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
                 println!("{key}");
             }
         }
-        Cmd::Render { .. } => todo!("resolve; draft views, or production frames -> grade -> overlays -> Encoder"),
-        Cmd::Export { .. } => todo!("resolve; write the rest pose as glTF"),
+        Cmd::Render { ir, out, spp, assets } => {
+            let (scene, registry) = resolve(&ir, &assets)?;
+            render(&scene, &registry, &out, spp)?;
+        }
+        Cmd::Export { ir, out, assets } => {
+            let (scene, _) = resolve(&ir, &assets)?;
+            io(std::fs::write(&out, export(&scene)), &out)?;
+        }
         Cmd::Agent { .. } => todo!("Anthropic::from_env; aes_agent::direct with DslEngine and an Engine"),
         Cmd::Eval { .. } => todo!("each brief under both backends with equal budgets; aes_agent::metrics"),
     }
