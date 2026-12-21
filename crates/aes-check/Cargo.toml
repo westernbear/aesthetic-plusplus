@@ -10,4 +10,4 @@ aes-ir.workspace = true
 aes-assets.workspace = true
 aes-scene.workspace = true
 aes-render.workspace = true
-# ponytail: add parry3d when implementing.
+# ponytail: add parry3d-f64 when implementing.

@@ -35,7 +35,7 @@ xtask            cargo xtask gen: docs/errors.md
 Every stage that can tell the LLM something owns its diagnostic codes, declared with
 `aes_ir::codes!`. `docs/errors.md` is generated from those declarations.
 
-Heavy dependencies (manifold3d, parry3d, wgpu, OIDN, parley, vello_cpu, glTF) are
+Heavy dependencies (manifold3d, parry3d-f64, wgpu, OIDN, parley, vello_cpu, glTF) are
 not in the skeleton yet. Each crate's `Cargo.toml` names the ones to add when it is
 implemented, with a version where one is already known to matter.
 
@@ -203,3 +203,9 @@ follows.
 | parley 0.14 for screen text | parley 0.13 with `parlance` held at 0.1.1, both without system fonts | parley 0.14 and parlance 0.1.2 need rustc 1.96; the toolchain here is 1.95. Only registry fonts, so a render never depends on the machine's fonts. |
 | Slots and safe areas, each stage on its own | `aes_ir::Slot::anchor`, `TITLE_SAFE` (90 %) and `ACTION_SAFE` (93 %, SMPTE ST 2046-1) | Layout, the Frame constraint and the composition and text checks must agree on where a slot is. |
 | `Encoder` writes the codec's defaults | ffmpeg reads planar float (`gbrapf32le`) and writes BT.709, matrix and tags | ffmpeg has no packed float RGBA input, and untagged H.264 decodes with BT.601 in most players. |
+| `aes_scene::Transform` | `aes_scene` re-exports `aes_geom::Transform` | Seating (`aes_geom::seat`) and CSG already pose with it; two types for one transform would need conversions at every call. |
+| parry3d (f32) for scene queries | `parry3d-f64`; the solver measures gaps between convex hulls with GJK, rays and seats use the real triangles | Positions are f64 throughout. Exact gaps from manifold took seconds per objective evaluation; hulls read a node inside another's concavity as touching, and the checks measure real gaps. |
+| Soft constraints by one optimizer | Nelder–Mead from fixed defaults (azimuth 0, elevation 10°, the distance where the target fills half the frame height, offsets 0, yaw 0) for 100 steps per variable, restarted 4 times from its best point; penalties are dimensionless (misses over 1 cm, 2 % of the frame, 5 % of a size), with a weak pull to the defaults | Same input, same result, with no seed. One local search can miss a feasible but distant arrangement; SLV004 then names the constraints. |
+| Depth bands | Fore is at least 10 % nearer than the camera target's center, back 10 % farther, mid between | At 20 %, the shipped `headphones_orbit` (a floor-standing orb at bottom left in front of a framed subject) had no solution: at 12° elevation such a node is at most about 16 % nearer. |
+| What a group is seen and seated as | Its members placed with `at` (or not placed), merged in the group's frame | A group has no geometry of its own; members seated on something else move with that support, not the group. |
+| Pivot for `turn`, `pop` and `keys` scale | Where the node touches its support (the middle of its extreme against the surface), else its origin | A popping or turning product stays on its pedestal. |

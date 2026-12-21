@@ -64,3 +64,12 @@ impl Collider {
         self.0.volume()
     }
 }
+
+impl Collider {
+    /// The vertices of its convex hull: what bounds its silhouette from any view.
+    pub fn hull_points(&self) -> Vec<[f64; 3]> {
+        let gl = self.0.hull().to_meshgl();
+        let np = gl.num_prop();
+        gl.vert_properties().chunks_exact(np).map(|p| [p[0], p[1], p[2]].map(f64::from)).collect()
+    }
+}

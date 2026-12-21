@@ -10,4 +10,7 @@ aes-ir.workspace = true
 aes-geom.workspace = true
 aes-assets.workspace = true
 aes-media.workspace = true
-# ponytail: add parry3d (signed distance, ray casts) when implementing.
+parry3d-f64.workspace = true
+
+[dev-dependencies]
+aes-dsl.workspace = true
