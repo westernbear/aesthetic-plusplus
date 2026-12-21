@@ -9,3 +9,7 @@ publish.workspace = true
 aes-ir.workspace = true
 aes-assets.workspace = true
 manifold3d.workspace = true
+skrifa.workspace = true
+
+[dev-dependencies]
+aes-dsl.workspace = true
