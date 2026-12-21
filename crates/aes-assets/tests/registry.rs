@@ -1,0 +1,131 @@
+mod mock;
+
+use aes_assets::{Asset, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb};
+use aes_ir::Scene;
+use std::path::PathBuf;
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("aes-assets-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+/// One triangle in the XZ plane at height `y`, its vertices offset by `x`.
+fn tri(mesh: &mut TriMesh, x: f32, y: f32) {
+    let base = mesh.positions.len() as u32;
+    mesh.positions.extend([[x, y, 0.0], [x + 1.0, y, 0.0], [x, y, 1.0]]);
+    mesh.normals.extend([[0.0, 1.0, 0.0]; 3]);
+    mesh.triangles.push([base, base + 1, base + 2]);
+    mesh.parts.push(0);
+}
+
+fn mesh_asset(parts: &[&str]) -> Asset {
+    Asset {
+        kind: Kind::Mesh,
+        license: License::Cc0,
+        source: "test".into(),
+        parts: parts.iter().map(|p| p.to_string()).collect(),
+    }
+}
+
+#[test]
+fn parts_are_connected_components_numbered_by_lowest_vertex() {
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 5.0, 0.0); // alone
+    tri(&mut mesh, 0.0, 0.0);
+    tri(&mut mesh, 1.0, 0.0); // shares the position (1, 0, 0) with the one before
+    let root = temp("parts");
+    let mut reg = Registry::open(&root).unwrap();
+    reg.ingest("thing", &write_glb(&mesh), mesh_asset(&["lone", "pair"])).unwrap();
+
+    let reopened = Registry::open(&root).unwrap();
+    let got = reopened.mesh("thing").unwrap();
+    assert_eq!(got.parts, ["lone", "pair"]);
+    assert_eq!(got.mesh.parts, [0, 1, 1]);
+    assert_eq!(got.mesh.triangles.len(), 3);
+}
+
+#[test]
+fn a_pinned_file_that_changed_does_not_load() {
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    let root = temp("tamper");
+    let mut reg = Registry::open(&root).unwrap();
+    reg.ingest("thing", &write_glb(&mesh), mesh_asset(&[])).unwrap();
+    let file = root.join(&reg.entries["thing"].hash);
+    let mut bytes = std::fs::read(&file).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(reg.mesh("thing").unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_part_list_that_does_not_match_the_mesh_is_refused() {
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    let mut reg = Registry::open(&temp("count")).unwrap();
+    reg.ingest("thing", &write_glb(&mesh), mesh_asset(&["a", "b"])).unwrap();
+    assert!(reg.mesh("thing").is_err());
+}
+
+#[test]
+fn ofl_is_for_fonts_only() {
+    let mut reg = Registry::open(&temp("ofl")).unwrap();
+    let asset = Asset { license: License::Ofl { credit: "x".into() }, ..mesh_asset(&[]) };
+    assert!(reg.ingest("thing", b"x", asset).is_err());
+    assert!(reg.entries.is_empty());
+}
+
+#[test]
+fn check_names_each_missing_key_and_part_where_it_is_used() {
+    let golden = include_str!("../../../examples/golden/serum_reveal.json");
+    let scene = Scene::from_value(serde_json::from_str(golden).unwrap()).unwrap();
+    let mut reg = Registry::open(&temp("check")).unwrap();
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    tri(&mut mesh, 5.0, 0.0);
+    reg.ingest("serum_bottle", &write_glb(&mesh), mesh_asset(&["glass", "cap"])).unwrap();
+
+    let found: Vec<(String, Option<String>, Option<String>)> =
+        reg.check(&scene).into_iter().map(|d| (d.code, d.at, d.actual)).collect();
+    assert_eq!(
+        found,
+        [
+            ("AST001".into(), Some("#look".into()), Some("nothing".into())),
+            ("AST002".into(), Some("hero".into()), Some("liquid".into())),
+        ]
+    );
+}
+
+#[test]
+fn tripo_sends_the_pinned_model_and_seed_then_downloads_the_result() {
+    let (base, seen) = mock::serve(3, |req, base| match req.path.as_str() {
+        "/generation/image-to-model" => (200, "application/json", br#"{"code":0,"data":{"task_id":"t1"}}"#.to_vec()),
+        "/tasks/t1" => {
+            let body = format!(r#"{{"code":0,"data":{{"status":"success","output":{{"model_url":"{base}/m.glb"}}}}}}"#);
+            (200, "application/json", body.into_bytes())
+        }
+        _ => (200, "model/gltf-binary", b"GLB".to_vec()),
+    });
+    let tripo = Tripo { api_key: "k".into(), base_url: base };
+    assert_eq!(tripo.generate(b"PNG", 7).unwrap(), b"GLB");
+
+    let create = seen.recv().unwrap();
+    assert_eq!(create.header("authorization"), Some("Bearer k"));
+    let body = create.json();
+    assert_eq!(body["model"], TRIPO_MODEL);
+    assert_eq!(body["model_seed"], 7);
+    assert_eq!(body["input"], "data:image/png;base64,UE5H");
+    assert_eq!(seen.recv().unwrap().method, "GET");
+}
+
+#[test]
+fn meshy_reports_a_failed_task() {
+    let (base, _seen) = mock::serve(2, |req, _| match req.path.as_str() {
+        "/image-to-3d" => (202, "application/json", br#"{"id":"m1"}"#.to_vec()),
+        _ => (200, "application/json", br#"{"id":"m1","status":"FAILED"}"#.to_vec()),
+    });
+    let meshy = Meshy { api_key: "k".into(), base_url: base };
+    let err = meshy.generate(b"PNG", 0).unwrap_err();
+    assert!(err.to_string().contains("m1"), "{err}");
+}

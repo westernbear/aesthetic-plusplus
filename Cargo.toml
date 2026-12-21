@@ -28,5 +28,18 @@ syn = { version = "2", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
 
-# ponytail: heavy engine dependencies are not in the skeleton; each crate's Cargo.toml
-# names the ones to pin when it is implemented.
+# 0.5 moved to manifold 4.0, whose API broke on 2026-12-09; 0.4.2 is the last on manifold 3.5.
+# No `parallel`: TBB would make CSG face order depend on thread timing.
+manifold3d = { version = "=0.4.2", default-features = false }
+parry3d = "0.31"
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extensions", "extras"] }
+wgpu = "31"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+parley = "0.14"
+vello_cpu = "0.5"
+skrifa = "0.50"
+ureq = { version = "3", features = ["json"] }
+base64 = "0.22"
+png = "0.18"
+oidn = "2.5"
