@@ -28,6 +28,9 @@ pub mod syntax;
 pub mod ty;
 lalrpop_util::lalrpop_mod!(#[allow(clippy::all, dead_code, unused)] pub parser, "/parser.rs");
 use aes_ir::{Diagnostic, Scene, Severity};
+/// How deep a value, and so its type, may nest. `check` refuses a deeper type and `eval` a
+/// deeper value, so comparing, lowering and dropping one recurse this deep at most.
+pub const MAX_NESTING: u32 = 100;
 use prelude::Prelude;
 aes_ir::codes! {
     TYPE_ERROR = "DSL001" Error "Type error" "Match the signatures in the language reference; units are cm(), deg(), s() calls.";
@@ -38,9 +41,28 @@ aes_ir::codes! {
     NON_FINITE = "DSL006" Error "NaN or infinite number" "Check divisions and math calls; every number must be finite.";
     SYNTAX_ERROR = "DSL007" Error "Syntax error" "Use only the constructs the language has; the message names the one that is not.";
 }
+/// The longest program `compile` takes. The nesting limits bound how deep one line can make a
+/// stage recurse; this bounds what a program's length adds (a chain of classes, of function
+/// defaults), and how long checking can take.
+const MAX_SOURCE: usize = 32 << 10;
+/// `compile` runs on a thread of its own with this stack, enough for the deepest recursion the
+/// limits allow, whatever the caller's stack.
+const STACK: usize = 256 << 20;
+
 /// Compiles a program: `lex`, `parse`, `check`, `lower`, then `Scene::from_value` (`IR005`,
 /// `IR006`) and `Scene::validate`, with `locate` giving the findings that have no line one.
 pub fn compile(source: &str) -> Result<Scene, Vec<Diagnostic>> {
+    if source.len() > MAX_SOURCE {
+        let message = format!("the program is {} bytes; the limit is {MAX_SOURCE}", source.len());
+        return Err(vec![Diagnostic::new(&LIMIT_EXCEEDED, None, message)]);
+    }
+    std::thread::scope(|s| {
+        let stages = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, || stages(source));
+        stages.expect("a thread can start").join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn stages(source: &str) -> Result<Scene, Vec<Diagnostic>> {
     let prelude = Prelude::load()?;
     let main = parse::parse(&lex::lex(source)?, source)?;
     let mut found = match lower::lower(&check::check(&main, &prelude, source)?, source).map(Scene::from_value) {

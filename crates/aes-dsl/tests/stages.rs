@@ -16,7 +16,12 @@ fn syntax(source: &str) -> Vec<(u32, String)> {
 
 #[test]
 fn syntax_errors_name_the_construct_and_its_line() {
+    let deep = format!("x = {}\n", vec!["1"; 101].join(" + "));
+    let blocks =
+        (0..101).map(|i| format!("{}if True:\n", " ".repeat(i))).collect::<String>() + &" ".repeat(101) + "x = 1\n";
     let rows: &[(&str, &[(u32, &str)])] = &[
+        (&deep, &[(1, "nests more than 100 deep")]),
+        (&blocks, &[(102, "blocks nest more than 100 deep")]),
         ("while True:\n    x = 1\n", &[(1, "`while`")]),
         ("x = lambda: 1\n", &[(1, "`lambda`")]),
         ("x += 1\n", &[(1, "augmented assignment")]),
@@ -102,7 +107,19 @@ type Rows<'a> = &'a [(&'a str, &'a [(&'a str, u32, &'a str)])];
 
 #[test]
 fn the_checker_applies_each_rule_at_its_line() {
+    let deep = "x = ()\n".to_string() + &"x = (x,)\n".repeat(100);
+    let doubling = "x = (1,)\n".to_string() + &"x = (x, x)\n".repeat(9);
+    let generic =
+        format!("def f[T](x: T) -> tuple[T, T]:\n    return (x, x)\ny = {}1{}\n", "f(".repeat(9), ")".repeat(9));
+    let chain = (1..70).map(|i| format!("def f{i}():\n    return f{}()\n", i - 1)).collect::<String>();
+    let chain = format!("def f0() -> int:\n    return 1\n{chain}x: int = f69()\n");
     let rows: Rows = &[
+        // Types kept in names, returns and call results are bounded.
+        (&deep, &[("DSL004", 101, "nested 101 deep")]),
+        (&doubling, &[("DSL004", 10, "1535 parts")]),
+        (&generic, &[("DSL004", 3, "1023 parts")]),
+        // A call past the nesting of inferred bodies is `Any`, which the annotation accepts.
+        (&chain, &[]),
         // §5.2 assignability
         ("x: float = 1\n", &[]),
         ("x: int = 1.5\n", &[("DSL001", 1, "expected `int`, found `float`")]),
@@ -209,6 +226,10 @@ fn operators_follow_python() {
 
 #[test]
 fn running_reports_the_error_and_the_program_line() {
+    let nesting = format!("x = ()\nfor c in \"{}\":\n    x = (x,)\n", "a".repeat(101));
+    let sharing = format!("x = (1,)\nfor c in \"{}\":\n    x = (x, x)\n", "a".repeat(25));
+    let long = format!("#{}\n", "x".repeat(40_000));
+    let doubling = "x = [1]\n".to_string() + &"x = x + x\n".repeat(20);
     let rows: &[(&str, &str, Option<u32>, &str)] = &[
         ("x = 1 / 0\n", "DSL003", Some(1), "ZeroDivisionError"),
         ("x = 0.0 ** -1\n", "DSL003", Some(1), "ZeroDivisionError"),
@@ -225,19 +246,30 @@ fn running_reports_the_error_and_the_program_line() {
             Some(2),
             "ValueError: expected #rrggbb",
         ),
-        ("def f(n: int) -> int:\n    return f(n + 1)\nx = f(0)\n", "DSL004", Some(2), "calls nest"),
+        ("def f(n: int) -> int:\n    return f(n + 1)\nx = f(0)\n", "DSL004", Some(2), "calls and generators nest"),
+        (
+            "def h() -> bool:\n    return all(g)\ng = (y for x in [1] for y in [h()])\nok = h()\n",
+            "DSL004",
+            Some(2),
+            "calls and generators nest",
+        ),
+        (&nesting, "DSL004", Some(3), "nests more than 100 deep"),
+        (&sharing, "DSL004", Some(3), "written out"),
+        // A dict's keys are found by a scan, so building one costs steps per key it holds.
+        (
+            "s = \"abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMN\"\nd = {(a, b): 1 for a in s for b in s}\n",
+            "DSL004",
+            Some(2),
+            "steps",
+        ),
+        (&long, "DSL004", None, "the program is"),
         (
             "def f(n: int) -> int:\n    return 0 if n == 0 else f(n - 1) + f(n - 1)\nx = f(40)\n",
             "DSL004",
             Some(2),
             "steps",
         ),
-        (
-            "t = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)\nx = [a for a in t for b in t for c in t for d in t for e in t for f in t for g in t]\n",
-            "DSL004",
-            Some(2),
-            "elements",
-        ),
+        (&doubling, "DSL004", Some(20), "elements"),
         ("x = 1\n", "DSL005", None, "no module-level `scene`"),
         ("scene = 1\n", "DSL005", None, "`scene` is int"),
         (

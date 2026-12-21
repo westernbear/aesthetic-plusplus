@@ -3,6 +3,10 @@ use crate::syntax::{ExprKind, Span, Spanned, TokenKind};
 use aes_ir::Diagnostic;
 use logos::Logos;
 
+/// How many blocks may be open at once. Checking and running a block recurse into it, so
+/// this and `parse::MAX_DEPTH` bound how deep a program can make them recurse.
+pub const MAX_BLOCKS: usize = 100;
+
 /// Source text to tokens (`docs/frontend-spec.md` §2): the logos tokens with the hidden
 /// channel dropped, `Newline` only where a logical line ends, `Indent`/`Dedent` from the
 /// leading spaces, strings decoded, numbers checked. Syntax errors are `DSL007`; the lexer
@@ -97,6 +101,9 @@ pub fn lex(source: &str) -> Result<Vec<Spanned<TokenKind>>, Vec<Diagnostic>> {
             let top = *indents.last().expect("the stack holds level 0");
             if width > top {
                 indents.push(width);
+                if indents.len() > MAX_BLOCKS + 1 {
+                    error(ws, format!("blocks nest more than {MAX_BLOCKS} deep; move the inner ones into a function"));
+                }
                 out.push(Spanned { span: ws, value: TokenKind::Indent });
             }
             while width < *indents.last().expect("the stack holds level 0") {

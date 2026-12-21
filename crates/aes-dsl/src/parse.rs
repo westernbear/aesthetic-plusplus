@@ -131,8 +131,21 @@ pub enum Arg {
     DoubleStar(Span),
 }
 
-pub fn expr(l: usize, kind: ExprKind, r: usize) -> Expr {
-    Expr { span: Span::from((l, r)), kind }
+/// How deep an expression may nest. Checking and running it recurse once per level, so this
+/// and `lex::MAX_BLOCKS` bound how deep a program can make them recurse.
+pub const MAX_DEPTH: u32 = 100;
+
+/// An expression, or a stand-in reported as too deep: it is refused while it is built, so no
+/// tree deeper than `MAX_DEPTH` exists, not even one the parser drops while recovering.
+pub fn expr(errors: &mut Vec<Spanned<String>>, l: usize, kind: ExprKind, r: usize) -> Expr {
+    let span = Span::from((l, r));
+    let depth = 1 + kind.parts().iter().map(|e| e.depth).max().unwrap_or(0);
+    if depth > MAX_DEPTH {
+        let message = format!("this expression nests more than {MAX_DEPTH} deep; name some of its parts");
+        errors.push(Spanned { span, value: message });
+        return Expr { span, kind: ExprKind::None, depth: 1 };
+    }
+    Expr { span, kind, depth }
 }
 
 pub fn stmt(l: usize, kind: StmtKind, r: usize) -> Stmt {
@@ -142,7 +155,7 @@ pub fn stmt(l: usize, kind: StmtKind, r: usize) -> Stmt {
 /// Reports a construct outside the language and stands in for it.
 pub fn not_in(errors: &mut Vec<Spanned<String>>, l: usize, r: usize, message: &str) -> Expr {
     errors.push(Spanned { span: Span::from((l, r)), value: message.into() });
-    expr(l, ExprKind::None, r)
+    expr(errors, l, ExprKind::None, r)
 }
 
 pub fn not_in_stmt(errors: &mut Vec<Spanned<String>>, l: usize, r: usize, message: &str) -> Stmt {
@@ -168,7 +181,7 @@ pub fn sequence(
         }
         return e;
     }
-    expr(l, ExprKind::Tuple(items), r)
+    expr(errors, l, ExprKind::Tuple(items), r)
 }
 
 /// What can be assigned to: a name, or a tuple of targets (a list of targets becomes one).
@@ -178,7 +191,7 @@ pub fn target(errors: &mut Vec<Spanned<String>>, e: Expr) -> Expr {
         ExprKind::Name(_) => e,
         ExprKind::Tuple(items) | ExprKind::List(items) => {
             let items = items.into_iter().map(|t| target(errors, t)).collect();
-            Expr { span: e.span, kind: ExprKind::Tuple(items) }
+            Expr { span: e.span, kind: ExprKind::Tuple(items), depth: e.depth }
         }
         ExprKind::Starred(_) => {
             not_in(errors, l, r, "a starred target is not in the language; index the tuple instead")
@@ -246,5 +259,5 @@ pub fn call(errors: &mut Vec<Spanned<String>>, l: usize, func: Expr, items: Vec<
             }),
         }
     }
-    expr(l, ExprKind::Call { func: Box::new(func), args, keywords }, r)
+    expr(errors, l, ExprKind::Call { func: Box::new(func), args, keywords }, r)
 }

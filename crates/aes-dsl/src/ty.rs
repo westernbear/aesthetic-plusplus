@@ -67,6 +67,21 @@ pub enum Ty {
     Module(Rc<str>),
 }
 
+impl Ty {
+    /// How many types this one is made of, itself included, and how deep they nest.
+    pub fn measure(&self) -> (usize, u32) {
+        use Ty::*;
+        let parts: Vec<&Ty> = match self {
+            Tuple(ts) | Union(ts) => ts.iter().collect(),
+            TupleOf(t) | Seq(t) | List(t) | Gen(t) | TypeOf(t) | Method(_, t) => vec![t],
+            Dict(k, v) => vec![k, v],
+            Any | Never | None | Bool | Int | Float | Str | Lit(_) | Native(_) | Inst(_) | Param(_) | SequenceForm
+            | Func(_) | Builtin(_) | Math(_) | Exception(_) | Module(_) => vec![],
+        };
+        parts.iter().map(|t| t.measure()).fold((1, 1), |(size, depth), (s, d)| (size + s, depth.max(d + 1)))
+    }
+}
+
 pub struct ClassInfo {
     pub name: String,
     /// The native whose fields the class has; `None` for a class with no native base.

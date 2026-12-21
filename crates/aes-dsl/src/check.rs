@@ -5,11 +5,21 @@ use crate::native::{self, Kind};
 use crate::prelude::{self, Prelude};
 use crate::syntax::{ComprehensionKind, Expr, ExprKind, FunctionDef, Module, ParamKind, Span, Stmt, StmtKind};
 use crate::ty::{ClassId, ClassInfo, NativeType, ParamInfo, Ty, Types, union};
-use crate::{FORBIDDEN_IMPORT, SYNTAX_ERROR, TYPE_ERROR};
+use crate::{FORBIDDEN_IMPORT, LIMIT_EXCEEDED, MAX_NESTING, SYNTAX_ERROR, TYPE_ERROR};
 use aes_ir::schema::Field;
 use aes_ir::{Code, Diagnostic};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
+
+/// The most parts a type kept in a name, a return or a call result may have. Without a bound,
+/// `x = (x, x)` doubles a type on each line, and a generic `f(f(f(x)))` on each call.
+const MAX_TYPE_SIZE: usize = 1000;
+/// Bodies checked at once. A call to a function whose body is not checked yet checks it first,
+/// so a chain of such calls nests.
+const MAX_INFERRING: usize = 64;
+/// Findings that get a "did you mean" hint. Finding one compares the name with every candidate,
+/// so a program of unknown names would otherwise cost names times candidates.
+const MAX_HINTS: usize = 20;
 
 /// A program that passed every static check.
 pub struct Checked<'a> {
@@ -26,6 +36,7 @@ pub fn check<'a>(main: &'a Module, prelude: &'a Prelude, source: &'a str) -> Res
         types: Types::default(),
         modules: HashMap::new(),
         funcs: vec![],
+        hinted: 0,
         frames: vec![],
         place: Place { module: "__main__".into(), source, main: true },
         findings: vec![],
@@ -44,6 +55,8 @@ struct Checker<'a> {
     /// Each module imported so far and what it exports; `None` while it loads.
     modules: HashMap<String, Option<HashMap<String, Ty>>>,
     funcs: Vec<Func<'a>>,
+    /// Findings given a "did you mean" hint so far.
+    hinted: usize,
     /// The function bodies being checked, innermost last.
     frames: Vec<Frame>,
     /// The module being checked.
@@ -142,6 +155,28 @@ impl<'a> Checker<'a> {
         let d = self.error(span, format!("expected `{want}`, found `{got}`"));
         d.expected = Some(want);
         d.actual = Some(got);
+    }
+
+    /// `t`, or `Any` with a finding when it is too large or too deep to keep.
+    fn kept(&mut self, span: Span, t: Ty) -> Ty {
+        let (size, depth) = t.measure();
+        if size <= MAX_TYPE_SIZE && depth <= MAX_NESTING {
+            return t;
+        }
+        let message = format!(
+            "this type has {size} parts nested {depth} deep; the limits are {MAX_TYPE_SIZE} parts and {MAX_NESTING} deep"
+        );
+        self.report(span, &LIMIT_EXCEEDED, message);
+        Ty::Any
+    }
+
+    /// The candidate closest to `name`, while hints are left.
+    fn near<'n>(&mut self, name: &str, candidates: impl IntoIterator<Item = &'n str>) -> Option<String> {
+        self.hinted += 1;
+        if self.hinted > MAX_HINTS {
+            return None;
+        }
+        closest(name, candidates).map(String::from)
     }
 
     /// A finding about a name that does not exist, with the nearest one that does as the hint.
@@ -374,6 +409,7 @@ impl<'a> Checker<'a> {
     fn bind(&mut self, env: &mut Env, target: &Expr, t: Ty) {
         match &target.kind {
             ExprKind::Name(n) => {
+                let t = self.kept(target.span, t);
                 env.names.insert(n.clone(), t);
             }
             ExprKind::Tuple(targets) => {
@@ -446,7 +482,8 @@ impl<'a> Checker<'a> {
                 if !ends {
                     seen.push(Ty::None);
                 }
-                self.types.join_all(seen)
+                let joined = self.types.join_all(seen);
+                self.kept(span, joined)
             }
         };
         self.funcs[id].body = Body::Done(ret.clone());
@@ -461,13 +498,14 @@ impl<'a> Checker<'a> {
         }
         match &f.body {
             Body::Done(t) => t.clone(),
-            // ponytail: a recursive call of a function with no return annotation is `Any`.
-            Body::Checking => Ty::Any,
             // Called before its module ends: the body sees the module's names so far.
-            Body::Unchecked => {
+            Body::Unchecked if self.frames.len() < MAX_INFERRING => {
                 let globals = env.globals.clone().unwrap_or_else(|| Rc::new(env.names.clone()));
                 self.body(id, globals)
             }
+            // ponytail: a recursive call of a function with no return annotation is `Any`, and so
+            // is a call nested past MAX_INFERRING others; their bodies are still checked later.
+            Body::Checking | Body::Unchecked => Ty::Any,
         }
     }
 
@@ -684,7 +722,7 @@ impl<'a> Checker<'a> {
             return Ty::Builtin(b);
         }
         let known = env.names.keys().chain(env.globals.iter().flat_map(|g| g.keys())).map(String::as_str);
-        let near = closest(n, known.chain(builtins::BUILTINS.iter().map(|(b, _)| *b))).map(String::from);
+        let near = self.near(n, known.chain(builtins::BUILTINS.iter().map(|(b, _)| *b)));
         self.unknown(span, format!("unknown name `{n}`"), near.as_deref());
         Ty::Any
     }
@@ -920,7 +958,7 @@ impl<'a> Checker<'a> {
             Ty::Module(m) => self.exports(m).into_iter().map(String::from).collect(),
             _ => self.class_of(t).map_or(vec![], |c| self.types.fields(c).iter().map(|f| f.name.to_string()).collect()),
         };
-        let near = closest(name, candidates.iter().map(String::as_str)).map(String::from);
+        let near = self.near(name, candidates.iter().map(String::as_str));
         let shown = self.types.show(t);
         self.unknown(span, format!("`{shown}` has no attribute `{name}`"), near.as_deref());
         Ty::Any
@@ -983,8 +1021,8 @@ impl<'a> Checker<'a> {
         let (binds, types) = self.arguments(env, call, &signature, args, keywords);
         match f {
             Ty::Func(id) => {
-                let ret = self.returns(id, env);
-                subst(&ret, &binds)
+                let ret = subst(&self.returns(id, env), &binds);
+                self.kept(call.span, ret)
             }
             Ty::TypeOf(t) => *t,
             Ty::Builtin(b) => {
@@ -1125,7 +1163,7 @@ impl<'a> Checker<'a> {
                 Some(i) => given[i].push((v, false)),
                 None => {
                     let names = params.iter().filter(|p| p.kind != ParamKind::VarArgs).map(|p| p.name.as_str());
-                    let near = closest(k, names).map(String::from);
+                    let near = self.near(k, names);
                     self.unknown(v.span, format!("`{}` has no parameter `{k}`", sig.name), near.as_deref());
                     self.expr(env, v, None);
                 }

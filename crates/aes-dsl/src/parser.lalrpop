@@ -745,7 +745,7 @@ Expressions: Expr = {
 Expression: Expr = {
     <l:@L> <body:Disjunction> <c:("if" <Disjunction> "else" <Expression>)?> <r:@R> => match c {
         None => body,
-        Some((test, orelse)) => expr(l, ExprKind::IfExp { test: Box::new(test), body: Box::new(body), orelse: Box::new(orelse) }, r),
+        Some((test, orelse)) => expr(errors, l, ExprKind::IfExp { test: Box::new(test), body: Box::new(body), orelse: Box::new(orelse) }, r),
     },
     Lambdef,
 };
@@ -763,7 +763,7 @@ StarExpressions: Expr = {
 
 // star_expression: '*' bitwise_or | expression;
 StarExpression: Expr = {
-    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(errors, l, ExprKind::Starred(Box::new(e)), r),
     Expression,
 };
 
@@ -774,7 +774,7 @@ StarNamedExpressions: (Vec<Expr>, bool) = {
 
 // star_named_expression: '*' bitwise_or | named_expression;
 StarNamedExpression: Expr = {
-    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(errors, l, ExprKind::Starred(Box::new(e)), r),
     NamedExpression,
 };
 
@@ -793,19 +793,19 @@ NamedExpression: Expr = {
 Disjunction: Expr = {
     Conjunction,
     <l:@L> <a:Disjunction> "or" <b:Conjunction> <r:@R> =>
-        expr(l, ExprKind::BoolOp { and: false, left: Box::new(a), right: Box::new(b) }, r),
+        expr(errors, l, ExprKind::BoolOp { and: false, left: Box::new(a), right: Box::new(b) }, r),
 };
 
 // conjunction: inversion ('and' inversion)*;
 Conjunction: Expr = {
     Inversion,
     <l:@L> <a:Conjunction> "and" <b:Inversion> <r:@R> =>
-        expr(l, ExprKind::BoolOp { and: true, left: Box::new(a), right: Box::new(b) }, r),
+        expr(errors, l, ExprKind::BoolOp { and: true, left: Box::new(a), right: Box::new(b) }, r),
 };
 
 // inversion: 'not' inversion | comparison;
 Inversion: Expr = {
-    <l:@L> "not" <e:Inversion> <r:@R> => expr(l, ExprKind::Unary { op: "not", operand: Box::new(e) }, r),
+    <l:@L> "not" <e:Inversion> <r:@R> => expr(errors, l, ExprKind::Unary { op: "not", operand: Box::new(e) }, r),
     Comparison,
 };
 
@@ -816,7 +816,7 @@ Inversion: Expr = {
 Comparison: Expr = {
     <l:@L> <left:BitwiseOr> <rest:CompareOpBitwiseOrPair*> <r:@R> => match rest.is_empty() {
         true => left,
-        false => expr(l, ExprKind::Compare { left: Box::new(left), rest }, r),
+        false => expr(errors, l, ExprKind::Compare { left: Box::new(left), rest }, r),
     },
 };
 
@@ -851,7 +851,7 @@ IsBitwiseOr: (&'static str, Expr) = { "is" <BitwiseOr> => ("is", <>) };
 // bitwise_or: bitwise_or '|' bitwise_xor | bitwise_xor;
 // `|` is kept for annotations (`X | None`); `check` refuses it anywhere else.
 BitwiseOr: Expr = {
-    <l:@L> <a:BitwiseOr> "|" <b:BitwiseXor> <r:@R> => expr(l, ExprKind::Binary { op: "|", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:BitwiseOr> "|" <b:BitwiseXor> <r:@R> => expr(errors, l, ExprKind::Binary { op: "|", left: Box::new(a), right: Box::new(b) }, r),
     BitwiseXor,
 };
 
@@ -879,15 +879,15 @@ ShiftExpr: Expr = {
 
 // sum: sum ('+' | '-') term | term;
 Sum: Expr = {
-    <l:@L> <a:Sum> "+" <b:Term> <r:@R> => expr(l, ExprKind::Binary { op: "+", left: Box::new(a), right: Box::new(b) }, r),
-    <l:@L> <a:Sum> "-" <b:Term> <r:@R> => expr(l, ExprKind::Binary { op: "-", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:Sum> "+" <b:Term> <r:@R> => expr(errors, l, ExprKind::Binary { op: "+", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:Sum> "-" <b:Term> <r:@R> => expr(errors, l, ExprKind::Binary { op: "-", left: Box::new(a), right: Box::new(b) }, r),
     Term,
 };
 
 // term: term ('*' | '/' | '//' | '%' | '@') factor | factor;
 Term: Expr = {
-    <l:@L> <a:Term> "*" <b:Factor> <r:@R> => expr(l, ExprKind::Binary { op: "*", left: Box::new(a), right: Box::new(b) }, r),
-    <l:@L> <a:Term> "/" <b:Factor> <r:@R> => expr(l, ExprKind::Binary { op: "/", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:Term> "*" <b:Factor> <r:@R> => expr(errors, l, ExprKind::Binary { op: "*", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:Term> "/" <b:Factor> <r:@R> => expr(errors, l, ExprKind::Binary { op: "/", left: Box::new(a), right: Box::new(b) }, r),
     <l:@L> Term "//" Factor <r:@R> => not_in(errors, l, r, "the `//` operator is not in the language; use `int(a / b)`"),
     <l:@L> Term "%" Factor <r:@R> => not_in(errors, l, r, "the `%` operator is not in the language"),
     <l:@L> Term "@" Factor <r:@R> => not_in(errors, l, r, "the `@` operator is not in the language"),
@@ -896,8 +896,8 @@ Term: Expr = {
 
 // factor: '+' factor | '-' factor | '~' factor | power;
 Factor: Expr = {
-    <l:@L> "+" <e:Factor> <r:@R> => expr(l, ExprKind::Unary { op: "+", operand: Box::new(e) }, r),
-    <l:@L> "-" <e:Factor> <r:@R> => expr(l, ExprKind::Unary { op: "-", operand: Box::new(e) }, r),
+    <l:@L> "+" <e:Factor> <r:@R> => expr(errors, l, ExprKind::Unary { op: "+", operand: Box::new(e) }, r),
+    <l:@L> "-" <e:Factor> <r:@R> => expr(errors, l, ExprKind::Unary { op: "-", operand: Box::new(e) }, r),
     <l:@L> "~" Factor <r:@R> => not_in(errors, l, r, "the `~` operator is not in the language"),
     Power,
 };
@@ -906,7 +906,7 @@ Factor: Expr = {
 Power: Expr = {
     <l:@L> <a:AwaitPrimary> <b:("**" <Factor>)?> <r:@R> => match b {
         None => a,
-        Some(b) => expr(l, ExprKind::Binary { op: "**", left: Box::new(a), right: Box::new(b) }, r),
+        Some(b) => expr(errors, l, ExprKind::Binary { op: "**", left: Box::new(a), right: Box::new(b) }, r),
     },
 };
 
@@ -921,10 +921,10 @@ AwaitPrimary: Expr = {
 
 // primary: primary ('.' name | genexp | '(' arguments? ')' | '[' slices ']') | atom;
 Primary: Expr = {
-    <l:@L> <a:Primary> "." <attr:Name> <r:@R> => expr(l, ExprKind::Attribute { value: Box::new(a), attr }, r),
-    <l:@L> <a:Primary> <g:Genexp> <r:@R> => expr(l, ExprKind::Call { func: Box::new(a), args: vec![g], keywords: vec![] }, r),
+    <l:@L> <a:Primary> "." <attr:Name> <r:@R> => expr(errors, l, ExprKind::Attribute { value: Box::new(a), attr }, r),
+    <l:@L> <a:Primary> <g:Genexp> <r:@R> => expr(errors, l, ExprKind::Call { func: Box::new(a), args: vec![g], keywords: vec![] }, r),
     <l:@L> <a:Primary> "(" <args:Arguments?> ")" <r:@R> => call(errors, l, a, args.unwrap_or_default(), r),
-    <l:@L> <a:Primary> "[" <s:Slices> "]" <r:@R> => expr(l, ExprKind::Subscript { value: Box::new(a), index: Box::new(s) }, r),
+    <l:@L> <a:Primary> "[" <s:Slices> "]" <r:@R> => expr(errors, l, ExprKind::Subscript { value: Box::new(a), index: Box::new(s) }, r),
     Atom,
 };
 
@@ -943,7 +943,7 @@ Slices: Expr = {
 // slice: expression? ':' expression? (':' expression?)? | named_expression;
 Slice: Expr = {
     <l:@L> <lower:Expression?> ":" <upper:Expression?> <step:(":" Expression?)?> <r:@R> => match step {
-        None => expr(l, ExprKind::Slice { lower: lower.map(Box::new), upper: upper.map(Box::new) }, r),
+        None => expr(errors, l, ExprKind::Slice { lower: lower.map(Box::new), upper: upper.map(Box::new) }, r),
         Some(_) => not_in(errors, l, r, "a slice step is not in the language"),
     },
     NamedExpression,
@@ -954,12 +954,12 @@ Slice: Expr = {
 // share leading delimiters `(`, `[`, `{`. In an LR(1) implementation, factor the leading delimiter
 // and decide tuple/group/genexp, list/listcomp, and dict/set/comp after parsing the first element.
 Atom: Expr = {
-    <l:@L> <n:Name> <r:@R> => expr(l, ExprKind::Name(n), r),
-    <l:@L> "True" <r:@R> => expr(l, ExprKind::Bool(true), r),
-    <l:@L> "False" <r:@R> => expr(l, ExprKind::Bool(false), r),
-    <l:@L> "None" <r:@R> => expr(l, ExprKind::None, r),
+    <l:@L> <n:Name> <r:@R> => expr(errors, l, ExprKind::Name(n), r),
+    <l:@L> "True" <r:@R> => expr(errors, l, ExprKind::Bool(true), r),
+    <l:@L> "False" <r:@R> => expr(errors, l, ExprKind::Bool(false), r),
+    <l:@L> "None" <r:@R> => expr(errors, l, ExprKind::None, r),
     Strings,
-    <l:@L> <n:"NUMBER"> <r:@R> => expr(l, number(&n).expect("`lex` checked every number"), r),
+    <l:@L> <n:"NUMBER"> <r:@R> => expr(errors, l, number(&n).expect("`lex` checked every number"), r),
     Tuple,
     Group,
     Genexp,
@@ -969,7 +969,7 @@ Atom: Expr = {
     Set,
     Dictcomp,
     Setcomp,
-    <l:@L> "..." <r:@R> => expr(l, ExprKind::Ellipsis, r),
+    <l:@L> "..." <r:@R> => expr(errors, l, ExprKind::Ellipsis, r),
 };
 
 // group: '(' (yield_expr | named_expression) ')';
@@ -1078,7 +1078,7 @@ FStringOrString: Option<String> = {
 // strings: (fstring | string)+ | tstring+;
 Strings: Expr = {
     <l:@L> <v:FStringOrString+> <r:@R> => match v.as_slice() {
-        [Some(s)] => expr(l, ExprKind::Str(s.clone()), r),
+        [Some(s)] => expr(errors, l, ExprKind::Str(s.clone()), r),
         _ => not_in(errors, l, r, "adjacent string literals are not joined in the language; use +"),
     },
     <l:@L> TString+ <r:@R> => not_in(errors, l, r, "t-strings are not in the language"),
@@ -1086,16 +1086,16 @@ Strings: Expr = {
 
 // list: '[' star_named_expressions? ']';
 List: Expr = {
-    <l:@L> "[" <v:StarNamedExpressions?> "]" <r:@R> => expr(l, ExprKind::List(v.map(|v| v.0).unwrap_or_default()), r),
+    <l:@L> "[" <v:StarNamedExpressions?> "]" <r:@R> => expr(errors, l, ExprKind::List(v.map(|v| v.0).unwrap_or_default()), r),
 };
 
 // tuple: '(' (star_named_expression ',' star_named_expressions?)? ')';
 Tuple: Expr = {
-    <l:@L> "(" ")" <r:@R> => expr(l, ExprKind::Tuple(vec![]), r),
+    <l:@L> "(" ")" <r:@R> => expr(errors, l, ExprKind::Tuple(vec![]), r),
     <l:@L> "(" <first:StarNamedExpression> "," <rest:StarNamedExpressions?> ")" <r:@R> => {
         let mut items = vec![first];
         items.extend(rest.map(|v| v.0).unwrap_or_default());
-        expr(l, ExprKind::Tuple(items), r)
+        expr(errors, l, ExprKind::Tuple(items), r)
     },
 };
 
@@ -1110,7 +1110,7 @@ Set: Expr = {
 // dict: '{' double_starred_kvpairs? '}';
 Dict: Expr = {
     <l:@L> "{" <v:DoubleStarredKvPairs?> "}" <r:@R> => match v.unwrap_or_default().into_iter().collect::<Option<Vec<_>>>() {
-        Some(pairs) => expr(l, ExprKind::Dict(pairs), r),
+        Some(pairs) => expr(errors, l, ExprKind::Dict(pairs), r),
         None => not_in(errors, l, r, "`**` in a dict display is not in the language"),
     },
 };
@@ -1152,7 +1152,7 @@ ForIfClause: Clause = {
 // listcomp: '[' named_expression for_if_clauses ']';
 Listcomp: Expr = {
     <l:@L> "[" <e:NamedExpression> <clauses:ForIfClauses> "]" <r:@R> =>
-        expr(l, ExprKind::Comprehension { kind: ComprehensionKind::List, element: Box::new(e), value: None, clauses }, r),
+        expr(errors, l, ExprKind::Comprehension { kind: ComprehensionKind::List, element: Box::new(e), value: None, clauses }, r),
 };
 
 // setcomp: '{' named_expression for_if_clauses '}';
@@ -1163,12 +1163,13 @@ Setcomp: Expr = {
 // genexp: '(' (assignment_expression | expression) for_if_clauses ')';
 Genexp: Expr = {
     <l:@L> "(" <e:NamedExpression> <clauses:ForIfClauses> ")" <r:@R> =>
-        expr(l, ExprKind::Comprehension { kind: ComprehensionKind::Generator, element: Box::new(e), value: None, clauses }, r),
+        expr(errors, l, ExprKind::Comprehension { kind: ComprehensionKind::Generator, element: Box::new(e), value: None, clauses }, r),
 };
 
 // dictcomp: '{' kvpair for_if_clauses '}';
 Dictcomp: Expr = {
     <l:@L> "{" <kv:KvPair> <clauses:ForIfClauses> "}" <r:@R> => expr(
+        errors,
         l,
         ExprKind::Comprehension { kind: ComprehensionKind::Dict, element: Box::new(kv.0), value: Some(Box::new(kv.1)), clauses },
         r,
@@ -1195,7 +1196,7 @@ ArgItem: Arg = {
 
 // starred_expression: '*' expression;
 StarredExpression: Expr = {
-    <l:@L> "*" <e:Expression> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    <l:@L> "*" <e:Expression> <r:@R> => expr(errors, l, ExprKind::Starred(Box::new(e)), r),
 };
 
 // ============================================================================
@@ -1214,7 +1215,7 @@ StarTargets: Expr = {
 
 // star_target: '*' star_target | target_with_star_atom;
 StarTarget: Expr = {
-    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(errors, l, ExprKind::Starred(Box::new(e)), r),
     BitwiseOr,
 };
 
