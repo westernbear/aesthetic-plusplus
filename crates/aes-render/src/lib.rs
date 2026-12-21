@@ -14,7 +14,7 @@ pub use grade::{blackbody, grade};
 use aes_geom::{add, scale, sub};
 use aes_ir::{NodeId, NodeKind, Sky};
 use aes_media::Image;
-use aes_scene::{CameraPose, Resolved};
+use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
 
 /// wgpu device and queue, and the draft pipeline.
@@ -124,11 +124,11 @@ struct Uniform {
 /// The orthographic views look at the nodes but not the backdrop, with this much margin.
 const MARGIN: f64 = 1.15;
 
-/// Bit-exact for the same scene, engine version and GPU family.
+/// `frame` is `scene.at(t)` or `scene.rest_frame()`. Bit-exact for the same scene, engine
+/// version and GPU family.
 // ponytail: flat base colors, no textures; a node is drawn whole once its opacity reaches
 // one half, so a fade pops in the draft. Production shows the rest.
-pub fn draft(gpu: &Gpu, scene: &Resolved, t: f64, view: View, size: [u32; 2]) -> Draft {
-    let frame = scene.at(t);
+pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32; 2]) -> Draft {
     let mut legend = vec![];
     let mut vertices: Vec<Vertex> = vec![];
     let mut lo = [f64::INFINITY; 3];

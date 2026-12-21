@@ -13,6 +13,7 @@ mod refs;
 mod solve;
 
 pub use aes_geom::Transform;
+pub use motion::drive;
 
 use aes_assets::Registry;
 use aes_geom::{Shape, add, cross, dot, euler, mul, normalize, scale, sub};
@@ -174,6 +175,41 @@ struct Offsets {
 }
 
 impl Resolved {
+    /// The solved rest pose with no motion: every node opaque, every overlay shown.
+    pub fn rest_frame(&self) -> Frame {
+        let nodes = self.rest.iter().map(|(id, t)| (id.clone(), (*t, 1.0))).collect();
+        let overlays = self
+            .scene
+            .overlays
+            .iter()
+            .map(|o| {
+                let lines = RevealUnit::Line.units(&o.text).len();
+                let state = OverlayState {
+                    opacity: 1.0,
+                    per: RevealUnit::Line,
+                    style: RevealStyle::Fade,
+                    revealed: vec![1.0; lines],
+                };
+                (o.id.clone(), state)
+            })
+            .collect();
+        Frame { t: 0.0, nodes, camera: self.rest_camera, overlays }
+    }
+
+    /// When `node` moves: from the start of the first track on it to the end of the last.
+    pub fn motion(&self, node: &NodeId) -> Option<(f64, f64)> {
+        let on = self.tracks.iter().filter(|k| &k.target == node);
+        on.fold(None, |s, k| Some(s.map_or((k.start, k.end), |(a, b): (f64, f64)| (a.min(k.start), b.max(k.end)))))
+    }
+
+    /// Each eased track's id and driver.
+    pub fn drivers(&self) -> impl Iterator<Item = (&NodeId, &aes_ir::Driver)> {
+        self.tracks.iter().filter_map(|k| match &k.what {
+            What::Lerp { driver, .. } | What::Reveal { driver, .. } => Some((&k.id, driver)),
+            What::Keys { .. } | What::Follow { .. } => None,
+        })
+    }
+
     /// Each track's S(t) over its span in `spans`.
     pub fn at(&self, t: f64) -> Frame {
         let nodes = self.rig.order.iter().map(|id| (id.clone(), (self.world(id, t), self.opacity(id, t)))).collect();

@@ -323,6 +323,10 @@ impl Slot {
     }
 }
 
+/// Fore is at least this fraction nearer than the camera target's center, back this much
+/// farther, mid between.
+pub const DEPTH_BAND: f64 = 0.1;
+
 /// Depth band for the three-plane composition.
 #[dsl]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

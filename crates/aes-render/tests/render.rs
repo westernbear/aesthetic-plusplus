@@ -33,7 +33,7 @@ fn at(d: &aes_render::Draft, x: u32, y: u32) -> Option<&str> {
 #[test]
 fn the_camera_draft_names_and_measures_what_it_sees() {
     let (gpu, scene) = (Gpu::new().unwrap(), scene());
-    let d = draft(&gpu, &scene, 0.0, View::Camera, [160, 90]);
+    let d = draft(&gpu, &scene, &scene.at(0.0), View::Camera, [160, 90]);
     assert_eq!(at(&d, 80, 45), Some("box"));
     // Level and 80 cm from the box's center, so its front face is 75 cm away.
     let depth = d.depth[(45 * 160 + 80) as usize];
@@ -45,7 +45,7 @@ fn the_camera_draft_names_and_measures_what_it_sees() {
     assert!(b > r && b > g && a == 1.0, "{:?}", d.color.pixels[0]);
     let [r, g, b, _] = d.color.pixels[(45 * 160 + 80) as usize];
     assert!(r > 5.0 * g && r > 5.0 * b, "{r} {g} {b}");
-    assert_eq!(d, draft(&gpu, &scene, 0.0, View::Camera, [160, 90]));
+    assert_eq!(d, draft(&gpu, &scene, &scene.at(0.0), View::Camera, [160, 90]));
 }
 
 #[test]
@@ -56,12 +56,12 @@ fn the_side_views_frame_every_node_along_their_axis() {
         (0..d.ids.len() as u32).filter(|i| at(d, i % w, i / w) == Some(name)).map(|i| i / w).collect()
     };
     for view in [View::Front, View::Side] {
-        let d = draft(&gpu, &scene, 0.0, view, [120, 120]);
+        let d = draft(&gpu, &scene, &scene.at(0.0), view, [120, 120]);
         // The box sits on top, above every row of the pedestal.
         let (top, bottom) = (rows(&d, "box"), rows(&d, "ped"));
         assert!(top.iter().max() < bottom.iter().min(), "{view:?}");
     }
-    let d = draft(&gpu, &scene, 0.0, View::Top, [120, 120]);
+    let d = draft(&gpu, &scene, &scene.rest_frame(), View::Top, [120, 120]);
     // From above the box covers the middle, and the pedestal shows around it.
     assert_eq!(at(&d, 60, 60), Some("box"));
     assert_eq!(at(&d, 60, 20), Some("ped"));

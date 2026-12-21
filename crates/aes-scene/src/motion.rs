@@ -269,7 +269,7 @@ pub(crate) fn duration(d: &Driver) -> f64 {
 }
 
 /// Progress from 0 toward 1, `t` seconds in.
-pub(crate) fn drive(d: &Driver, t: f64) -> f64 {
+pub fn drive(d: &Driver, t: f64) -> f64 {
     match d {
         Driver::Ease { curve, dur } => ease(*curve, t / dur.0),
         Driver::Spring { period, damping } => spring(period.0, *damping, t),

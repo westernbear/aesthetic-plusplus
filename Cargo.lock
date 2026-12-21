@@ -48,7 +48,10 @@ name = "aes-check"
 version = "0.0.1"
 dependencies = [
  "aes-assets",
+ "aes-dsl",
+ "aes-geom",
  "aes-ir",
+ "aes-media",
  "aes-render",
  "aes-scene",
 ]

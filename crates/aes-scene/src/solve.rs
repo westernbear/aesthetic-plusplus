@@ -4,7 +4,7 @@
 use crate::{CONFLICT, CameraPose, NO_SURFACE};
 use aes_assets::TriMesh;
 use aes_geom::{Collider, Shape, Transform, add, dot, face_axes, length, normalize, scale, seat, sub};
-use aes_ir::{Constraint, Depth, Diagnostic, Face, NodeId, NodeKind, Placement, Scene};
+use aes_ir::{Constraint, DEPTH_BAND as BAND, Depth, Diagnostic, Face, NodeId, NodeKind, Placement, Scene};
 use parry3d_f64::math::{Pose, Rotation, Vector};
 use parry3d_f64::shape::ConvexPolyhedron;
 use std::collections::BTreeMap;
@@ -72,8 +72,6 @@ const RESTARTS: usize = 4;
 /// How much of the frame height the camera's target fills when nothing says otherwise.
 const HERO_FILL: f64 = 0.5;
 const DEFAULT_ELEVATION: f64 = 10.0 * std::f64::consts::PI / 180.0;
-/// A node's depth band is within this fraction of the aim distance: nearer is fore, farther back.
-const BAND: f64 = 0.1;
 
 impl Rig {
     pub fn new(scene: &Scene, shapes: &BTreeMap<NodeId, Shape>) -> Rig {
