@@ -36,7 +36,8 @@ gltf = { version = "1.4", default-features = false, features = ["utils", "names"
 wgpu = "31"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
-parley = "0.14"
+# No `system`: only registry fonts, so a render never depends on the machine's fonts.
+parley = { version = "0.13", default-features = false, features = ["std"] }
 vello_cpu = "0.5"
 skrifa = "0.50"
 ureq = { version = "3", features = ["json"] }

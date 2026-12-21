@@ -298,6 +298,31 @@ pub enum Slot {
     BottomRight,
 }
 
+/// Inner fraction of the frame that text stays in (SMPTE ST 2046-1 title-safe).
+pub const TITLE_SAFE: f64 = 0.90;
+/// Inner fraction of the frame that subjects stay in (SMPTE ST 2046-1 action-safe).
+pub const ACTION_SAFE: f64 = 0.93;
+
+impl Slot {
+    /// Where a box goes for this slot, in frame fractions (x right, y down): the point, and
+    /// the point of the box that sits on it, in fractions of the box (0 left or top, 1 right or
+    /// bottom).
+    pub fn anchor(self) -> ([f64; 2], [f64; 2]) {
+        let (lo, hi) = ((1.0 - TITLE_SAFE) / 2.0, (1.0 + TITLE_SAFE) / 2.0);
+        match self {
+            Slot::Center => ([0.5, 0.5], [0.5, 0.5]),
+            Slot::ThirdLeft => ([1.0 / 3.0, 0.5], [0.5, 0.5]),
+            Slot::ThirdRight => ([2.0 / 3.0, 0.5], [0.5, 0.5]),
+            Slot::TopLeft => ([lo, lo], [0.0, 0.0]),
+            Slot::TopCenter => ([0.5, lo], [0.5, 0.0]),
+            Slot::TopRight => ([hi, lo], [1.0, 0.0]),
+            Slot::BottomLeft => ([lo, hi], [0.0, 1.0]),
+            Slot::BottomCenter => ([0.5, hi], [0.5, 1.0]),
+            Slot::BottomRight => ([hi, hi], [1.0, 1.0]),
+        }
+    }
+}
+
 /// Depth band for the three-plane composition.
 #[dsl]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
