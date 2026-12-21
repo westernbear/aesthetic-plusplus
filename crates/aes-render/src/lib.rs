@@ -1,15 +1,19 @@
 //! Pixels.
 //! - `draft` is a headless wgpu rasterizer for the loop (under 50 ms): flat-lit color,
 //!   depth and node ids.
-//! - `production` is a wgpu compute path tracer with its own BVH, the full OpenPBR model
-//!   and OIDN denoising. Motion blur picks a time inside the shutter for each ray and
-//!   interpolates instance transforms.
+//! - `production` is a wgpu compute path tracer with its own BVH, OpenPBR's lobes and OIDN
+//!   denoising (the `oidn` feature). Motion blur picks a time inside the shutter for each
+//!   ray and interpolates instance transforms.
 //! - `grade` takes scene-linear ACEScg to display through the look and AgX.
 //!   There is no OCIO.
 
+mod bvh;
 mod grade;
+mod hdr;
+mod trace;
 
 pub use grade::{blackbody, grade};
+pub use trace::production;
 
 use aes_geom::{add, scale, sub};
 use aes_ir::{NodeId, NodeKind, Sky};
@@ -22,6 +26,8 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     draft: wgpu::RenderPipeline,
+    /// Compiled on the first production frame.
+    tracer: std::sync::OnceLock<wgpu::ComputePipeline>,
 }
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -46,7 +52,9 @@ impl Gpu {
                 return Err(format!("no GPU adapter fits ({e}); found: [{}]", names.join(", ")));
             }
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        // The tracer binds eleven storage buffers, more than the portable default of eight.
+        let descriptor = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
             .map_err(|e| format!("{:?}: {e}", adapter.get_info()))?;
         let shader = device.create_shader_module(wgpu::include_wgsl!("draft.wgsl"));
         let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
@@ -81,7 +89,7 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        Ok(Gpu { device, queue, draft })
+        Ok(Gpu { device, queue, draft, tracer: Default::default() })
     }
 }
 
@@ -347,10 +355,4 @@ fn render(
     let ids: Vec<u32> = bytemuck::pod_collect_to_vec(&rows(2));
     let pixels = color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
     Draft { color: Image { size, pixels }, depth, ids, legend }
-}
-
-/// The frame at `t`, exposed over `output.shutter`. Random numbers come from `aes_ir::seed`.
-pub fn production(gpu: &Gpu, scene: &Resolved, t: f64, spp: u32) -> Image {
-    let _ = (gpu, scene, t, spp);
-    todo!()
 }

@@ -43,4 +43,6 @@ skrifa = "0.50"
 ureq = { version = "3", features = ["json"] }
 base64 = "0.22"
 png = "0.18"
+half = "2"
+naga = { version = "31", features = ["wgsl-in"] }
 oidn = "2.5"

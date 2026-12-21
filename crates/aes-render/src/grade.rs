@@ -3,7 +3,7 @@
 use aes_ir::{Grade, Tonemap};
 use aes_media::Image;
 
-type M3 = [[f64; 3]; 3];
+pub(crate) type M3 = [[f64; 3]; 3];
 
 const AP1_TO_XYZ: M3 = [
     [0.6624541811, 0.1340042065, 0.1561876870],
@@ -41,7 +41,7 @@ const AGX_OUTSET: M3 = [
 ];
 const AGX_EV: [f64; 2] = [-12.47393, 4.026069];
 
-fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn mul(m: &M3, v: [f64; 3]) -> [f64; 3] {
     m.map(|r| r[0] * v[0] + r[1] * v[1] + r[2] * v[2])
 }
 
@@ -71,6 +71,16 @@ fn planck(kelvin: f64) -> [f64; 2] {
 
 fn xyz(xy: [f64; 2]) -> [f64; 3] {
     [xy[0] / xy[1], 1.0, (1.0 - xy[0] - xy[1]) / xy[1]]
+}
+
+/// Linear Rec.709 to ACEScg: `AP1_TO_REC709` inverted.
+pub(crate) fn from_rec709() -> M3 {
+    let m = &AP1_TO_REC709;
+    let col = |k: usize| [m[0][k], m[1][k], m[2][k]];
+    let (a, b, c) = (col(0), col(1), col(2));
+    let rows = [aes_geom::cross(b, c), aes_geom::cross(c, a), aes_geom::cross(a, b)];
+    let det = aes_geom::dot(a, rows[0]);
+    rows.map(|r| r.map(|x| x / det))
 }
 
 /// A blackbody's color in ACEScg, at luminance 1: what a light of `kelvin` emits.
@@ -135,7 +145,7 @@ pub fn grade(image: &Image, grade: &Grade, frame: u64) -> Image {
     Image { size: image.size, pixels }
 }
 
-fn luma(c: [f64; 3]) -> f64 {
+pub(crate) fn luma(c: [f64; 3]) -> f64 {
     LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2]
 }
 
