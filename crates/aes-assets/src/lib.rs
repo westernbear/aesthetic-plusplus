@@ -625,7 +625,8 @@ fn poll<T>(mut step: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
     Err(io::Error::new(io::ErrorKind::TimedOut, "the task did not finish in 30 minutes"))
 }
 
-fn download(url: &str) -> io::Result<Vec<u8>> {
+/// The body at `url`, up to 1 GiB.
+pub fn download(url: &str) -> io::Result<Vec<u8>> {
     let mut resp = ureq::get(url).call().map_err(io::Error::other)?;
     resp.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(io::Error::other)
 }

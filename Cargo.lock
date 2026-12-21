@@ -1703,6 +1703,7 @@ dependencies = [
  "aes-geom",
  "aes-ir",
  "aes-scene",
+ "blake3",
 ]
 
 [[package]]
