@@ -36,7 +36,15 @@ aes_ir::codes! {
         "Put them in seq(...), or shift one with delay(...).";
     NOT_POSITIVE = "SLV006" Error "A length of time, damping, bpm or fps is not above zero"
         "Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm and fps must be positive; instants, delays and lags may be zero.";
+    OUT_OF_RANGE = "SLV007" Error "The output is larger, longer or faster than the engine renders"
+        "Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes.";
 }
+
+/// The output the engine renders: sides in pixels, aspect, fps and length in seconds.
+pub const SIDE: (u32, u32) = (16, 8192);
+pub const ASPECT: f64 = 4.0;
+pub const MAX_FPS: u32 = 240;
+pub const MAX_DURATION: f64 = 600.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraPose {
@@ -144,6 +152,10 @@ pub fn resolve(scene: &Scene, assets: &Registry, out: &mut Vec<Diagnostic>) -> O
     let rig = solve::Rig::new(scene, &shapes);
     let pose = rig.solve(scene, out)?;
     let (tracks, end) = motion::schedule(scene, out);
+    let duration = scene.output.duration.map_or(end, |d| d.0);
+    if duration > MAX_DURATION {
+        out.push(Diagnostic::new(&OUT_OF_RANGE, Some("#output".into()), format!("the shot lasts {duration:.0} s")));
+    }
     if failed(out) {
         return None;
     }
@@ -157,7 +169,7 @@ pub fn resolve(scene: &Scene, assets: &Registry, out: &mut Vec<Diagnostic>) -> O
         scene: scene.clone(),
         rest: pose.world.clone(),
         rest_camera: CameraPose::orbit(pose.aim, az, el, dist, scene),
-        duration: scene.output.duration.map_or(end, |d| d.0),
+        duration,
         spans,
         shapes,
         rig,

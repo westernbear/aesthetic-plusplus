@@ -66,6 +66,7 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `SLV004` | error | These constraints cannot all hold | Drop or change one of the listed constraints. |
 | `SLV005` | error | Two clips drive the same property at the same time | Put them in seq(...), or shift one with delay(...). |
 | `SLV006` | error | A length of time, damping, bpm or fps is not above zero | Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm and fps must be positive; instants, delays and lags may be zero. |
+| `SLV007` | error | The output is larger, longer or faster than the engine renders | Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes. |
 
 ## Checkers: physics, composition, motion, text (`aes-check`)
 

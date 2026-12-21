@@ -1,6 +1,6 @@
 //! What every id names, and the references and ranges `Scene::validate` leaves to resolve.
 
-use crate::{NOT_POSITIVE, UNKNOWN_REF, WRONG_KIND};
+use crate::{ASPECT, MAX_FPS, NOT_POSITIVE, OUT_OF_RANGE, SIDE, UNKNOWN_REF, WRONG_KIND};
 use aes_ir::{Clip, Constraint, Diagnostic, Driver, LightKind, Marker, NodeId, NodeKind, Placement, Scene};
 use std::collections::BTreeMap;
 
@@ -161,6 +161,13 @@ pub(crate) fn check(scene: &Scene, kinds: &BTreeMap<NodeId, Kind>, out: &mut Vec
     }
     c.driver("#look", &scene.look.motion);
     c.positive("#output", "fps", f64::from(scene.output.fps), false);
+    let [w, h] = scene.output.resolution;
+    let side = |v: u32| (SIDE.0..=SIDE.1).contains(&v);
+    let aspect = f64::from(w) / f64::from(h.max(1));
+    if !side(w) || !side(h) || !(1.0 / ASPECT..=ASPECT).contains(&aspect) || scene.output.fps > MAX_FPS {
+        let msg = format!("{w}×{h} at {} fps", scene.output.fps);
+        c.out.push(Diagnostic::new(&OUT_OF_RANGE, Some("#output".into()), msg));
+    }
     if let Some(d) = scene.output.duration {
         c.positive("#output", "the duration", d.0, false);
     }

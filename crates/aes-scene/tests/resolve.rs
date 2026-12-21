@@ -186,3 +186,18 @@ fn resolving_twice_gives_the_same_poses() {
     assert_eq!(a.rest, b.rest);
     assert_eq!(a.at(0.5), b.at(0.5));
 }
+
+#[test]
+fn outputs_beyond_what_the_engine_renders_are_refused() {
+    let base = compile(PEDESTAL, "nodes=[ped, box], camera=ae.cam.shot(\"cam\", target=ped)");
+    for (resolution, fps) in [([0, 1080], 30), ([1920, 1], 30), ([8192, 16], 30), ([1920, 1080], 1000)] {
+        let mut scene = base.clone();
+        scene.output.resolution = resolution;
+        scene.output.fps = fps;
+        let (r, out) = run(&scene);
+        assert!(r.is_none() && codes(&out).contains(&"SLV007"), "{resolution:?} {fps}: {out:?}");
+    }
+    let mut long = base.clone();
+    long.output.duration = Some(aes_ir::Duration(3600.0));
+    assert_eq!(codes(&run(&long).1), ["SLV007"]);
+}

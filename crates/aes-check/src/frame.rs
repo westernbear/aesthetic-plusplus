@@ -25,7 +25,8 @@ const COVER: f64 = 0.02;
 
 fn size(scene: &Resolved) -> [u32; 2] {
     let [w, h] = scene.scene.output.resolution.map(f64::from);
-    [WIDTH, (f64::from(WIDTH) * h / w).round() as u32]
+    // resolve bounds the aspect; the clamp keeps a hand-built `Resolved` from asking for more.
+    [WIDTH, (f64::from(WIDTH) * h / w).round().clamp(1.0, f64::from(WIDTH) * aes_scene::ASPECT) as u32]
 }
 
 /// `node` and everything it contains, as legend entries of `d`.
