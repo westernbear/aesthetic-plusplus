@@ -52,6 +52,34 @@ pub struct NodeId(pub String);
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rgb(pub [f64; 3]);
 
+/// Linear ACEScg (AP1, D60) to linear Rec.709 (sRGB primaries, D65), Bradford-adapted:
+/// the colors glTF, Blender and PNG textures hold.
+pub const AP1_TO_REC709: [[f64; 3]; 3] = [
+    [1.7050509926, -0.6217921206, -0.0832588720],
+    [-0.1302564175, 1.1408047366, -0.0105483191],
+    [-0.0240033568, -0.1289689761, 1.1529723329],
+];
+
+impl Rgb {
+    pub fn to_rec709(self) -> [f64; 3] {
+        AP1_TO_REC709.map(|row| row[0] * self.0[0] + row[1] * self.0[1] + row[2] * self.0[2])
+    }
+
+    /// `AP1_TO_REC709` inverted.
+    pub fn from_rec709(c: [f64; 3]) -> Rgb {
+        let m = &AP1_TO_REC709;
+        let col = |k: usize| [m[0][k], m[1][k], m[2][k]];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        };
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let (a, b, d) = (col(0), col(1), col(2));
+        let rows = [cross(b, d), cross(d, a), cross(a, b)];
+        let det = dot(a, rows[0]);
+        Rgb(rows.map(|r| dot(r, c) / det))
+    }
+}
+
 /// Display sRGB, 0..1, applied after the view transform: for screen text.
 #[dsl]
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -297,6 +325,35 @@ pub enum Slot {
     BottomCenter,
     BottomRight,
 }
+
+/// Inner fraction of the frame that text stays in (SMPTE ST 2046-1 title-safe).
+pub const TITLE_SAFE: f64 = 0.90;
+/// Inner fraction of the frame that subjects stay in (SMPTE ST 2046-1 action-safe).
+pub const ACTION_SAFE: f64 = 0.93;
+
+impl Slot {
+    /// Where a box goes for this slot, in frame fractions (x right, y down): the point, and
+    /// the point of the box that sits on it, in fractions of the box (0 left or top, 1 right or
+    /// bottom).
+    pub fn anchor(self) -> ([f64; 2], [f64; 2]) {
+        let (lo, hi) = ((1.0 - TITLE_SAFE) / 2.0, (1.0 + TITLE_SAFE) / 2.0);
+        match self {
+            Slot::Center => ([0.5, 0.5], [0.5, 0.5]),
+            Slot::ThirdLeft => ([1.0 / 3.0, 0.5], [0.5, 0.5]),
+            Slot::ThirdRight => ([2.0 / 3.0, 0.5], [0.5, 0.5]),
+            Slot::TopLeft => ([lo, lo], [0.0, 0.0]),
+            Slot::TopCenter => ([0.5, lo], [0.5, 0.0]),
+            Slot::TopRight => ([hi, lo], [1.0, 0.0]),
+            Slot::BottomLeft => ([lo, hi], [0.0, 1.0]),
+            Slot::BottomCenter => ([0.5, hi], [0.5, 1.0]),
+            Slot::BottomRight => ([hi, hi], [1.0, 1.0]),
+        }
+    }
+}
+
+/// Fore is at least this fraction nearer than the camera target's center, back this much
+/// farther, mid between.
+pub const DEPTH_BAND: f64 = 0.1;
 
 /// Depth band for the three-plane composition.
 #[dsl]

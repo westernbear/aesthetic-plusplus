@@ -1,4 +1,7 @@
 //! `cargo xtask gen` writes every generated file. `cargo test` fails while one is stale.
+//! `cargo xtask assets [root]` fills the asset registry.
+
+mod assets;
 
 use aes_ir::Code;
 use std::path::PathBuf;
@@ -53,9 +56,21 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 }
 
 fn main() {
-    if std::env::args().nth(1).as_deref() != Some("gen") {
-        eprintln!("usage: cargo xtask gen");
-        std::process::exit(2);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("gen") => {}
+        Some("assets") => {
+            let root = args.get(1).map_or_else(|| root().join("assets"), PathBuf::from);
+            if let Err(e) = assets::run(&root) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        _ => {
+            eprintln!("usage: cargo xtask gen | cargo xtask assets [root]");
+            std::process::exit(2);
+        }
     }
     for (path, text) in generated() {
         std::fs::write(root().join(path), text).unwrap_or_else(|e| panic!("{path}: {e}"));

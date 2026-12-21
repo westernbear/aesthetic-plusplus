@@ -2,8 +2,12 @@
 //! actual values and a fix, so the LLM can repair without looking at pixels. The VLM judges
 //! only meaning, taste and take ranking.
 
+mod frame;
+mod motion;
+mod physics;
+
 use aes_assets::Registry;
-use aes_ir::{Diagnostic, NodeId};
+use aes_ir::{Code, Diagnostic, NodeId};
 use aes_render::Gpu;
 use aes_scene::Resolved;
 
@@ -55,8 +59,10 @@ aes_ir::codes! {
 
 /// A timing rule a brief states about nodes. A node's motion runs from the start of the first
 /// track on it to the end of the last, however the program arranged them; a node with no
-/// track has none, so a predicate on it fails.
-#[derive(Debug, Clone, PartialEq)]
+/// track has none, so a predicate on it fails. In JSON: `{"before": ["a", "b"]}`,
+/// `{"overlap": ["a", "b"]}`, `{"length": {"node": "a", "min": 1, "max": 2}}`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Predicate {
     /// `a`'s motion ends before `b`'s starts.
     Before(NodeId, NodeId),
@@ -73,6 +79,23 @@ pub enum Predicate {
 /// included, is not a collision (`MOT005`): behind an opaque surface it reads as rising out of
 /// it. Contact decides, not the IR support, so imported bpy scenes are exempt alike.
 pub fn check(gpu: &Gpu, scene: &Resolved, assets: &Registry, predicates: &[Predicate]) -> Vec<Diagnostic> {
-    let _ = (gpu, scene, assets, predicates);
-    todo!()
+    let mut out = vec![];
+    let touching = physics::check(scene, &mut out);
+    frame::composition(gpu, scene, &mut out);
+    motion::check(scene, predicates, &touching, &mut out);
+    frame::text(gpu, scene, assets, &mut out);
+    out
+}
+
+fn finding(
+    code: &Code,
+    at: &NodeId,
+    message: String,
+    expected: impl Into<String>,
+    actual: impl Into<String>,
+) -> Diagnostic {
+    let mut d = Diagnostic::new(code, Some(at.0.clone()), message);
+    d.expected = Some(expected.into());
+    d.actual = Some(actual.into());
+    d
 }

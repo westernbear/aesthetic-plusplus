@@ -8,12 +8,22 @@
 
 use aes_assets::Registry;
 use aes_check::Predicate;
-use aes_ir::{Diagnostic, NodeId, Scene, Severity};
+use aes_ir::{Diagnostic, Scene, Severity};
 use aes_render::{Gpu, View};
-use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::path::Path;
-use std::process::Child;
+use anthropic::types::beta::messages::{
+    BetaBase64ImageSourceMediaType, BetaCacheControlEphemeral, BetaContentBlockParam, BetaEffortLevel,
+    BetaFallbacksParam, BetaImageBlockParam, BetaMessageParam, BetaOutputConfig, BetaStopReason,
+    BetaThinkingConfigAdaptive, MessageCreateParams,
+};
+use anthropic::types::models::ModelListParams;
+use base64::Engine as _;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+mod bpy;
+
+pub use bpy::{BPY_LOSSES, BlenderBpy, import_gltf};
 
 aes_ir::codes! {
     OUT_OF_SCOPE = "EDT001" Error "The edit changed something outside its declared scope"
@@ -67,47 +77,132 @@ pub trait LlmClient {
     fn send(&self, system: &str, messages: &[Message]) -> Result<Reply, String>;
 }
 
-pub enum Credential {
-    /// Sent as `x-api-key`.
-    ApiKey(String),
-    /// Sent as `authorization: Bearer ...`.
-    Bearer(String),
-}
-
-/// Claude over the Messages API, raw HTTP (Anthropic has no Rust SDK).
-/// - `POST https://api.anthropic.com/v1/messages` with `anthropic-version: 2026-10-21`
-///   and `content-type: application/json`.
-/// - Body: `model`, `max_tokens`, `system`, `messages`, `thinking: {"type": "adaptive"}`,
-///   `output_config: {"effort": ...}`. A PNG part becomes `{"type": "image", "source":
-///   {"type": "base64", "media_type": "image/png", "data": ...}}`.
-/// - A refusal is HTTP 200 with `stop_reason: "refusal"`; check it before reading `content`.
-///   Server-side fallback is on: `anthropic-beta: server-side-fallback-2026-07-01` and
-///   `"fallbacks": "default"` in the body.
-/// - This API version rejects `temperature`, `top_p` and `top_k`. LLM output is not
+/// Claude over the Messages API through the official SDK. The SDK is async and `LlmClient` is
+/// not, so each call blocks on a one-thread runtime of its own.
+/// - Adaptive thinking at `effort`, and top-level `cache_control` so repair turns read the
+///   conversation so far from the cache.
+/// - Server-side fallback is on (`server-side-fallback-2026-07-01`, `fallbacks: "default"`).
+///   A refusal still comes back as `stop_reason: "refusal"`, and is an error here.
+/// - The SDK's API version rejects `temperature`, `top_p` and `top_k`. LLM output is not
 ///   reproducible; determinism starts at the IR.
+/// - The SDK tries a rate limit, an overload or a dropped connection again twice.
 pub struct Anthropic {
-    pub credential: Credential,
+    client: anthropic::Client,
+    runtime: tokio::runtime::Runtime,
     pub model: String,
-    /// `low` to `max`. Claude Opus 5.5 defaults to `medium`; program writing wants `high`.
-    pub effort: String,
+    /// Claude Opus 5.5 defaults to `medium`; program writing wants `high`.
+    pub effort: BetaEffortLevel,
 }
 
 impl Anthropic {
-    /// `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`, with `claude-opus-5-5` at `high` effort.
-    pub fn from_env() -> Option<Self> {
-        let var = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
-        let credential = var("ANTHROPIC_API_KEY")
-            .map(Credential::ApiKey)
-            .or_else(|| var("ANTHROPIC_AUTH_TOKEN").map(Credential::Bearer))?;
-        Some(Self { credential, model: "claude-opus-5-5".into(), effort: "high".into() })
+    /// `claude-opus-5-5` at `high` effort through `client`.
+    pub fn new(client: anthropic::Client) -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        Ok(Self { client, runtime, model: "claude-opus-5-5".into(), effort: BetaEffortLevel::High })
+    }
+
+    /// The client `anthropic::Client::from_env` builds: `ANTHROPIC_API_KEY`, else
+    /// `ANTHROPIC_AUTH_TOKEN`, else a login saved by `ant auth login`, at `ANTHROPIC_BASE_URL`
+    /// when it is set.
+    pub fn from_env() -> Result<Self, String> {
+        Self::new(anthropic::Client::from_env().map_err(|e| e.to_string())?)
+    }
+
+    /// Lists one model, which is free, so a missing or expired credential fails before any work.
+    pub fn check(&self) -> Result<(), String> {
+        let list = self.client.models().list(ModelListParams::new().limit(1));
+        self.runtime.block_on(async { list.await }).map(drop).map_err(|e| e.to_string())
     }
 }
 
+/// A reply longer than this is cut off and comes back as an error. A program fits in far
+/// fewer, thinking included.
+const MAX_TOKENS: i64 = 16_000;
+
 impl LlmClient for Anthropic {
     fn send(&self, system: &str, messages: &[Message]) -> Result<Reply, String> {
-        let _ = (&self.credential, system, messages);
-        todo!()
+        let messages = messages.iter().map(|m| {
+            let content: Vec<BetaContentBlockParam> = m
+                .parts
+                .iter()
+                .map(|p| match p {
+                    Part::Text(t) => BetaContentBlockParam::text(t),
+                    Part::Png(png) => BetaImageBlockParam::from_bytes(png, BetaBase64ImageSourceMediaType::Png).into(),
+                })
+                .collect();
+            match m.role {
+                Role::User => BetaMessageParam::user(content),
+                Role::Assistant => BetaMessageParam::assistant(content),
+            }
+        });
+        let params = MessageCreateParams::new(self.model.as_str(), messages, MAX_TOKENS)
+            .system(system)
+            .thinking(BetaThinkingConfigAdaptive::new())
+            .output_config(BetaOutputConfig::new().effort(self.effort.clone()))
+            .cache_control(BetaCacheControlEphemeral::new())
+            .add_beta("server-side-fallback-2026-07-01")
+            .fallbacks(BetaFallbacksParam::Default);
+        let call = self.client.beta().messages().create(&params);
+        let r = self.runtime.block_on(async { call.await }).map_err(|e| e.to_string())?;
+        match r.stop_reason {
+            Some(BetaStopReason::Refusal) => return Err(format!("refused: {:?}", r.stop_details)),
+            Some(BetaStopReason::MaxTokens) => return Err(format!("the reply ran past {MAX_TOKENS} tokens")),
+            _ => {}
+        }
+        // A non-streaming reply leaves out what a declined model wrote before its fallback,
+        // so every text block is the answer; `text()` skips thinking blocks.
+        let u = &r.usage;
+        let input =
+            u.input_tokens + u.cache_creation_input_tokens.unwrap_or(0) + u.cache_read_input_tokens.unwrap_or(0);
+        Ok(Reply { text: r.text(), input_tokens: input as u64, output_tokens: u.output_tokens as u64 })
     }
+}
+
+const BASE64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+fn role(role: Role) -> &'static str {
+    match role {
+        Role::User => "user",
+        Role::Assistant => "assistant",
+    }
+}
+
+/// POSTs `body` as JSON and reads JSON back, for `OpenAiCompatible`. A rate limit, an overload or a dropped
+/// connection is tried again twice, after the server's `retry-after` or else 1 then 2 seconds.
+fn post(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(600)))
+        .build()
+        .into();
+    let (mut failure, mut wait) = (String::new(), None);
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(wait.take().unwrap_or(1 << (attempt - 1))));
+        }
+        let mut request = agent.post(url);
+        for (k, v) in headers {
+            request = request.header(*k, v);
+        }
+        let mut response = match request.send_json(body) {
+            Ok(r) => r,
+            Err(e) => {
+                failure = format!("{url}: {e}");
+                continue;
+            }
+        };
+        let status = response.status().as_u16();
+        let text = response.body_mut().read_to_string().map_err(|e| format!("{url}: {e}"))?;
+        if (200..300).contains(&status) {
+            return serde_json::from_str(&text).map_err(|e| format!("{url}: {e}"));
+        }
+        failure = format!("{url}: HTTP {status}: {text}");
+        if !matches!(status, 408 | 429 | 500..=599) {
+            break;
+        }
+        wait = response.headers().get("retry-after").and_then(|v| v.to_str().ok()?.parse().ok());
+    }
+    Err(failure)
 }
 
 /// An OpenAI-compatible server such as vLLM, for the small open model in H1:
@@ -120,8 +215,38 @@ pub struct OpenAiCompatible {
 
 impl LlmClient for OpenAiCompatible {
     fn send(&self, system: &str, messages: &[Message]) -> Result<Reply, String> {
-        let _ = (system, messages);
-        todo!()
+        let content = |parts: &[Part]| -> Value {
+            let texts: Option<Vec<&str>> =
+                parts.iter().map(|p| if let Part::Text(t) = p { Some(t.as_str()) } else { None }).collect();
+            match texts {
+                Some(texts) => texts.join("\n\n").into(),
+                None => parts
+                    .iter()
+                    .map(|p| match p {
+                        Part::Text(t) => json!({"type": "text", "text": t}),
+                        Part::Png(png) => json!({"type": "image_url", "image_url": {
+                            "url": format!("data:image/png;base64,{}", BASE64.encode(png)),
+                        }}),
+                    })
+                    .collect(),
+            }
+        };
+        let mut all = vec![json!({"role": "system", "content": system})];
+        all.extend(messages.iter().map(|m| json!({"role": role(m.role), "content": content(&m.parts)})));
+        let headers: Vec<_> = self.api_key.iter().map(|k| ("authorization", format!("Bearer {k}"))).collect();
+        // ponytail: no max_tokens; the server fills the model's context, which differs by model.
+        let body = json!({"model": self.model, "messages": all});
+        let r = post(&format!("{}/v1/chat/completions", self.base_url), &headers, &body)?;
+        let choice = &r["choices"][0];
+        if let Some(refusal) = choice["message"]["refusal"].as_str() {
+            return Err(format!("refused: {refusal}"));
+        }
+        if choice["finish_reason"] == "length" {
+            return Err("the reply ran past the model's context".into());
+        }
+        let text = choice["message"]["content"].as_str().ok_or_else(|| format!("no reply text in {r}"))?.to_owned();
+        let n = |k: &str| r["usage"][k].as_u64().unwrap_or(0);
+        Ok(Reply { text, input_tokens: n("prompt_tokens"), output_tokens: n("completion_tokens") })
     }
 }
 
@@ -157,125 +282,139 @@ impl Engine {
     /// Runs `program` through `backend`, then resolves, checks and drafts its scene;
     /// `backend.explain` words the diagnostics.
     pub fn attempt(&mut self, backend: &mut dyn SceneBackend, program: &str, predicates: &[Predicate]) -> Attempt {
-        let _ = (backend, program, predicates);
-        todo!("backend.scene, aes_scene::resolve, aes_check::check, backend.explain, aes_render::draft")
+        let mut diagnostics = vec![];
+        let scene = backend.scene(program, &mut self.assets, &mut diagnostics);
+        let mut views = vec![];
+        if let Some(resolved) = scene.as_ref().and_then(|s| aes_scene::resolve(s, &self.assets, &mut diagnostics)) {
+            diagnostics.extend(aes_check::check(&self.gpu, &resolved, &self.assets, predicates));
+            // A font that fails to read after `resolve` found it leaves the take without views;
+            // its diagnostics still stand.
+            if let Ok(drafts) = aes_render::drafts(&self.gpu, &resolved, &self.assets) {
+                views = drafts.iter().map(|(view, image)| (*view, aes_render::png(image))).collect();
+            }
+        }
+        backend.explain(program, &mut diagnostics);
+        Attempt { diagnostics, views, scene }
     }
 }
 
 /// The aesthetic DSL.
 pub struct DslEngine;
 
-/// The H1 baseline: a resident Blender process running LLM-written bpy. Each program starts
-/// from an empty factory scene (`read_factory_settings(use_empty=True)`), so nothing
-/// carries over between attempts. Its scene comes back as glTF and is imported into the IR,
-/// so everything after `scene` is the same for both conditions.
-pub struct BlenderBpy {
-    child: Child,
-    /// Each id's Blender object name, from the last import.
-    names: BTreeMap<NodeId, String>,
+/// The most prelude functions `DslEngine::language` shows.
+const SYMBOLS: usize = 40;
+/// What every program needs, by path: shown first, whatever the brief says.
+const CORE: &[&str] = &[
+    "scene.scene",
+    "cam.shot",
+    "presets.hero",
+    "geo.asset",
+    "geo.stage",
+    "geo.place_on",
+    "layout.frame",
+    "units.cm",
+    "units.deg",
+    "units.s",
+];
+/// Module order for the functions the brief does not name.
+const MODULES: &[&str] = &["geo", "motion", "mat", "light", "layout", "presets", "cam", "color", "text", "units"];
+/// How a program starts: the `aesthetic` package's docstring.
+const PRELUDE_INTRO: &str = "import aesthetic as ae\nfrom aesthetic.units import cm, deg, s\n\nBind the result of `ae.scene(...)` to the module-level name `scene`. Units are calls: cm(30), deg(25), s(1.2).";
+
+/// A public prelude function as `DslEngine::language` shows it.
+struct Symbol {
+    /// `geo.place_on`: module and name.
+    path: String,
+    name: String,
+    /// Its header as a program calls it (`ae.place_on(...)`), defaults shown as their values,
+    /// then its docstring's first line.
+    text: String,
 }
 
-impl BlenderBpy {
-    /// Starts `blender` in the background, ready to run programs.
-    pub fn spawn(blender: &Path) -> io::Result<Self> {
-        let _ = blender;
-        todo!("blender --background with a script that reads programs from stdin")
+/// Every public function of the prelude, in source order.
+fn prelude_symbols() -> Vec<Symbol> {
+    let source = |m: &str| aes_dsl::prelude::MODULES.iter().find(|(n, _)| *n == m).map_or("", |(_, s)| *s);
+    // `from aesthetic.geo import at as at, ...` in the package makes `ae.at`.
+    let top: BTreeSet<String> = source("aesthetic")
+        .lines()
+        .filter_map(|l| l.strip_prefix("from aesthetic."))
+        .filter_map(|l| l.split_once(" import "))
+        .flat_map(|(m, names)| names.split(", ").map(move |n| format!("{m}.{}", n.split(' ').next().unwrap_or(n))))
+        .collect();
+    // Module constants (`FONT = "Pretendard"`), so a default reads as its value.
+    let constants: Vec<(&str, &str)> = aes_dsl::prelude::MODULES
+        .iter()
+        .flat_map(|(_, s)| s.lines())
+        .filter_map(|l| {
+            let (lhs, value) = l.split_once(" = ")?;
+            let name = lhs.split(':').next()?;
+            (name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+                && name.chars().any(|c| c.is_ascii_uppercase()))
+            .then_some((name, value))
+        })
+        .collect();
+    let mut out = vec![];
+    for (module, src) in aes_dsl::prelude::MODULES {
+        let Some(module) = module.strip_prefix("aesthetic.") else { continue };
+        let lines: Vec<&str> = src.lines().collect();
+        for (i, line) in lines.iter().enumerate() {
+            let Some(rest) = line.strip_prefix("def ") else { continue };
+            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            if name.starts_with('_') {
+                continue;
+            }
+            let end = (i..lines.len()).find(|&j| lines[j].trim_end().ends_with(':')).unwrap_or(i);
+            let mut header = lines[i..=end].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+            header = header.replace("( ", "(").replace(", )", ")").trim_end_matches(':').to_owned();
+            for (c, value) in &constants {
+                for close in [",", ")"] {
+                    header = header.replace(&format!("= {c}{close}"), &format!("= {value}{close}"));
+                }
+            }
+            let path = format!("{module}.{name}");
+            let call = if top.contains(&path) { format!("ae.{name}") } else { format!("ae.{path}") };
+            let mut text = header.replacen(&format!("def {name}"), &call, 1);
+            if let Some(doc) = lines.get(end + 1).and_then(|l| l.trim().strip_prefix("\"\"\"")) {
+                text += &format!("\n    {}", doc.trim_end_matches("\"\"\""));
+            }
+            out.push(Symbol { path, name, text });
+        }
     }
+    out
 }
 
 impl SceneBackend for DslEngine {
+    /// The import lines, then the signatures of at most `SYMBOLS` prelude functions: `CORE`,
+    /// then those whose names the brief's words name, then the rest by module (`MODULES`).
     fn language(&self, brief: &Brief) -> String {
-        let _ = brief;
-        todo!(
-            "the signatures (from `check`) of at most about 40 symbols, chosen one by one: always scene, cam.shot, a preset, place_on, frame and the units in use, then the builders the brief calls for; defaults shown as their values"
-        )
+        let words: Vec<String> =
+            brief.text.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect();
+        // `rises` names `rise`, and `rise` names `rises`.
+        let named = |name: &str| {
+            name.split('_')
+                .filter(|part| part.len() >= 3)
+                .any(|part| words.iter().any(|w| w.len() >= 3 && (w.starts_with(part) || part.starts_with(w.as_str()))))
+        };
+        let mut symbols = prelude_symbols();
+        symbols.sort_by_key(|s| {
+            let core = CORE.iter().position(|c| *c == s.path);
+            let module = MODULES.iter().position(|m| s.path.starts_with(&format!("{m}."))).unwrap_or(MODULES.len());
+            (core.unwrap_or(CORE.len()), !named(&s.name), module)
+        });
+        let mut out = String::from(PRELUDE_INTRO.trim());
+        for s in symbols.iter().take(SYMBOLS) {
+            out += &format!("\n\n{}", s.text);
+        }
+        out
     }
 
-    fn scene(&mut self, program: &str, assets: &mut Registry, out: &mut Vec<Diagnostic>) -> Option<Scene> {
-        let _ = (program, assets, out);
-        todo!("aes_dsl::compile")
+    fn scene(&mut self, program: &str, _: &mut Registry, out: &mut Vec<Diagnostic>) -> Option<Scene> {
+        aes_dsl::compile(program).map_err(|found| out.extend(found)).ok()
     }
 
     fn explain(&self, program: &str, diags: &mut [Diagnostic]) {
         aes_dsl::locate(program, diags);
     }
-}
-
-impl SceneBackend for BlenderBpy {
-    fn language(&self, brief: &Brief) -> String {
-        let _ = brief;
-        todo!("a bpy reference, the empty start scene, and BPY_LOSSES")
-    }
-
-    fn scene(&mut self, program: &str, assets: &mut Registry, out: &mut Vec<Diagnostic>) -> Option<Scene> {
-        let _ = (&self.child, program, assets, out);
-        todo!(
-            "reset Blender, run the program (an exception is BPY002), export glTF and its sidecar, import_gltf into self.names"
-        )
-    }
-
-    fn explain(&self, program: &str, diags: &mut [Diagnostic]) {
-        let _ = (&self.names, program, diags);
-        todo!(
-            "Blender names in `at` and messages, lines where the program names them; hints kept for BPY codes only, the others being written for the DSL"
-        )
-    }
-}
-
-/// What a Blender scene loses on its way into the IR, by key. The bpy prompt carries the
-/// texts, and `import_gltf` notes each loss a scene has as `BPY001`, its message the key.
-pub const BPY_LOSSES: &[(&str, &str)] = &[
-    ("camera", "The camera has no roll, does not zoom, moves only around one aim point, and focuses on it."),
-    ("world", "The world is one uniform color: no HDRI, sky or texture. Light the product with lights."),
-    ("materials", "Materials keep only what glTF holds: no procedural shader nodes."),
-    ("scale", "Scale animates only uniformly."),
-    (
-        "lights",
-        "Lights keep only a color temperature and do not move; every light but the sun is a softbox facing the camera's aim point.",
-    ),
-    (
-        "grade",
-        "The view is AgX, base or Punchy, with the view exposure; other view transforms, looks and color curves are ignored.",
-    ),
-];
-
-/// Imports the bpy baseline's scene into the IR, with each id's Blender object name. `gltf`
-/// is Blender's glTF export. `sidecar` is the JSON `BlenderBpy::scene` writes beside it with
-/// what the exporter drops: the render settings, every light with its type and size, the
-/// camera's f-stop when its depth of field is on, the world's color and strength when it is
-/// uniform, the view exposure and look, and the `BPY_LOSSES` keys only the live scene shows
-/// (world, shader nodes, color management). Whatever the IR can hold is carried, and
-/// `BPY_LOSSES` names everything else; the rules below are how.
-/// - Names become ids: lowercased, any other character `_`, an `n` in front when they do not
-///   start with a letter, then made unique.
-/// - Rest is each node's pose on the last frame, where a DSL entrance also ends. Keys are
-///   offsets from it, sampled at the output fps with a `Linear` curve. They run from the last
-///   frame before the pose first changes to the first after it last changes, behind a
-///   `Delay` to that start, so a held pose is not motion.
-/// - The node tree is kept. A node with children, several glTF primitives or no mesh becomes
-///   a group placed `At` its local rest pose; otherwise it is an `Asset`. Rest scale is baked
-///   into meshes and child offsets; animated uniform scale becomes scale keys.
-/// - Each glTF primitive is ingested into `assets` as its own mesh (`License::Generated`,
-///   provider "blender") and becomes an `Asset` with its material: glTF metallic-roughness
-///   and its KHR extensions mapped onto OpenPBR.
-/// - The camera aims at an empty group. One that both moves and turns aims at the point
-///   nearest all its view rays over the shot, an orbit's pivot; any other at a point on its
-///   rest view ray, the first hit or else the point nearest the center of the scene's bounds,
-///   so its rest framing holds. Its lens comes from the field of view at rest across the
-///   frame's long side; its moves become linear orbit and dolly segments, one per frame.
-/// - Suns stay suns. Area lights become softboxes of their size, and point and spot lights
-///   small softboxes. Colors become the nearest kelvin, power exposures in stops.
-/// - The look has a `Sky::Flat` environment of the world's color and strength (black when
-///   the world is not uniform), a grade neutral but for the view exposure (`NEUTRAL_KELVIN`),
-///   `AgxPunchy` for the Punchy look, the f-stop or None, and preset "bpy".
-pub fn import_gltf(
-    gltf: &[u8],
-    sidecar: &[u8],
-    assets: &mut Registry,
-    out: &mut Vec<Diagnostic>,
-) -> Option<(Scene, BTreeMap<NodeId, String>)> {
-    let _ = (gltf, sidecar, assets, out);
-    todo!()
 }
 
 pub struct Brief {
@@ -284,6 +423,9 @@ pub struct Brief {
     pub reference: Option<Vec<u8>>,
     /// Over ids `text` names, which programs in both conditions must use.
     pub predicates: Vec<Predicate>,
+    /// The program every take starts from, in the backend's language; None writes from
+    /// scratch.
+    pub start: Option<String>,
 }
 
 /// What a task may still spend. Both H1 conditions get the same budget.
@@ -304,6 +446,15 @@ pub struct Take {
 
 /// Writes and repairs programs while `budget` lasts.
 /// Returns the takes ranked best first by `judge`, a VLM that judges meaning and taste only.
+/// - Each program may spend an equal share of what the budget still holds when it starts.
+/// - A reply is search/replace blocks against the current program, else its first fenced
+///   code block, else all of it, as the whole program.
+/// - A program is done once clean. After `REPAIRS` repairs it is done if it has no errors,
+///   and is otherwise written again in a fresh conversation. Its take is its best attempt.
+/// - Takes without errors come first; the judge orders each group. The judge's turns are not
+///   charged to the budget.
+/// - With a start program, the brief comes with it and its run, and every program, rewrites
+///   included, begins as it.
 pub fn direct(
     llm: &dyn LlmClient,
     judge: &dyn LlmClient,
@@ -312,8 +463,138 @@ pub fn direct(
     brief: &Brief,
     budget: &mut Budget,
 ) -> Vec<Take> {
-    let _ = (llm, judge, backend, engine, brief, budget);
-    todo!()
+    let system = format!("{WRITER}\n\n{}", backend.language(brief));
+    let mut opening = vec![Part::Text(brief.text.clone())];
+    opening.extend(brief.reference.iter().map(|png| Part::Png(png.clone())));
+    if let Some(start) = &brief.start {
+        let run = engine.attempt(backend, start, &brief.predicates);
+        opening.push(Part::Text(format!("Edit this program; its run follows.\n```python\n{start}```")));
+        opening.extend(feedback(&run));
+    }
+    let begin = brief.start.clone().unwrap_or_default();
+    let mut takes = vec![];
+    for i in 0..CANDIDATES {
+        let left = (CANDIDATES - i) as u64;
+        let share = Budget { turns: budget.turns / left as u32, tokens: budget.tokens / left };
+        let (mut turns, mut tokens) = (0, 0);
+        let mut best: Option<(Counts, String, Attempt)> = None;
+        'program: while turns < share.turns && tokens < share.tokens {
+            let mut messages = vec![Message { role: Role::User, parts: opening.clone() }];
+            let mut program = begin.clone();
+            for repair in 0..=REPAIRS {
+                if turns >= share.turns || tokens >= share.tokens {
+                    break 'program;
+                }
+                turns += 1;
+                let Ok(reply) = llm.send(&system, &messages) else { break 'program };
+                tokens += reply.input_tokens + reply.output_tokens;
+                // Edits that do not apply leave the program as it was, not run again.
+                let (attempt, ran) = match revise(&program, &reply.text) {
+                    Ok(revised) => {
+                        program = revised;
+                        (engine.attempt(backend, &program, &brief.predicates), true)
+                    }
+                    Err(diagnostics) => (Attempt { diagnostics, views: vec![], scene: None }, false),
+                };
+                let counts = counts(&attempt.diagnostics);
+                messages.push(Message { role: Role::Assistant, parts: vec![Part::Text(reply.text)] });
+                messages.push(Message { role: Role::User, parts: feedback(&attempt) });
+                let done = counts.errors == 0 && (counts.warnings == 0 || repair == REPAIRS);
+                if ran && best.as_ref().is_none_or(|(b, ..)| counts <= *b) {
+                    best = Some((counts, program.clone(), attempt));
+                }
+                if done {
+                    break 'program;
+                }
+            }
+        }
+        budget.turns -= turns;
+        budget.tokens = budget.tokens.saturating_sub(tokens);
+        if let Some((_, program, attempt)) = best {
+            takes.push(Take { program, attempt, turns, tokens });
+        }
+    }
+    rank(judge, brief, takes)
+}
+
+/// How the writer answers; `SceneBackend::language` follows it in the system prompt.
+const WRITER: &str = "You direct product shots by writing programs. The user gives a brief; reply with \
+the whole program in one fenced code block. Each run comes back with its errors and warnings as JSON \
+and its draft views: the camera, then front, side and top. Fix them with search/replace blocks, each \
+search text copied exactly from the current program and unique in it:
+<<<<<<< SEARCH
+lines from the program
+=======
+their replacement
+>>>>>>> REPLACE
+or reply with the whole program again in a fenced code block.";
+
+/// How the judge answers.
+const JUDGE: &str = "You judge takes of a product shot against its brief on meaning and taste only: \
+does the shot show what the brief asks for, and does it look good. Reply with the take numbers, best \
+first, separated by commas.";
+
+/// The program a reply makes of `program`: its search/replace blocks applied, else its first
+/// fenced code block, else the whole reply.
+fn revise(program: &str, reply: &str) -> Result<String, Vec<Diagnostic>> {
+    let edits: Vec<Edit> = reply
+        .split("<<<<<<< SEARCH\n")
+        .skip(1)
+        .filter_map(|block| {
+            let (search, rest) = block.split_once("\n=======\n")?;
+            let (replace, _) = rest.split_once("\n>>>>>>> REPLACE")?;
+            Some(Edit { search: search.into(), replace: replace.into() })
+        })
+        .collect();
+    if !edits.is_empty() {
+        return apply(program, &edits);
+    }
+    let fenced = reply.split_once("```").and_then(|(_, rest)| {
+        let (_, body) = rest.split_once('\n')?;
+        Some(body.split_once("```").map_or(body, |(code, _)| code))
+    });
+    Ok(fenced.unwrap_or(reply).trim().to_owned() + "\n")
+}
+
+fn counts(diagnostics: &[Diagnostic]) -> Counts {
+    let n = |s: Severity| diagnostics.iter().filter(|d| d.severity == s).count();
+    Counts { errors: n(Severity::Error), warnings: n(Severity::Warning) }
+}
+
+/// What the writer sees of an attempt: its diagnostics, then its views.
+fn feedback(attempt: &Attempt) -> Vec<Part> {
+    let found = serde_json::to_string(&attempt.diagnostics).expect("diagnostics serialize");
+    let mut parts = vec![Part::Text(if attempt.diagnostics.is_empty() { "No findings.".into() } else { found })];
+    parts.extend(attempt.views.iter().map(|(_, png)| Part::Png(png.clone())));
+    parts
+}
+
+/// Takes without errors first, each group in the judge's order; a take the judge leaves out
+/// keeps its place after those it named.
+fn rank(judge: &dyn LlmClient, brief: &Brief, takes: Vec<Take>) -> Vec<Take> {
+    let mut order: Vec<usize> = vec![];
+    if takes.len() > 1 {
+        let mut parts = vec![Part::Text(format!("Brief: {}", brief.text))];
+        if let Some(png) = &brief.reference {
+            parts.extend([Part::Text("Reference:".into()), Part::Png(png.clone())]);
+        }
+        for (i, take) in takes.iter().enumerate() {
+            parts.push(Part::Text(format!("Take {}:", i + 1)));
+            parts.extend(take.attempt.views.first().map(|(_, png)| Part::Png(png.clone())));
+        }
+        let reply = judge.send(JUDGE, &[Message { role: Role::User, parts }]).map(|r| r.text).unwrap_or_default();
+        for n in reply.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<usize>().ok()) {
+            if (1..=takes.len()).contains(&n) && !order.contains(&(n - 1)) {
+                order.push(n - 1);
+            }
+        }
+    }
+    let rest: Vec<usize> = (0..takes.len()).filter(|i| !order.contains(i)).collect();
+    order.extend(rest);
+    let mut slots: Vec<Option<Take>> = takes.into_iter().map(Some).collect();
+    let mut ranked: Vec<Take> = order.into_iter().filter_map(|i| slots[i].take()).collect();
+    ranked.sort_by_key(|t| counts(&t.attempt.diagnostics).errors > 0);
+    ranked
 }
 
 /// Primary H1 metrics. They do not depend on the renderer.
@@ -327,7 +608,8 @@ pub struct Metrics {
     pub tokens: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Ordered by errors, then warnings: fewer is better.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Counts {
     pub errors: usize,
     pub warnings: usize,
@@ -335,14 +617,74 @@ pub struct Counts {
 
 /// `takes` ranked best first, as `direct` returns them.
 pub fn metrics(takes: &[Take]) -> Metrics {
-    let count = |t: &Take, s: Severity| t.attempt.diagnostics.iter().filter(|d| d.severity == s).count();
     Metrics {
-        best: takes
-            .first()
-            .map(|t| Counts { errors: count(t, Severity::Error), warnings: count(t, Severity::Warning) }),
-        clean_takes: takes.iter().filter(|t| count(t, Severity::Error) == 0).count(),
+        best: takes.first().map(|t| counts(&t.attempt.diagnostics)),
+        clean_takes: takes.iter().filter(|t| counts(&t.attempt.diagnostics).errors == 0).count(),
         turns: takes.iter().map(|t| t.turns).sum(),
         tokens: takes.iter().map(|t| t.tokens).sum(),
+    }
+}
+
+/// How far a take is from a goal scene, over what both hold. None where they share nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Distance {
+    /// Mean distance between the rest positions of the nodes both have, in meters, empty
+    /// groups left out.
+    pub nodes: Option<f64>,
+    /// Between the rest camera eyes, in meters.
+    pub camera: f64,
+    /// Between the rest view directions, eye to target, in radians.
+    pub view: f64,
+    /// Mean exposure difference of the lights both have, in stops.
+    pub exposure: Option<f64>,
+    /// Mean angle between those lights' directions (azimuth and elevation), in radians.
+    pub direction: Option<f64>,
+}
+
+pub fn distance(take: &aes_scene::Resolved, goal: &aes_scene::Resolved) -> Distance {
+    let mean = |v: Vec<f64>| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+    let gap = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+    // An empty group holds nothing, so it is at most a point to look at. An imported camera
+    // aims at one on the first surface its view ray meets: moving a node moves it, and
+    // `view` already measures where the camera looks.
+    let empty: Vec<&aes_ir::NodeId> = goal
+        .scene
+        .walk()
+        .into_iter()
+        .filter(|(n, _)| matches!(&n.kind, aes_ir::NodeKind::Group { children } if children.is_empty()))
+        .map(|(n, _)| &n.id)
+        .collect();
+    let nodes = goal
+        .rest
+        .iter()
+        .filter(|(id, _)| !empty.contains(id))
+        .filter_map(|(id, g)| Some(gap(take.rest.get(id)?.translation, g.translation)))
+        .collect();
+    let lights: Vec<_> = goal
+        .scene
+        .look
+        .lights
+        .iter()
+        .filter_map(|g| Some((take.scene.look.lights.iter().find(|l| l.id == g.id)?, g)))
+        .collect();
+    let toward = |l: &aes_ir::Light| {
+        let (az, el) = (l.azimuth.0, l.elevation.0);
+        [az.sin() * el.cos(), el.sin(), az.cos() * el.cos()]
+    };
+    // atan2 keeps small angles exact, where acos of the dot product does not.
+    let angle = |a: [f64; 3], b: [f64; 3]| {
+        let cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        gap(cross, [0.0; 3]).atan2((0..3).map(|i| a[i] * b[i]).sum())
+    };
+    Distance {
+        nodes: mean(nodes),
+        camera: gap(take.rest_camera.eye, goal.rest_camera.eye),
+        view: {
+            let ahead = |c: &aes_scene::CameraPose| std::array::from_fn(|i| c.target[i] - c.eye[i]);
+            angle(ahead(&take.rest_camera), ahead(&goal.rest_camera))
+        },
+        exposure: mean(lights.iter().map(|(t, g)| (t.exposure - g.exposure).abs()).collect()),
+        direction: mean(lights.iter().map(|(t, g)| angle(toward(t), toward(g))).collect()),
     }
 }
 

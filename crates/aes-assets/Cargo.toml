@@ -8,4 +8,8 @@ publish.workspace = true
 [dependencies]
 aes-ir.workspace = true
 serde.workspace = true
-# ponytail: add blake3, serde_json, gltf (import) and an HTTP client (Tripo, Meshy) when implementing.
+serde_json.workspace = true
+blake3.workspace = true
+gltf.workspace = true
+ureq.workspace = true
+base64.workspace = true

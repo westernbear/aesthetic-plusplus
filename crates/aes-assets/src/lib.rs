@@ -2,9 +2,13 @@
 //! content hash and recorded with its license and source. Image-to-3D results are
 //! ingested like any other file, so a scene never depends on a remote service after ingest.
 
-use aes_ir::{Diagnostic, Scene};
+use aes_ir::schema::{Dsl, Shape, Ty, TypeDef};
+use aes_ir::{Diagnostic, FontKey, HdriKey, ImageKey, Material, MeshKey, NodeKind, Rgb, Scene};
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -29,6 +33,11 @@ pub enum Kind {
 pub enum License {
     Cc0,
     CcBy {
+        credit: String,
+    },
+    /// SIL Open Font License: fonts only. `credit` is the copyright notice the license
+    /// requires to travel with the font.
+    Ofl {
         credit: String,
     },
     /// Made by a generator, on its terms: an image-to-3D service, or Blender for the bpy
@@ -85,31 +94,524 @@ pub struct Registry {
 }
 
 impl Registry {
+    /// A root without `registry.json` is an empty registry.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let _ = root;
-        todo!("read root/registry.json")
+        let entries = match fs::read(root.join(REGISTRY)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(e) => return Err(e),
+        };
+        Ok(Self { root: root.to_owned(), entries })
     }
 
-    /// Loads a mesh after checking its hash. A mismatch is an I/O error: pinned files are never edited.
+    /// The pinned bytes of `key`, which must be an asset of `kind`. A hash mismatch is an
+    /// I/O error: pinned files are never edited.
+    pub fn file(&self, key: &str, kind: Kind) -> io::Result<Vec<u8>> {
+        let entry =
+            self.entries.get(key).filter(|e| e.asset.kind == kind).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("the registry has no {kind:?} `{key}`"))
+            })?;
+        let bytes = fs::read(self.root.join(&entry.hash))?;
+        let actual = blake3::hash(&bytes).to_hex();
+        if actual.as_str() != entry.hash {
+            return Err(invalid(format!("`{key}` is pinned to {} but its file hashes to {actual}", entry.hash)));
+        }
+        Ok(bytes)
+    }
+
+    /// Loads a mesh after checking its hash.
     /// Components are connected through shared vertex positions and numbered by their lowest
     /// vertex index, so part numbers are stable.
     pub fn mesh(&self, key: &str) -> io::Result<Imported> {
-        let _ = key;
-        todo!("glTF import, base color not loaded; split into connected components")
+        let mesh = read_glb(&self.file(key, Kind::Mesh)?)?;
+        let parts = self.entries[key].asset.parts.clone();
+        let found = mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
+        if !parts.is_empty() && parts.len() != found {
+            let msg = format!("`{key}` names {} parts but its mesh has {found} connected components", parts.len());
+            return Err(invalid(msg));
+        }
+        Ok(Imported { mesh, parts })
     }
 
     /// Every registry key `scene` names exists as the right kind (`AST001`), and every part
     /// an asset's `parts` names exists (`AST002`).
     pub fn check(&self, scene: &Scene) -> Vec<Diagnostic> {
-        let _ = scene;
-        todo!("each MeshKey, HdriKey, FontKey and ImageKey in the scene's JSON, found through its schema")
+        let mut out = vec![];
+        let value = serde_json::to_value(scene).expect("IR types serialize to JSON");
+        let Shape::Record(fields) = &Scene::def().shape else { unreachable!("Scene is a record") };
+        for f in fields.iter() {
+            self.keys_in(&value[f.name], &f.ty, &format!("#{}", f.name), &mut out);
+        }
+        for (n, _) in scene.walk() {
+            let NodeKind::Asset { key, parts, .. } = &n.kind else { continue };
+            let Some(entry) = self.entries.get(&key.0).filter(|e| e.asset.kind == Kind::Mesh) else { continue };
+            for p in parts.iter().filter(|p| !entry.asset.parts.contains(&p.part)) {
+                let msg = format!("`{}` has no part `{}`", key.0, p.part);
+                out.push(Diagnostic {
+                    expected: Some(entry.asset.parts.join(", ")),
+                    actual: Some(p.part.clone()),
+                    ..Diagnostic::new(&UNKNOWN_PART, Some(n.id.0.clone()), msg)
+                });
+            }
+        }
+        out
     }
 
-    /// Stores `bytes` under their hash and records the entry. Library files must be CC0 or CC-BY.
-    pub fn ingest(&mut self, key: &str, bytes: &[u8], asset: Asset) -> io::Result<()> {
-        let _ = (key, bytes, asset);
-        todo!("blake3 the bytes, write root/<hash>, rewrite registry.json")
+    /// `AST001` for each registry key in `v`, a value of type `ty`, found under `at`: the
+    /// nearest enclosing id, else the Scene field.
+    fn keys_in(&self, v: &Value, ty: &Ty, at: &str, out: &mut Vec<Diagnostic>) {
+        match ty {
+            Ty::Named(def) => {
+                let def = def();
+                let at = v.get("id").and_then(Value::as_str).unwrap_or(at);
+                let fields = match &def.shape {
+                    Shape::Newtype(_) => return self.key(def, v, at, out),
+                    Shape::Record(fields) => *fields,
+                    Shape::Union { tag, variants } => {
+                        variants.iter().find(|var| v[tag] == var.tag).map_or(&[][..], |var| var.fields)
+                    }
+                    Shape::Choice(_) => &[],
+                };
+                for f in fields {
+                    self.keys_in(&v[f.name], &f.ty, at, out);
+                }
+            }
+            Ty::Option(t) => self.keys_in(v, t, at, out),
+            Ty::List(t) | Ty::Array(t, _) => {
+                for item in v.as_array().into_iter().flatten() {
+                    self.keys_in(item, t, at, out);
+                }
+            }
+            Ty::Float | Ty::Int | Ty::Bool | Ty::Str => {}
+        }
     }
+
+    fn key(&self, def: &TypeDef, v: &Value, at: &str, out: &mut Vec<Diagnostic>) {
+        let kinds = [
+            (MeshKey::def(), Kind::Mesh),
+            (HdriKey::def(), Kind::Hdri),
+            (FontKey::def(), Kind::Font),
+            (ImageKey::def(), Kind::Image),
+        ];
+        let (Some(&(_, kind)), Some(key)) = (kinds.iter().find(|(d, _)| std::ptr::eq(*d, def)), v.as_str()) else {
+            return;
+        };
+        let found = self.entries.get(key).map(|e| e.asset.kind);
+        if found != Some(kind) {
+            let msg = format!("the registry has no {} `{key}`", kind.noun());
+            out.push(Diagnostic {
+                expected: Some(kind.noun().into()),
+                actual: Some(found.map_or("nothing", Kind::noun).into()),
+                ..Diagnostic::new(&UNKNOWN_ASSET, Some(at.into()), msg)
+            });
+        }
+    }
+
+    /// Stores `bytes` under their hash and records the entry. Library files must be CC0,
+    /// CC-BY or OFL, which `License` enforces.
+    pub fn ingest(&mut self, key: &str, bytes: &[u8], asset: Asset) -> io::Result<()> {
+        if matches!(asset.license, License::Ofl { .. }) && asset.kind != Kind::Font {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("`{key}`: OFL covers fonts only")));
+        }
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        fs::create_dir_all(&self.root)?;
+        fs::write(self.root.join(&hash), bytes)?;
+        let mut entries = self.entries.clone();
+        entries.insert(key.into(), Entry { hash, asset });
+        let tmp = self.root.join(format!("{REGISTRY}.tmp"));
+        fs::write(&tmp, serde_json::to_vec_pretty(&entries).map_err(invalid)?)?;
+        fs::rename(tmp, self.root.join(REGISTRY))?;
+        self.entries = entries;
+        Ok(())
+    }
+}
+
+const REGISTRY: &str = "registry.json";
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Mesh => "mesh",
+            Kind::Hdri => "HDRI",
+            Kind::Font => "font",
+            Kind::Image => "image",
+        }
+    }
+}
+
+fn invalid(e: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e.to_string())
+}
+
+/// The triangles of a binary or embedded glTF's default scene, node transforms applied.
+/// `parts` numbers the connected components.
+pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
+    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
+    let buffers = g
+        .buffers()
+        .map(|b| match b.source() {
+            gltf::buffer::Source::Bin => g.blob.clone().ok_or_else(|| invalid("the GLB has no binary chunk")),
+            gltf::buffer::Source::Uri(uri) => data_uri(uri),
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let scene = g.default_scene().or_else(|| g.scenes().next()).ok_or_else(|| invalid("the glTF has no scene"))?;
+    let mut mesh = TriMesh::default();
+    let mut seen = vec![false; g.nodes().len()];
+    let mut todo: Vec<(gltf::Node, [[f32; 4]; 4])> = scene.nodes().map(|n| (n, IDENTITY)).collect();
+    while let Some((node, parent)) = todo.pop() {
+        // glTF nodes form a strict tree; a node reached twice would repeat or never end.
+        if std::mem::replace(&mut seen[node.index()], true) {
+            return Err(invalid(format!("node {} is reached twice; glTF nodes must form a tree", node.index())));
+        }
+        let m = mul(&parent, &node.transform().matrix());
+        for prim in node.mesh().iter().flat_map(|m| m.primitives()) {
+            if prim.mode() != gltf::mesh::Mode::Triangles {
+                return Err(invalid(format!("a primitive is drawn as {:?}, not triangles", prim.mode())));
+            }
+            let r = prim.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
+            let base = mesh.positions.len() as u32;
+            let positions: Vec<[f32; 3]> =
+                r.read_positions().ok_or_else(|| invalid("a primitive has no positions"))?.collect();
+            let indices: Vec<u32> = match r.read_indices() {
+                Some(i) => i.into_u32().collect(),
+                None => (0..positions.len() as u32).collect(),
+            };
+            let triangles: Vec<[u32; 3]> = indices.as_chunks().0.to_vec();
+            if triangles.iter().flatten().any(|&i| i as usize >= positions.len()) {
+                return Err(invalid("a triangle index is out of range"));
+            }
+            let normals: Vec<[f32; 3]> = match r.read_normals() {
+                Some(n) => n.collect(),
+                None => vertex_normals(&positions, &triangles),
+            };
+            let cof = cofactor(&m);
+            mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
+            mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
+            mesh.triangles.extend(triangles.iter().map(|t| t.map(|i| i + base)));
+            if mesh.triangles.len() > MAX_TRIANGLES {
+                return Err(invalid(format!("the mesh has over {MAX_TRIANGLES} triangles")));
+            }
+        }
+        todo.extend(node.children().map(|c| (c, m)));
+    }
+    mesh.parts = components(&mesh);
+    Ok(mesh)
+}
+
+/// Far above any product mesh (image-to-3D tops out near 2M), low enough that a hostile file
+/// cannot exhaust memory by instancing.
+const MAX_TRIANGLES: usize = 20_000_000;
+
+fn data_uri(uri: &str) -> io::Result<Vec<u8>> {
+    let data = uri
+        .strip_prefix("data:")
+        .and_then(|rest| rest.split_once(";base64,"))
+        .ok_or_else(|| invalid(format!("buffer `{uri}` is not embedded; pinned files must be self-contained")))?
+        .1;
+    base64::engine::general_purpose::STANDARD.decode(data).map_err(invalid)
+}
+
+/// Per triangle, the number of its connected component; components are joined by shared
+/// vertices and by vertices at the same position, and numbered by their lowest vertex.
+fn components(mesh: &TriMesh) -> Vec<u32> {
+    let mut parent: Vec<usize> = (0..mesh.positions.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let union = |parent: &mut Vec<usize>, a: usize, b: usize| {
+        let (ra, rb) = (root(parent, a), root(parent, b));
+        parent[ra.max(rb)] = ra.min(rb);
+    };
+    let mut at: HashMap<[u32; 3], usize> = HashMap::new();
+    for (i, p) in mesh.positions.iter().enumerate() {
+        let first = *at.entry(p.map(f32::to_bits)).or_insert(i);
+        union(&mut parent, first, i);
+    }
+    for t in &mesh.triangles {
+        union(&mut parent, t[0] as usize, t[1] as usize);
+        union(&mut parent, t[0] as usize, t[2] as usize);
+    }
+    // Each root is its component's lowest vertex; number the roots triangles reach, in order.
+    let mut used: Vec<usize> = mesh.triangles.iter().map(|t| root(&mut parent, t[0] as usize)).collect();
+    let roots = used.clone();
+    used.sort_unstable();
+    used.dedup();
+    roots.iter().map(|r| used.binary_search(r).expect("a root of a triangle") as u32).collect()
+}
+
+/// Area-weighted vertex normals.
+pub fn vertex_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
+    let mut n = vec![[0.0f32; 3]; positions.len()];
+    for t in triangles {
+        let [a, b, c] = t.map(|i| positions[i as usize]);
+        let face = cross(sub(b, a), sub(c, a));
+        for &i in t {
+            n[i as usize] = add(n[i as usize], face);
+        }
+    }
+    n.into_iter().map(normalize).collect()
+}
+
+const IDENTITY: [[f32; 4]; 4] =
+    [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+
+/// Column-major 4x4 product, as glTF stores matrices.
+fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    std::array::from_fn(|c| std::array::from_fn(|r| (0..4).map(|k| a[k][r] * b[c][k]).sum()))
+}
+
+fn point(m: &[[f32; 4]; 4], p: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|r| m[0][r] * p[0] + m[1][r] * p[1] + m[2][r] * p[2] + m[3][r])
+}
+
+fn linear(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|r| m[0][r] * v[0] + m[1][r] * v[1] + m[2][r] * v[2])
+}
+
+/// The cofactor matrix of `m`'s linear part: the inverse transpose up to a positive scale
+/// for any transform that does not mirror, which is all normals need.
+fn cofactor(m: &[[f32; 4]; 4]) -> [[f32; 3]; 3] {
+    let col = |c: usize| [m[c][0], m[c][1], m[c][2]];
+    let (x, y, z) = (col(0), col(1), col(2));
+    let det = dot(x, cross(y, z));
+    let s = if det < 0.0 { -1.0 } else { 1.0 };
+    [cross(y, z), cross(z, x), cross(x, y)].map(|c| c.map(|v| v * s))
+}
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+fn normalize(v: [f32; 3]) -> [f32; 3] {
+    let l = dot(v, v).sqrt();
+    if l > 0.0 { v.map(|x| x / l) } else { [0.0, 1.0, 0.0] }
+}
+
+/// A binary glTF under construction: JSON arrays plus one binary buffer.
+pub struct Glb {
+    json: serde_json::Map<String, Value>,
+    bin: Vec<u8>,
+}
+
+impl Default for Glb {
+    fn default() -> Self {
+        let Value::Object(json) = json!({"asset": {"version": "2.0", "generator": "aesthetic++"}, "scene": 0}) else {
+            unreachable!("an object literal")
+        };
+        Self { json, bin: vec![] }
+    }
+}
+
+impl Glb {
+    /// Appends `item` to the top-level array `array` and returns its index.
+    pub fn push(&mut self, array: &str, item: Value) -> usize {
+        let Value::Array(items) = self.json.entry(array).or_insert_with(|| json!([])) else {
+            unreachable!("`{array}` is only ever an array")
+        };
+        items.push(item);
+        items.len() - 1
+    }
+
+    /// Adds `mesh` with one primitive per part number, drawn with `materials[part]` when
+    /// given, and returns the mesh index.
+    pub fn mesh(&mut self, mesh: &TriMesh, materials: Option<&[usize]>) -> usize {
+        let (lo, hi) = mesh.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+            (std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i])))
+        });
+        let position = self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some((lo, hi)), Some(34962));
+        let normal = self.accessor(mesh.normals.as_flattened(), 5126, "VEC3", None, Some(34962));
+        let parts = mesh.parts.iter().max().map_or(0, |p| p + 1);
+        let primitives: Vec<Value> = (0..parts)
+            .filter_map(|part| {
+                let idx: Vec<u32> =
+                    mesh.triangles.iter().zip(&mesh.parts).filter(|(_, p)| **p == part).flat_map(|(t, _)| *t).collect();
+                (!idx.is_empty()).then(|| {
+                    let indices = self.accessor(&idx, 5125, "SCALAR", None, Some(34963));
+                    let mut prim = json!({"attributes": {"POSITION": position, "NORMAL": normal}, "indices": indices});
+                    if let Some(m) = materials {
+                        prim["material"] = json!(m[part as usize]);
+                    }
+                    prim
+                })
+            })
+            .collect();
+        self.push("meshes", json!({"primitives": primitives}))
+    }
+
+    /// Adds `m` as glTF 2.0 metallic-roughness, plus the KHR extensions for whatever of
+    /// emission, IOR, transmission, absorption, clearcoat, sheen, specular and thin film
+    /// differs from glTF's defaults, and returns the material index. Colors become linear
+    /// Rec.709; a glass with no depth passes its transmission color as the base color, as
+    /// glTF tints transmission by it.
+    // ponytail: no anisotropy (glTF needs tangents), textures or subsurface.
+    pub fn material(&mut self, m: &Material) -> usize {
+        let rgb = |c: [f64; 3]| Rgb(c).to_rec709().map(|v| v.clamp(0.0, 1.0));
+        let surface_tint = if m.transmission_depth.0 > 0.0 { 0.0 } else { m.transmission_weight };
+        let base: [f64; 3] = std::array::from_fn(|k| {
+            let b = m.base_color.0[k] * m.base_weight;
+            b + (m.transmission_color.0[k] - b) * surface_tint
+        });
+        let [r, g, b] = rgb(base);
+        let mut out = json!({
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [r, g, b, m.geometry_opacity],
+                "metallicFactor": m.base_metalness,
+                "roughnessFactor": m.specular_roughness,
+            },
+            "alphaMode": if m.geometry_opacity < 1.0 { "BLEND" } else { "OPAQUE" },
+            "doubleSided": m.geometry_thin_walled,
+        });
+        let mut ext = serde_json::Map::new();
+        let emission = m.emission_color.to_rec709().map(|v| v.max(0.0) * m.emission_luminance);
+        let peak = emission.iter().copied().fold(0.0, f64::max);
+        if peak > 0.0 {
+            out["emissiveFactor"] = json!(emission.map(|v| v / peak));
+            ext.insert("KHR_materials_emissive_strength".into(), json!({"emissiveStrength": peak}));
+        }
+        if m.specular_ior != 1.5 {
+            ext.insert("KHR_materials_ior".into(), json!({"ior": m.specular_ior}));
+        }
+        if m.transmission_weight > 0.0 {
+            ext.insert("KHR_materials_transmission".into(), json!({"transmissionFactor": m.transmission_weight}));
+        }
+        if m.transmission_weight > 0.0 && m.transmission_depth.0 > 0.0 {
+            let volume = json!({
+                "thicknessFactor": 1.0,
+                "attenuationColor": rgb(m.transmission_color.0),
+                "attenuationDistance": m.transmission_depth.0,
+            });
+            ext.insert("KHR_materials_volume".into(), volume);
+        }
+        if m.coat_weight > 0.0 {
+            let coat = json!({"clearcoatFactor": m.coat_weight, "clearcoatRoughnessFactor": m.coat_roughness});
+            ext.insert("KHR_materials_clearcoat".into(), coat);
+        }
+        if m.fuzz_weight > 0.0 {
+            let sheen = json!({
+                "sheenColorFactor": rgb(m.fuzz_color.0.map(|c| c * m.fuzz_weight)),
+                "sheenRoughnessFactor": m.fuzz_roughness,
+            });
+            ext.insert("KHR_materials_sheen".into(), sheen);
+        }
+        if m.specular_weight != 1.0 || m.specular_color != Rgb([1.0; 3]) {
+            let spec = json!({"specularFactor": m.specular_weight, "specularColorFactor": rgb(m.specular_color.0)});
+            ext.insert("KHR_materials_specular".into(), spec);
+        }
+        if m.thin_film_weight > 0.0 {
+            let nm = m.thin_film_thickness.0 * 1e9;
+            let film = json!({
+                "iridescenceFactor": m.thin_film_weight,
+                "iridescenceIor": m.thin_film_ior,
+                "iridescenceThicknessMinimum": nm,
+                "iridescenceThicknessMaximum": nm,
+            });
+            ext.insert("KHR_materials_iridescence".into(), film);
+        }
+        for name in ext.keys() {
+            let Value::Array(used) = self.json.entry("extensionsUsed").or_insert_with(|| json!([])) else {
+                unreachable!("`extensionsUsed` is only ever an array")
+            };
+            if !used.iter().any(|u| u == name) {
+                used.push(json!(name));
+            }
+        }
+        if !ext.is_empty() {
+            out["extensions"] = Value::Object(ext);
+        }
+        self.push("materials", out)
+    }
+
+    /// Writes `data` (f32 or u32 words; `kind` SCALAR or VEC2–VEC4) to the buffer and returns
+    /// its accessor index. `target` is the buffer view's: vertices, indices, or none for
+    /// animation samples.
+    pub fn accessor<T: ToLe + Copy>(
+        &mut self,
+        data: &[T],
+        component: u32,
+        kind: &str,
+        bounds: Option<([f32; 3], [f32; 3])>,
+        target: Option<u32>,
+    ) -> usize {
+        let width = kind.strip_prefix("VEC").and_then(|n| n.parse().ok()).unwrap_or(1);
+        let count = data.len() / width;
+        let offset = self.bin.len();
+        for v in data {
+            self.bin.extend_from_slice(&v.to_le());
+        }
+        let mut view = json!({"buffer": 0, "byteOffset": offset, "byteLength": self.bin.len() - offset});
+        if let Some(t) = target {
+            view["target"] = json!(t);
+        }
+        let view = self.push("bufferViews", view);
+        let mut a = json!({"bufferView": view, "componentType": component, "count": count, "type": kind});
+        if let Some((lo, hi)) = bounds {
+            a["min"] = json!(lo);
+            a["max"] = json!(hi);
+        }
+        self.push("accessors", a)
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        self.json.insert("buffers".into(), json!([{"byteLength": self.bin.len()}]));
+        let mut text = serde_json::to_vec(&self.json).expect("JSON values serialize");
+        text.resize(text.len().next_multiple_of(4), b' ');
+        self.bin.resize(self.bin.len().next_multiple_of(4), 0);
+        let total = 12 + 8 + text.len() + 8 + self.bin.len();
+        let mut out = Vec::with_capacity(total);
+        let word = |out: &mut Vec<u8>, w: usize| out.extend_from_slice(&(w as u32).to_le_bytes());
+        out.extend_from_slice(b"glTF");
+        word(&mut out, 2);
+        word(&mut out, total);
+        word(&mut out, text.len());
+        out.extend_from_slice(b"JSON");
+        out.extend_from_slice(&text);
+        word(&mut out, self.bin.len());
+        out.extend_from_slice(b"BIN\0");
+        out.extend_from_slice(&self.bin);
+        out
+    }
+}
+
+/// A buffer word in little-endian order.
+pub trait ToLe {
+    fn to_le(self) -> [u8; 4];
+}
+
+impl ToLe for f32 {
+    fn to_le(self) -> [u8; 4] {
+        self.to_le_bytes()
+    }
+}
+
+impl ToLe for u32 {
+    fn to_le(self) -> [u8; 4] {
+        self.to_le_bytes()
+    }
+}
+
+/// A GLB of `mesh` alone, one primitive per part, in one node of one scene.
+pub fn write_glb(mesh: &TriMesh) -> Vec<u8> {
+    let mut g = Glb::default();
+    let m = g.mesh(mesh, None);
+    let node = g.push("nodes", json!({"mesh": m}));
+    g.push("scenes", json!({"nodes": [node]}));
+    g.finish()
 }
 
 /// An image-to-3D service. Returns GLB with shape and base color, no PBR maps. The base
@@ -118,26 +620,100 @@ pub trait ImageTo3d {
     fn generate(&self, image_png: &[u8], seed: u64) -> io::Result<Vec<u8>>;
 }
 
-/// Primary. Model version pinned to H3.1, seed passed through.
+/// Primary: Tripo H3.1 over the v3 API, model version pinned, seed passed as `model_seed`.
+// ponytail: written from the API docs (2026-12); untested against the live service, which
+// needs a key. The image goes inline as a data URL.
 pub struct Tripo {
     pub api_key: String,
+    /// `TRIPO_API`, except in tests.
+    pub base_url: String,
 }
 
-/// Backup. Meshy 7.5; the account must have training on user data turned off.
+pub const TRIPO_API: &str = "https://openapi.tripo3d.ai/v3";
+/// Tripo H3.1.
+pub const TRIPO_MODEL: &str = "v3.1-20260211";
+
+/// Backup: Meshy 7.5 over the v2 API. The account must have training on user data turned off.
+// ponytail: Meshy takes no seed, so the same image can give another mesh; the seed recorded
+// in the license is the caller's. Untested against the live service, like Tripo.
 pub struct Meshy {
     pub api_key: String,
+    /// `MESHY_API`, except in tests.
+    pub base_url: String,
 }
+
+pub const MESHY_API: &str = "https://api.meshy.ai/openapi/v2";
+pub const MESHY_MODEL: &str = "meshy-7.5";
 
 impl ImageTo3d for Tripo {
     fn generate(&self, image_png: &[u8], seed: u64) -> io::Result<Vec<u8>> {
-        let _ = (image_png, seed);
-        todo!()
+        let body = json!({"input": png_data_url(image_png), "model": TRIPO_MODEL, "texture": true, "pbr": false, "model_seed": seed});
+        let created = post(&format!("{}/generation/image-to-model", self.base_url), &self.api_key, &body)?;
+        let id = created["data"]["task_id"].as_str().ok_or_else(|| invalid(format!("no task id in {created}")))?;
+        let url = format!("{}/tasks/{id}", self.base_url);
+        let model = poll(|| {
+            let task = get(&url, &self.api_key)?;
+            let data = &task["data"];
+            Ok(match data["status"].as_str() {
+                Some("success") => Some(data["output"]["model_url"].as_str().map(str::to_owned)),
+                Some("failed" | "cancelled" | "banned" | "expired") => {
+                    return Err(io::Error::other(format!("Tripo task {id} ended: {data}")));
+                }
+                _ => None,
+            })
+        })?;
+        download(&model.ok_or_else(|| invalid("Tripo returned no model_url"))?)
     }
 }
 
 impl ImageTo3d for Meshy {
     fn generate(&self, image_png: &[u8], seed: u64) -> io::Result<Vec<u8>> {
-        let _ = (image_png, seed);
-        todo!()
+        let _ = seed;
+        let body = json!({"image_url": png_data_url(image_png), "ai_model": MESHY_MODEL, "should_texture": true, "enable_pbr": false});
+        let created = post(&format!("{}/image-to-3d", self.base_url), &self.api_key, &body)?;
+        let id = created["id"].as_str().ok_or_else(|| invalid(format!("no task id in {created}")))?;
+        let url = format!("{}/tasks/{id}", self.base_url);
+        let model = poll(|| {
+            let task = get(&url, &self.api_key)?;
+            Ok(match task["status"].as_str() {
+                Some("SUCCEEDED") => Some(task["model_urls"]["glb"].as_str().map(str::to_owned)),
+                Some("FAILED" | "CANCELED") => return Err(io::Error::other(format!("Meshy task {id} ended: {task}"))),
+                _ => None,
+            })
+        })?;
+        download(&model.ok_or_else(|| invalid("Meshy returned no glb URL"))?)
     }
+}
+
+fn png_data_url(png: &[u8]) -> String {
+    format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
+}
+
+fn post(url: &str, key: &str, body: &Value) -> io::Result<Value> {
+    json_of(ureq::post(url).header("Authorization", format!("Bearer {key}")).send_json(body))
+}
+
+fn get(url: &str, key: &str) -> io::Result<Value> {
+    json_of(ureq::get(url).header("Authorization", format!("Bearer {key}")).call())
+}
+
+fn json_of(resp: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> io::Result<Value> {
+    resp.map_err(io::Error::other)?.body_mut().read_json().map_err(io::Error::other)
+}
+
+/// Calls `step` every 5 seconds until it returns a result, for at most 30 minutes.
+fn poll<T>(mut step: impl FnMut() -> io::Result<Option<T>>) -> io::Result<T> {
+    for _ in 0..360 {
+        if let Some(done) = step()? {
+            return Ok(done);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+    Err(io::Error::new(io::ErrorKind::TimedOut, "the task did not finish in 30 minutes"))
+}
+
+/// The body at `url`, up to 1 GiB.
+pub fn download(url: &str) -> io::Result<Vec<u8>> {
+    let mut resp = ureq::get(url).call().map_err(io::Error::other)?;
+    resp.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(io::Error::other)
 }

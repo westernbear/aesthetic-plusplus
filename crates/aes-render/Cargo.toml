@@ -7,6 +7,21 @@ publish.workspace = true
 
 [dependencies]
 aes-ir.workspace = true
+aes-geom.workspace = true
 aes-scene.workspace = true
 aes-media.workspace = true
-# ponytail: add wgpu and oidn when implementing.
+aes-assets.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+bytemuck.workspace = true
+half.workspace = true
+png.workspace = true
+# OpenImageDenoise 2.x, found through OIDN_DIR or pkg-config.
+oidn = { workspace = true, optional = true }
+
+[features]
+oidn = ["dep:oidn"]
+
+[dev-dependencies]
+naga.workspace = true
+aes-dsl.workspace = true

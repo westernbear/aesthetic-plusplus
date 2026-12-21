@@ -10,4 +10,9 @@ aes-ir.workspace = true
 aes-assets.workspace = true
 aes-scene.workspace = true
 aes-render.workspace = true
-# ponytail: add parry3d when implementing.
+aes-geom.workspace = true
+aes-media.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+aes-dsl.workspace = true

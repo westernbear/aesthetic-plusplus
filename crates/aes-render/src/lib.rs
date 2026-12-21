@@ -1,22 +1,103 @@
 //! Pixels.
 //! - `draft` is a headless wgpu rasterizer for the loop (under 50 ms): flat-lit color,
 //!   depth and node ids.
-//! - `production` is a wgpu compute path tracer with its own BVH, the full OpenPBR model
-//!   and OIDN denoising. Motion blur picks a time inside the shutter for each ray and
-//!   interpolates instance transforms.
-//! - `grade` takes scene-linear ACEScg to display through the look and a baked AgX LUT.
+//! - `production` is a wgpu compute path tracer with its own BVH, OpenPBR's lobes and OIDN
+//!   denoising (the `oidn` feature). Motion blur picks a time inside the shutter for each
+//!   ray and interpolates instance transforms.
+//! - `grade` takes scene-linear ACEScg to display through the look and AgX.
 //!   There is no OCIO.
 
-use aes_ir::{Grade, NodeId};
-use aes_media::Image;
-use aes_scene::Resolved;
+mod bvh;
+mod grade;
+mod hdr;
+mod trace;
 
-/// wgpu device and queue.
-pub struct Gpu(());
+pub use grade::{blackbody, grade};
+pub use trace::production;
+
+use aes_assets::Registry;
+use aes_geom::{add, scale, sub};
+use aes_ir::{NodeId, NodeKind, Sky};
+use aes_media::Image;
+use aes_scene::{CameraPose, Frame, Resolved};
+use wgpu::util::DeviceExt;
+
+/// wgpu device and queue, and the draft pipeline.
+pub struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    draft: wgpu::RenderPipeline,
+    /// Compiled on the first production frame.
+    tracer: std::sync::OnceLock<wgpu::ComputePipeline>,
+}
+
+const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
+const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 impl Gpu {
+    /// The first adapter wgpu offers that renders to float targets, a software one included
+    /// (`WGPU_BACKEND` and `WGPU_ADAPTER_NAME` choose).
     pub fn new() -> Result<Self, String> {
-        todo!("headless adapter; fail with the adapter list if none fits")
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let options = wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
+            ..Default::default()
+        };
+        // The preferred adapter, else any other, that can render the draft's targets: GL
+        // backends without float color buffers cannot.
+        let mut found: Vec<wgpu::Adapter> =
+            pollster::block_on(instance.request_adapter(&options)).into_iter().collect();
+        found.extend(pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())));
+        let renders = |a: &wgpu::Adapter| {
+            [COLOR, DEPTH, IDS, ZBUFFER].iter().all(|f| {
+                a.get_texture_format_features(*f).allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            })
+        };
+        let Some(i) = found.iter().position(renders) else {
+            let names: Vec<String> = found.iter().map(|a| format!("{:?}", a.get_info())).collect();
+            return Err(format!("no GPU adapter renders to {COLOR:?}; found: [{}]", names.join(", ")));
+        };
+        let adapter = found.swap_remove(i);
+        // The tracer binds eleven storage buffers, more than the portable default of eight.
+        let descriptor = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))
+            .map_err(|e| format!("{:?}: {e}", adapter.get_info()))?;
+        let shader = device.create_shader_module(wgpu::include_wgsl!("draft.wgsl"));
+        let target = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+        let draft = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("draft"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Uint32],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[target(COLOR), target(DEPTH), target(IDS)],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: ZBUFFER,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Ok(Gpu { device, queue, draft, tracer: Default::default() })
     }
 }
 
@@ -31,25 +112,296 @@ pub enum View {
 /// One draft view. Pixel `i` shows `legend[ids[i] - 1]`, or background where `ids[i]` is 0.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
+    /// Scene-linear ACEScg; alpha 0 where nothing, not even a visible environment, is seen.
     pub color: Image,
+    /// Distance along the view direction, in meters; infinite on the background.
     pub depth: Vec<f32>,
     pub ids: Vec<u32>,
     pub legend: Vec<NodeId>,
 }
 
-/// Bit-exact for the same scene, engine version and GPU family.
-pub fn draft(gpu: &Gpu, scene: &Resolved, t: f64, view: View, size: [u32; 2]) -> Draft {
-    let _ = (gpu, scene, t, view, size);
-    todo!()
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+    id: u32,
 }
 
-/// The frame at `t`, exposed over `output.shutter`. Random numbers come from `aes_ir::seed`.
-pub fn production(gpu: &Gpu, scene: &Resolved, t: f64, spp: u32) -> Image {
-    let _ = (gpu, scene, t, spp);
-    todo!()
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Uniform {
+    clip: [[f32; 4]; 4],
+    eye: [f32; 4],
+    forward: [f32; 4],
 }
 
-pub fn grade(image: &Image, grade: &Grade) -> Image {
-    let _ = (image, grade);
-    todo!("exposure, white balance, contrast, saturation, bloom, halation, vignette, grain, then AgX")
+/// The orthographic views look at the nodes but not the backdrop, with this much margin.
+const MARGIN: f64 = 1.15;
+
+/// `frame` is `scene.at(t)` or `scene.rest_frame()`. Bit-exact for the same scene, engine
+/// version and GPU family.
+// ponytail: flat base colors, no textures; a node is drawn whole once its opacity reaches
+// one half, so a fade pops in the draft. Production shows the rest.
+pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32; 2]) -> Draft {
+    let mut legend = vec![];
+    let mut vertices: Vec<Vertex> = vec![];
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let backdrops: Vec<&NodeId> = scene
+        .scene
+        .walk()
+        .into_iter()
+        .filter(|(n, _)| matches!(n.kind, NodeKind::Cyclorama { .. }))
+        .map(|(n, _)| &n.id)
+        .collect();
+    for (id, (pose, opacity)) in &frame.nodes {
+        let shape = &scene.shapes[id];
+        if *opacity < 0.5 || shape.mesh.triangles.is_empty() {
+            continue;
+        }
+        legend.push(id.clone());
+        let n = legend.len() as u32;
+        let m = &shape.mesh;
+        for (tri, part) in m.triangles.iter().zip(&m.parts) {
+            let material = &shape.materials[*part as usize];
+            let color = scale(material.base_color.0, material.base_weight).map(|c| c as f32);
+            for &i in tri {
+                let p = pose.apply(m.positions[i as usize].map(f64::from));
+                if !backdrops.contains(&id) {
+                    lo = [0, 1, 2].map(|k| lo[k].min(p[k]));
+                    hi = [0, 1, 2].map(|k| hi[k].max(p[k]));
+                }
+                let normal = pose.rotate(m.normals[i as usize].map(f64::from)).map(|c| c as f32);
+                vertices.push(Vertex { position: p.map(|c| c as f32), normal, color, id: n });
+            }
+        }
+    }
+    if lo[0] > hi[0] {
+        (lo, hi) = ([-0.5; 3], [0.5; 3]);
+    }
+    let aspect = f64::from(size[0]) / f64::from(size[1]);
+    let uniform = match view {
+        View::Camera => perspective(&frame.camera, aspect),
+        _ => orthographic(view, lo, hi, aspect),
+    };
+    let env = &scene.scene.look.environment;
+    let background = match env.sky {
+        _ if !env.visible => [0.0; 4],
+        Sky::Flat { color } => {
+            let c = scale(color.0, env.exposure.exp2());
+            [c[0], c[1], c[2], 1.0]
+        }
+        // ponytail: an HDRI reads as 18 % gray here; production samples it.
+        Sky::Hdri { .. } => [0.18, 0.18, 0.18, 1.0],
+    };
+    render(gpu, &vertices, &uniform, background, size, legend)
+}
+
+/// `drafts` are this wide, at the output's aspect.
+pub const DRAFT_WIDTH: u32 = 960;
+
+/// Every view of the rest pose graded for display, the camera view with its overlays: what
+/// `aes render` writes and the directing loop looks at.
+pub fn drafts(gpu: &Gpu, scene: &Resolved, assets: &Registry) -> std::io::Result<Vec<(View, Image)>> {
+    let [w, h] = scene.scene.output.resolution.map(f64::from);
+    // resolve bounds the aspect; the clamp keeps a hand-built `Resolved` from asking for more.
+    let tall = (f64::from(DRAFT_WIDTH) * h / w).round().clamp(1.0, f64::from(DRAFT_WIDTH) * aes_scene::ASPECT);
+    let size = [DRAFT_WIDTH, tall as u32];
+    let frame = scene.rest_frame();
+    [View::Camera, View::Front, View::Side, View::Top]
+        .into_iter()
+        .map(|view| {
+            let mut image = grade(&draft(gpu, scene, &frame, view, size).color, &scene.scene.look.grade, 0);
+            if view == View::Camera {
+                overlay(&mut image, scene, &frame, assets)?;
+            }
+            Ok((view, image))
+        })
+        .collect()
+}
+
+/// Draws the scene's text overlays as `frame` has them onto a graded image.
+pub fn overlay(image: &mut Image, scene: &Resolved, frame: &Frame, assets: &Registry) -> std::io::Result<()> {
+    let pairs: Vec<_> = scene.scene.overlays.iter().map(|o| (o, &frame.overlays[&o.id])).collect();
+    aes_media::draw(image, &pairs, assets)
+}
+
+/// 8-bit RGBA PNG of display-encoded pixels.
+pub fn png(image: &Image) -> Vec<u8> {
+    let mut bytes = vec![];
+    let mut encoder = png::Encoder::new(&mut bytes, image.size[0], image.size[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    let pixels: Vec<u8> = image.pixels.iter().flatten().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    let mut writer = encoder.write_header().expect("an in-memory PNG header writes");
+    writer.write_image_data(&pixels).expect("an in-memory PNG writes");
+    drop(writer);
+    bytes
+}
+
+/// The scene camera: `CameraPose::project`'s mapping, depth from 1 cm to 10 km.
+fn perspective(camera: &CameraPose, aspect: f64) -> Uniform {
+    let (r, u, f) = camera.basis();
+    let tan_h = aes_ir::SENSOR / (2.0 * camera.lens);
+    let tan_v = tan_h / aspect;
+    let (near, far) = (0.01, 10_000.0);
+    let (a, b) = (far / (far - near), -near * far / (far - near));
+    let e = camera.eye;
+    let row = |v: [f64; 3], k: f64, c: f64| [v[0] * k, v[1] * k, v[2] * k, -aes_geom::dot(v, e) * k + c];
+    let rows = [row(r, 1.0 / tan_h, 0.0), row(u, 1.0 / tan_v, 0.0), row(f, a, b), row(f, 1.0, 0.0)];
+    Uniform {
+        clip: columns(rows),
+        eye: [e[0], e[1], e[2], 1.0].map(|c| c as f32),
+        forward: [f[0], f[1], f[2], 1.0].map(|c| c as f32),
+    }
+}
+
+/// A view along an axis that fits the box `lo`..`hi` with `MARGIN`.
+fn orthographic(view: View, lo: [f64; 3], hi: [f64; 3], aspect: f64) -> Uniform {
+    let (f, u): ([f64; 3], [f64; 3]) = match view {
+        View::Front => ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
+        View::Side => ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        View::Top => ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+        View::Camera => unreachable!("perspective"),
+    };
+    let r = aes_geom::cross(f, u);
+    let center = scale(add(lo, hi), 0.5);
+    let half = scale(sub(hi, lo), 0.5);
+    let extent = |axis: [f64; 3]| (0..3).map(|k| (half[k] * axis[k]).abs()).sum::<f64>();
+    let half_h = (extent(u).max(extent(r) / aspect) * MARGIN).max(1e-3);
+    let half_w = half_h * aspect;
+    let depth = extent(f) + 1.0;
+    let eye = sub(center, scale(f, depth));
+    let row = |v: [f64; 3], k: f64, c: f64| [v[0] * k, v[1] * k, v[2] * k, -aes_geom::dot(v, eye) * k + c];
+    let rows = [row(r, 1.0 / half_w, 0.0), row(u, 1.0 / half_h, 0.0), row(f, 0.5 / depth, 0.0), [0.0, 0.0, 0.0, 1.0]];
+    Uniform {
+        clip: columns(rows),
+        eye: [eye[0], eye[1], eye[2], 1.0].map(|c| c as f32),
+        forward: [f[0], f[1], f[2], 0.0].map(|c| c as f32),
+    }
+}
+
+fn columns(rows: [[f64; 4]; 4]) -> [[f32; 4]; 4] {
+    [0, 1, 2, 3].map(|c| [0, 1, 2, 3].map(|r| rows[r][c] as f32))
+}
+
+fn render(
+    gpu: &Gpu,
+    vertices: &[Vertex],
+    uniform: &Uniform,
+    background: [f64; 4],
+    size: [u32; 2],
+    legend: Vec<NodeId>,
+) -> Draft {
+    let device = &gpu.device;
+    let extent = wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 };
+    let texture = |format, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    };
+    let out = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+    let targets = [texture(COLOR, out), texture(DEPTH, out), texture(IDS, out)];
+    let zbuffer = texture(ZBUFFER, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let views: Vec<wgpu::TextureView> = targets.iter().map(|t| t.create_view(&Default::default())).collect();
+    let clears = [
+        wgpu::Color { r: background[0], g: background[1], b: background[2], a: background[3] },
+        wgpu::Color { r: f64::INFINITY, g: 0.0, b: 0.0, a: 0.0 },
+        wgpu::Color::TRANSPARENT,
+    ];
+    let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: None,
+        contents: bytemuck::bytes_of(uniform),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &gpu.draft.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let attachments: Vec<Option<wgpu::RenderPassColorAttachment>> = views
+            .iter()
+            .zip(clears)
+            .map(|(view, clear)| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                })
+            })
+            .collect();
+        let zview = zbuffer.create_view(&Default::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("draft"),
+            color_attachments: &attachments,
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &zview,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        if !vertices.is_empty() {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            pass.set_pipeline(&gpu.draft);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..vertices.len() as u32, 0..1);
+        }
+    }
+    // Rows are copied out padded to 256 bytes.
+    let texel = [16u32, 4, 4];
+    let padded = texel.map(|b| (size[0] * b).div_ceil(256) * 256);
+    let buffers: Vec<wgpu::Buffer> = padded
+        .iter()
+        .map(|p| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(p * size[1]),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        })
+        .collect();
+    for ((t, b), p) in targets.iter().zip(&buffers).zip(padded) {
+        encoder.copy_texture_to_buffer(
+            t.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: b,
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(p), rows_per_image: None },
+            },
+            extent,
+        );
+    }
+    gpu.queue.submit([encoder.finish()]);
+    for b in &buffers {
+        b.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map a readback buffer"));
+    }
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the draft");
+    let rows = |i: usize| -> Vec<u8> {
+        let data = buffers[i].slice(..).get_mapped_range().expect("mapped above");
+        let row = (size[0] * texel[i]) as usize;
+        data.chunks_exact(padded[i] as usize).flat_map(|r| r[..row].to_vec()).collect()
+    };
+    let color: Vec<f32> = bytemuck::pod_collect_to_vec(&rows(0));
+    let depth: Vec<f32> = bytemuck::pod_collect_to_vec(&rows(1));
+    let ids: Vec<u32> = bytemuck::pod_collect_to_vec(&rows(2));
+    let pixels = color.as_chunks().0.to_vec();
+    Draft { color: Image { size, pixels }, depth, ids, legend }
 }

@@ -52,8 +52,9 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `GEO001` | error | CSG, a void or a bevel was applied to a mesh that is not a Solid | Use primitives here, or wrap the asset in ae.geo.solidify(...); imported meshes cannot be cut. |
 | `GEO002` | error | The imported mesh could not be repaired into a Solid | Use the asset without solidify, CSG, voids or bevel. |
 | `GEO003` | error | The CSG result is empty | Make the operands overlap; subtract keeps the base minus every cutter. |
-| `GEO004` | warning | The bevel was narrowed where edges are too short | Use a smaller bevel(...) if the narrowing shows. |
+| `GEO004` | warning | The bevel was narrowed to keep thin parts | Use a smaller bevel(...) if the narrowing shows. |
 | `GEO005` | warning | The bevel failed and was left off | Use a smaller bevel(...), or none. |
+| `GEO006` | error | A registry file this node needs could not be read | Nothing in the program to fix if the key is right: the asset registry is damaged. |
 
 ## Placement, solver, motion (`aes-scene`)
 
@@ -65,6 +66,7 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `SLV004` | error | These constraints cannot all hold | Drop or change one of the listed constraints. |
 | `SLV005` | error | Two clips drive the same property at the same time | Put them in seq(...), or shift one with delay(...). |
 | `SLV006` | error | A length of time, damping, bpm or fps is not above zero | Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm and fps must be positive; instants, delays and lags may be zero. |
+| `SLV007` | error | The output is larger, longer or faster than the engine renders | Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes. |
 
 ## Checkers: physics, composition, motion, text (`aes-check`)
 

@@ -8,4 +8,10 @@ publish.workspace = true
 [dependencies]
 aes-ir.workspace = true
 aes-assets.workspace = true
-# ponytail: add parley and vello_cpu when implementing; video needs the ffmpeg CLI on PATH.
+# Video needs the ffmpeg CLI on PATH.
+parley.workspace = true
+vello_cpu.workspace = true
+skrifa.workspace = true
+
+[dev-dependencies]
+aes-ir.workspace = true

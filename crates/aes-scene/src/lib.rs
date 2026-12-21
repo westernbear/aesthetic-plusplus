@@ -8,10 +8,19 @@
 //!
 //! The same scene always resolves to the same result.
 
+mod motion;
+mod refs;
+mod solve;
+
+pub use aes_geom::Transform;
+pub use motion::drive;
+
 use aes_assets::Registry;
-use aes_geom::Shape;
-use aes_ir::{Diagnostic, NodeId, Scene};
+use aes_geom::{Shape, add, cross, dot, euler, mul, normalize, scale, sub};
+use aes_ir::{Diagnostic, Material, NodeId, RevealStyle, RevealUnit, Scene, Severity};
 use aes_media::OverlayState;
+use motion::{Prop, Track, What};
+use refs::Kind;
 use std::collections::BTreeMap;
 
 aes_ir::codes! {
@@ -27,15 +36,15 @@ aes_ir::codes! {
         "Put them in seq(...), or shift one with delay(...).";
     NOT_POSITIVE = "SLV006" Error "A length of time, damping, bpm or fps is not above zero"
         "Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm and fps must be positive; instants, delays and lags may be zero.";
+    OUT_OF_RANGE = "SLV007" Error "The output is larger, longer or faster than the engine renders"
+        "Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes.";
 }
 
-/// Rigid transform plus uniform scale. Rotation is a unit quaternion, xyzw.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Transform {
-    pub translation: [f64; 3],
-    pub rotation: [f64; 4],
-    pub scale: f64,
-}
+/// The output the engine renders: sides in pixels, aspect, fps and length in seconds.
+pub const SIDE: (u32, u32) = (16, 8192);
+pub const ASPECT: f64 = 4.0;
+pub const MAX_FPS: u32 = 240;
+pub const MAX_DURATION: f64 = 600.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CameraPose {
@@ -45,6 +54,44 @@ pub struct CameraPose {
     pub lens: f64,
     /// Focus is at `target`.
     pub fstop: Option<f64>,
+}
+
+impl CameraPose {
+    /// The camera `distance` from `aim` at `azimuth` (about +Y, from +Z toward +X) and
+    /// `elevation`, with the scene's lens.
+    pub fn orbit(aim: [f64; 3], azimuth: f64, elevation: f64, distance: f64, scene: &Scene) -> CameraPose {
+        let (sa, ca) = azimuth.sin_cos();
+        let (se, ce) = elevation.sin_cos();
+        let eye = add(aim, scale([sa * ce, se, ca * ce], distance));
+        CameraPose { eye, target: aim, lens: scene.look.lens.0, fstop: scene.look.fstop }
+    }
+
+    pub fn forward(&self) -> [f64; 3] {
+        normalize(sub(self.target, self.eye))
+    }
+
+    /// Right, up and forward, with up toward +Y.
+    pub fn basis(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let f = self.forward();
+        let r = cross(f, [0.0, 1.0, 0.0]);
+        let r = if dot(r, r) < 1e-12 { [1.0, 0.0, 0.0] } else { normalize(r) };
+        (r, cross(r, f), f)
+    }
+
+    /// Where `p` lands in a frame of `resolution`, in frame fractions (x right, y down), and
+    /// its depth along the view; None behind the camera.
+    pub fn project(&self, p: [f64; 3], resolution: [u32; 2]) -> Option<([f64; 2], f64)> {
+        let (r, u, f) = self.basis();
+        let d = sub(p, self.eye);
+        let z = dot(d, f);
+        if z <= 1e-6 {
+            return None;
+        }
+        let tan_h = aes_ir::SENSOR / (2.0 * self.lens);
+        let tan_v = tan_h * f64::from(resolution[1]) / f64::from(resolution[0]);
+        let (x, y) = (dot(d, r) / z / tan_h, dot(d, u) / z / tan_v);
+        Some(([(x + 1.0) / 2.0, (1.0 - y) / 2.0], z))
+    }
 }
 
 /// Everything at one time `t`, in seconds.
@@ -67,26 +114,225 @@ pub struct Resolved {
     pub duration: f64,
     /// Start and end of every track, in seconds.
     pub spans: BTreeMap<NodeId, (f64, f64)>,
+    rig: solve::Rig,
+    pose: solve::Rest,
+    tracks: Vec<Track>,
 }
 
 /// Pushes errors and warnings to `out`; returns None after an error, `Scene::validate`'s
 /// included.
 pub fn resolve(scene: &Scene, assets: &Registry, out: &mut Vec<Diagnostic>) -> Option<Resolved> {
-    let errs = scene.validate();
-    if !errs.is_empty() {
-        out.extend(errs);
+    let failed = |out: &Vec<Diagnostic>| out.iter().any(|d| d.severity == Severity::Error);
+    out.extend(scene.validate());
+    if failed(out) {
         return None;
     }
-    let _ = assets;
-    todo!(
-        "check references and ranges; assets.check; build shapes, passing each its container's material; place holders first; solve constraints + camera; spans from seq/par/stagger/delay/sync/on_beat; check overlapping spans"
-    )
+    let kinds = refs::kinds(scene);
+    refs::check(scene, &kinds, out);
+    out.extend(assets.check(scene));
+    if failed(out) {
+        return None;
+    }
+    // Each shape node gets its container's resolved material; walk visits containers first.
+    let mut resolved: BTreeMap<&NodeId, Material> = BTreeMap::new();
+    let mut shapes = BTreeMap::new();
+    for (n, container) in scene.walk() {
+        if kinds[&n.id] != Kind::Shape {
+            continue;
+        }
+        let inherited = container.and_then(|c| resolved.get(c)).cloned().unwrap_or(Material::DEFAULT);
+        resolved.insert(&n.id, n.material.clone().unwrap_or_else(|| inherited.clone()));
+        if let Some(shape) = aes_geom::build(n, &inherited, assets, out) {
+            shapes.insert(n.id.clone(), shape);
+        }
+    }
+    if failed(out) {
+        return None;
+    }
+    let rig = solve::Rig::new(scene, &shapes);
+    let pose = rig.solve(scene, out)?;
+    let (tracks, end) = motion::schedule(scene, out);
+    let duration = scene.output.duration.map_or(end, |d| d.0);
+    if duration > MAX_DURATION {
+        out.push(Diagnostic::new(&OUT_OF_RANGE, Some("#output".into()), format!("the shot lasts {duration:.0} s")));
+    }
+    if failed(out) {
+        return None;
+    }
+    let mut spans: BTreeMap<NodeId, (f64, f64)> = BTreeMap::new();
+    for k in &tracks {
+        let s = spans.entry(k.id.clone()).or_insert((k.start, k.end));
+        *s = (s.0.min(k.start), s.1.max(k.end));
+    }
+    let [az, el, dist] = pose.orbit;
+    Some(Resolved {
+        scene: scene.clone(),
+        rest: pose.world.clone(),
+        rest_camera: CameraPose::orbit(pose.aim, az, el, dist, scene),
+        duration,
+        spans,
+        shapes,
+        rig,
+        pose,
+        tracks,
+    })
+}
+
+/// Translation, rotation (XYZ Euler) and scale offsets from rest.
+#[derive(Debug, Clone, Copy)]
+struct Offsets {
+    position: [f64; 3],
+    rotation: [f64; 3],
+    scale: f64,
 }
 
 impl Resolved {
+    /// The solved rest pose with no motion: every node opaque, every overlay shown.
+    pub fn rest_frame(&self) -> Frame {
+        let nodes = self.rest.iter().map(|(id, t)| (id.clone(), (*t, 1.0))).collect();
+        let overlays = self
+            .scene
+            .overlays
+            .iter()
+            .map(|o| {
+                let lines = RevealUnit::Line.units(&o.text).len();
+                let state = OverlayState {
+                    opacity: 1.0,
+                    per: RevealUnit::Line,
+                    style: RevealStyle::Fade,
+                    revealed: vec![1.0; lines],
+                };
+                (o.id.clone(), state)
+            })
+            .collect();
+        Frame { t: 0.0, nodes, camera: self.rest_camera, overlays }
+    }
+
+    /// When `node` moves: from the start of the first track on it to the end of the last.
+    pub fn motion(&self, node: &NodeId) -> Option<(f64, f64)> {
+        let on = self.tracks.iter().filter(|k| &k.target == node);
+        on.fold(None, |s, k| Some(s.map_or((k.start, k.end), |(a, b): (f64, f64)| (a.min(k.start), b.max(k.end)))))
+    }
+
+    /// Each eased track's id and driver.
+    pub fn drivers(&self) -> impl Iterator<Item = (&NodeId, &aes_ir::Driver)> {
+        self.tracks.iter().filter_map(|k| match &k.what {
+            What::Lerp { driver, .. } | What::Reveal { driver, .. } => Some((&k.id, driver)),
+            What::Keys { .. } | What::Follow { .. } => None,
+        })
+    }
+
     /// Each track's S(t) over its span in `spans`.
     pub fn at(&self, t: f64) -> Frame {
-        let _ = t;
-        todo!()
+        let nodes = self.rig.order.iter().map(|id| (id.clone(), (self.world(id, t), self.opacity(id, t)))).collect();
+        let cam = &self.scene.camera.id;
+        let orbit = motion::value(&self.tracks, cam, Prop::Orbit, t).unwrap_or(vec![0.0, 0.0]);
+        let dolly = motion::value(&self.tracks, cam, Prop::Dolly, t).map_or(0.0, |d| d[0]);
+        let [az, el, dist] = self.pose.orbit;
+        let camera = CameraPose::orbit(self.pose.aim, az + orbit[0], el + orbit[1], dist + dolly, &self.scene);
+        let overlays = self.scene.overlays.iter().map(|o| (o.id.clone(), self.overlay(o, t))).collect();
+        Frame { t, nodes, camera, overlays }
+    }
+
+    fn overlay(&self, o: &aes_ir::TextOverlay, t: f64) -> OverlayState {
+        let opacity = motion::value(&self.tracks, &o.id, Prop::Opacity, t).map_or(1.0, |v| v[0].clamp(0.0, 1.0));
+        let reveals: Vec<&Track> =
+            self.tracks.iter().filter(|k| k.target == o.id && k.prop() == Some(Prop::Reveal)).collect();
+        let Some(first) = reveals.first() else {
+            let lines = RevealUnit::Line.units(&o.text).len();
+            return OverlayState {
+                opacity,
+                per: RevealUnit::Line,
+                style: RevealStyle::Fade,
+                revealed: vec![1.0; lines],
+            };
+        };
+        let active = reveals.iter().rev().find(|k| k.start <= t).unwrap_or(first);
+        let What::Reveal { per, style, .. } = &active.what else { unreachable!("filtered on Reveal") };
+        let revealed = if active.start <= t { active.value(t) } else { active.first() };
+        OverlayState {
+            opacity,
+            per: *per,
+            style: *style,
+            revealed: revealed.into_iter().map(|v| v.clamp(0.0, 1.0)).collect(),
+        }
+    }
+
+    fn offsets(&self, id: &NodeId, t: f64) -> Offsets {
+        let v = |p| motion::value(&self.tracks, id, p, t);
+        let three = |p| v(p).map_or([0.0; 3], |v: Vec<f64>| [v[0], v[1], v[2]]);
+        Offsets {
+            position: three(Prop::Position),
+            rotation: three(Prop::Rotation),
+            scale: v(Prop::Scale).map_or(1.0, |s| s[0]),
+        }
+    }
+
+    /// The followers' view of `leader`: its offsets `lag` ago, times `gain`.
+    fn lagged(&self, leader: &NodeId, lag: f64, gain: f64, t: f64) -> Offsets {
+        let o = self.offsets(leader, t - lag);
+        Offsets {
+            position: scale(o.position, gain),
+            rotation: scale(o.rotation, gain),
+            scale: 1.0 + (o.scale - 1.0) * gain,
+        }
+    }
+
+    fn holders(&self, id: &NodeId) -> Vec<&NodeId> {
+        let mut chain = vec![];
+        let mut at = id;
+        while let Some(p) = self.rig.parent.get(at) {
+            chain.push(p);
+            at = p;
+        }
+        chain
+    }
+
+    fn world(&self, id: &NodeId, t: f64) -> Transform {
+        // A follower held by its leader sees the leader moved by the lagged offsets instead.
+        let mut swap: Option<(&NodeId, Offsets)> = None;
+        let mut own = self.offsets(id, t);
+        for k in self.tracks.iter().filter(|k| &k.target == id) {
+            let What::Follow { leader, lag, gain } = &k.what else { continue };
+            let o = self.lagged(leader, *lag, *gain, t);
+            if self.holders(id).contains(&leader) {
+                swap = Some((leader, o));
+            } else {
+                own.position = add(own.position, o.position);
+                own.rotation = add(own.rotation, o.rotation);
+                own.scale *= o.scale;
+            }
+        }
+        let mut world = self.moved(id, own);
+        for h in self.holders(id) {
+            let o = match swap {
+                Some((leader, o)) if leader == h => o,
+                _ => self.offsets(h, t),
+            };
+            world = world.then(&self.moved(h, o));
+        }
+        world
+    }
+
+    /// `id`'s rest pose in its parent's frame, moved by `o` about its pivot.
+    fn moved(&self, id: &NodeId, o: Offsets) -> Transform {
+        let rest = self.pose.local[id];
+        let pivot = self.pose.pivot[id];
+        let rotation = mul(rest.rotation, euler(o.rotation));
+        let s = rest.scale * o.scale;
+        let turned = Transform { translation: [0.0; 3], rotation, scale: s }.apply(pivot);
+        let at_rest = rest.rotate(scale(pivot, rest.scale));
+        Transform { translation: add(add(rest.translation, o.position), sub(at_rest, turned)), rotation, scale: s }
+    }
+
+    fn opacity(&self, id: &NodeId, t: f64) -> f64 {
+        let own = |id: &NodeId| motion::value(&self.tracks, id, Prop::Opacity, t).map_or(1.0, |v| v[0].clamp(0.0, 1.0));
+        let mut o = own(id);
+        let mut at = id;
+        while let Some(c) = self.rig.container.get(at) {
+            o *= own(c);
+            at = c;
+        }
+        o
     }
 }

@@ -18,6 +18,7 @@
 //! they do not reach.
 pub mod builtins;
 pub mod check;
+pub mod emit;
 pub mod eval;
 pub mod lex;
 pub mod lower;
