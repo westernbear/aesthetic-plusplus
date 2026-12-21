@@ -15,6 +15,7 @@ mod trace;
 pub use grade::{blackbody, grade};
 pub use trace::production;
 
+use aes_assets::Registry;
 use aes_geom::{add, scale, sub};
 use aes_ir::{NodeId, NodeKind, Sky};
 use aes_media::Image;
@@ -189,6 +190,47 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
         Sky::Hdri { .. } => [0.18, 0.18, 0.18, 1.0],
     };
     render(gpu, &vertices, &uniform, background, size, legend)
+}
+
+/// `drafts` are this wide, at the output's aspect.
+pub const DRAFT_WIDTH: u32 = 960;
+
+/// Every view of the rest pose graded for display, the camera view with its overlays: what
+/// `aes render` writes and the directing loop looks at.
+pub fn drafts(gpu: &Gpu, scene: &Resolved, assets: &Registry) -> std::io::Result<Vec<(View, Image)>> {
+    let [w, h] = scene.scene.output.resolution.map(f64::from);
+    // resolve bounds the aspect; the clamp keeps a hand-built `Resolved` from asking for more.
+    let tall = (f64::from(DRAFT_WIDTH) * h / w).round().clamp(1.0, f64::from(DRAFT_WIDTH) * aes_scene::ASPECT);
+    let size = [DRAFT_WIDTH, tall as u32];
+    let frame = scene.rest_frame();
+    [View::Camera, View::Front, View::Side, View::Top]
+        .into_iter()
+        .map(|view| {
+            let mut image = grade(&draft(gpu, scene, &frame, view, size).color, &scene.scene.look.grade, 0);
+            if view == View::Camera {
+                overlay(&mut image, scene, &frame, assets)?;
+            }
+            Ok((view, image))
+        })
+        .collect()
+}
+
+/// Draws the scene's text overlays as `frame` has them onto a graded image.
+pub fn overlay(image: &mut Image, scene: &Resolved, frame: &Frame, assets: &Registry) -> std::io::Result<()> {
+    let pairs: Vec<_> = scene.scene.overlays.iter().map(|o| (o, &frame.overlays[&o.id])).collect();
+    aes_media::draw(image, &pairs, assets)
+}
+
+/// 8-bit RGBA PNG of display-encoded pixels.
+pub fn png(image: &Image) -> Vec<u8> {
+    let mut bytes = vec![];
+    let mut encoder = png::Encoder::new(&mut bytes, image.size[0], image.size[1]);
+    encoder.set_color(png::ColorType::Rgba);
+    let pixels: Vec<u8> = image.pixels.iter().flatten().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    let mut writer = encoder.write_header().expect("an in-memory PNG header writes");
+    writer.write_image_data(&pixels).expect("an in-memory PNG writes");
+    drop(writer);
+    bytes
 }
 
 /// The scene camera: `CameraPose::project`'s mapping, depth from 1 cm to 10 km.

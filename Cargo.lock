@@ -12,6 +12,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "aes"
 version = "0.0.1"
 dependencies = [
+ "aes-agent",
  "aes-assets",
  "aes-dsl",
  "aes-geom",
@@ -33,7 +34,10 @@ dependencies = [
  "aes-dsl",
  "aes-ir",
  "aes-render",
+ "aes-scene",
+ "base64 0.22.1",
  "serde_json",
+ "ureq",
 ]
 
 [[package]]

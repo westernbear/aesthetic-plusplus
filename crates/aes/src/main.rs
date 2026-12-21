@@ -1,11 +1,12 @@
 //! `aes`: the pipeline from the command line. Diagnostics go to stdout as a JSON array
 //! (exit 1); I/O failures go to stderr (exit 2).
 
+use aes_agent::{Anthropic, Brief, Budget, DslEngine, Engine, direct, metrics};
 use aes_assets::{Glb, Registry};
 use aes_ir::{Diagnostic, Scene, Severity, canonical_json};
-use aes_media::{Codec, Encoder, Image};
-use aes_render::{Gpu, View, draft, grade, production};
-use aes_scene::{Frame, Resolved};
+use aes_media::{Codec, Encoder};
+use aes_render::{Gpu, grade, production};
+use aes_scene::Resolved;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -47,8 +48,23 @@ enum Cmd {
         #[arg(long, default_value = "assets")]
         assets: PathBuf,
     },
-    /// Direct a brief (a text file) with the LLM loop.
-    Agent { brief: PathBuf },
+    /// Direct a brief (a text file) with the LLM loop on Claude (`ANTHROPIC_API_KEY` or
+    /// `ANTHROPIC_AUTH_TOKEN`). Each take, best first, goes to `--out/<rank>/`: its program,
+    /// IR, diagnostics and draft views. The metrics go to stdout.
+    Agent {
+        brief: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// LLM turns the takes may spend between them.
+        #[arg(long, default_value_t = 16)]
+        turns: u32,
+        /// Tokens, in and out, the takes may spend between them.
+        #[arg(long, default_value_t = 2_000_000)]
+        tokens: u64,
+        /// The asset registry.
+        #[arg(long, default_value = "assets")]
+        assets: PathBuf,
+    },
     /// Run the H1 evaluation over a directory of briefs.
     Eval { tasks: PathBuf },
 }
@@ -83,29 +99,13 @@ fn resolve(ir: &Path, assets: &Path) -> Result<(Resolved, Registry), Fail> {
     Ok((resolved, registry))
 }
 
-/// Draft views are this wide, at the output's aspect.
-const DRAFT_WIDTH: u32 = 960;
-
 fn render(scene: &Resolved, registry: &Registry, out: &Path, spp: Option<u32>) -> Result<(), Fail> {
     let gpu = Gpu::new().map_err(Fail::Io)?;
-    let look = &scene.scene.look;
-    let overlay = |image: &mut Image, frame: &Frame| {
-        let pairs: Vec<_> = scene.scene.overlays.iter().map(|o| (o, &frame.overlays[&o.id])).collect();
-        io(aes_media::draw(image, &pairs, registry), out)
-    };
     let Some(spp) = spp else {
         io(std::fs::create_dir_all(out), out)?;
-        let [w, h] = scene.scene.output.resolution;
-        let size = [DRAFT_WIDTH, (DRAFT_WIDTH * h / w).max(1)];
-        let frame = scene.rest_frame();
-        for (view, name) in [(View::Camera, "camera"), (View::Front, "front"), (View::Side, "side"), (View::Top, "top")]
-        {
-            let mut image = grade(&draft(&gpu, scene, &frame, view, size).color, &look.grade, 0);
-            if view == View::Camera {
-                overlay(&mut image, &frame)?;
-            }
-            let path = out.join(format!("{name}.png"));
-            io(write_png(&path, &image), &path)?;
+        for (view, image) in io(aes_render::drafts(&gpu, scene, registry), out)? {
+            let path = out.join(format!("{view:?}.png").to_lowercase());
+            io(std::fs::write(&path, aes_render::png(&image)), &path)?;
         }
         return Ok(());
     };
@@ -119,20 +119,13 @@ fn render(scene: &Resolved, registry: &Registry, out: &Path, spp: Option<u32>) -
     let mut encoder = io(Encoder::start(out, codec, output.fps, output.resolution), out)?;
     for i in 0..frames {
         let t = i as f64 / f64::from(output.fps);
-        let mut image = grade(&production(&gpu, scene, registry, t, spp).map_err(Fail::Io)?, &look.grade, i);
-        overlay(&mut image, &scene.at(t))?;
+        let mut image =
+            grade(&production(&gpu, scene, registry, t, spp).map_err(Fail::Io)?, &scene.scene.look.grade, i);
+        io(aes_render::overlay(&mut image, scene, &scene.at(t), registry), out)?;
         io(encoder.push(&image), out)?;
         eprintln!("frame {}/{frames}", i + 1);
     }
     io(encoder.finish(), out)
-}
-
-/// 8-bit RGBA from display-encoded pixels.
-fn write_png(path: &Path, image: &Image) -> std::io::Result<()> {
-    let mut encoder = png::Encoder::new(std::fs::File::create(path)?, image.size[0], image.size[1]);
-    encoder.set_color(png::ColorType::Rgba);
-    let bytes: Vec<u8> = image.pixels.iter().flatten().map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
-    encoder.write_header()?.write_image_data(&bytes).map_err(std::io::Error::other)
 }
 
 /// The rest pose: a node a mesh with its materials, and the camera (looking down its -Z).
@@ -193,7 +186,38 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             let (scene, _) = resolve(&ir, &assets)?;
             io(std::fs::write(&out, export(&scene)), &out)?;
         }
-        Cmd::Agent { .. } => todo!("Anthropic::from_env; aes_agent::direct with DslEngine and an Engine"),
+        Cmd::Agent { brief, out, turns, tokens, assets } => {
+            let claude = Anthropic::from_env().ok_or_else(|| {
+                Fail::Io("no credentials: set ANTHROPIC_API_KEY, or ANTHROPIC_AUTH_TOKEN (`ant auth print-credentials --access-token`)".into())
+            })?;
+            let brief = Brief { text: read(&brief)?, reference: None, predicates: vec![] };
+            let mut engine =
+                Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: io(Registry::open(&assets), &assets)? };
+            let mut budget = Budget { turns, tokens };
+            let takes = direct(&claude, &claude, &mut DslEngine, &mut engine, &brief, &mut budget);
+            for (rank, take) in takes.iter().enumerate() {
+                let dir = out.join((rank + 1).to_string());
+                io(std::fs::create_dir_all(&dir), &dir)?;
+                let mut files = vec![
+                    ("program.py".to_owned(), take.program.clone().into_bytes()),
+                    (
+                        "diagnostics.json".into(),
+                        serde_json::to_vec(&take.attempt.diagnostics).expect("diagnostics serialize"),
+                    ),
+                ];
+                files.extend(take.attempt.scene.iter().map(|s| ("scene.json".into(), canonical_json(s).into_bytes())));
+                files.extend(
+                    take.attempt.views.iter().map(|(v, png)| (format!("{v:?}.png").to_lowercase(), png.clone())),
+                );
+                for (name, bytes) in files {
+                    let path = dir.join(name);
+                    io(std::fs::write(&path, bytes), &path)?;
+                }
+            }
+            let m = metrics(&takes);
+            let best = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
+            println!("{}", json!({"best": best, "clean_takes": m.clean_takes, "turns": m.turns, "tokens": m.tokens}));
+        }
         Cmd::Eval { .. } => todo!("each brief under both backends with equal budgets; aes_agent::metrics"),
     }
     Ok(())

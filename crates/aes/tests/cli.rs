@@ -118,3 +118,61 @@ fn render_with_spp_encodes_one_traced_frame_per_frame_interval() {
     // 0.1 s at 30 fps.
     assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "64,3");
 }
+
+#[test]
+fn agent_directs_a_brief_through_the_messages_api_and_writes_each_take() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let d = dir("agent");
+    let program = "import aesthetic as ae\nfrom aesthetic.units import cm\n\n\
+        ped = ae.geo.round_box(\"ped\", (cm(40), cm(10), cm(40)))\n\
+        ball = ae.place_on(ae.geo.sphere(\"ball\", cm(6)), ped)\n\
+        scene = ae.scene(\"main\", nodes=[ped, ball], camera=ae.cam.shot(\"cam\", target=ball), \
+        look=ae.presets.clean().replace(environment=ae.light.flat(\"#606060\")))\n";
+    let reply = serde_json::json!({
+        "content": [{"type": "text", "text": format!("```python\n{program}```")}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 50, "output_tokens": 5},
+    })
+    .to_string();
+    // One Messages API call: the one turn the budget allows, and one take, so no judge.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim().is_empty() {
+                break;
+            }
+            if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap();
+            }
+        }
+        reader.read_exact(&mut vec![0; length]).unwrap();
+        let head =
+            format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", reply.len());
+        stream.write_all((head + &reply).as_bytes()).unwrap();
+    });
+    let brief = d.join("brief.txt");
+    std::fs::write(&brief, "A ball on a pedestal.").unwrap();
+    let takes = d.join("takes");
+    let out = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args([Path::new("agent"), &brief, Path::new("--out"), &takes, Path::new("--turns"), Path::new("1")])
+        .args([Path::new("--assets"), &d.join("reg")])
+        .env("ANTHROPIC_BASE_URL", &url)
+        .env("ANTHROPIC_API_KEY", "test")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    server.join().unwrap();
+    let metrics: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!((&metrics["turns"], &metrics["tokens"], &metrics["best"]["errors"]), (&1.into(), &55.into(), &0.into()));
+    let take = takes.join("1");
+    assert_eq!(std::fs::read_to_string(take.join("program.py")).unwrap(), program);
+    for file in ["scene.json", "diagnostics.json", "camera.png", "top.png"] {
+        assert!(take.join(file).exists(), "{file}");
+    }
+}
