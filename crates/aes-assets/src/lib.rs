@@ -256,8 +256,13 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
         .collect::<io::Result<Vec<_>>>()?;
     let scene = g.default_scene().or_else(|| g.scenes().next()).ok_or_else(|| invalid("the glTF has no scene"))?;
     let mut mesh = TriMesh::default();
+    let mut seen = vec![false; g.nodes().len()];
     let mut todo: Vec<(gltf::Node, [[f32; 4]; 4])> = scene.nodes().map(|n| (n, IDENTITY)).collect();
     while let Some((node, parent)) = todo.pop() {
+        // glTF nodes form a strict tree; a node reached twice would repeat or never end.
+        if std::mem::replace(&mut seen[node.index()], true) {
+            return Err(invalid(format!("node {} is reached twice; glTF nodes must form a tree", node.index())));
+        }
         let m = mul(&parent, &node.transform().matrix());
         for prim in node.mesh().iter().flat_map(|m| m.primitives()) {
             if prim.mode() != gltf::mesh::Mode::Triangles {
@@ -283,12 +288,19 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
             mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
             mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
             mesh.triangles.extend(triangles.iter().map(|t| t.map(|i| i + base)));
+            if mesh.triangles.len() > MAX_TRIANGLES {
+                return Err(invalid(format!("the mesh has over {MAX_TRIANGLES} triangles")));
+            }
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
     mesh.parts = components(&mesh);
     Ok(mesh)
 }
+
+/// Far above any product mesh (image-to-3D tops out near 2M), low enough that a hostile file
+/// cannot exhaust memory by instancing.
+const MAX_TRIANGLES: usize = 20_000_000;
 
 fn data_uri(uri: &str) -> io::Result<Vec<u8>> {
     let data = uri

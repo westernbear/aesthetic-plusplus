@@ -129,3 +129,10 @@ fn meshy_reports_a_failed_task() {
     let err = meshy.generate(b"PNG", 0).unwrap_err();
     assert!(err.to_string().contains("m1"), "{err}");
 }
+
+#[test]
+fn a_gltf_whose_nodes_loop_is_refused() {
+    let gltf =
+        r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[0]}]}"#;
+    assert!(aes_assets::read_glb(gltf.as_bytes()).is_err());
+}
