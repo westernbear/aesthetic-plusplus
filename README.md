@@ -87,9 +87,8 @@ cargo run -q -p aes -- render serum.json --out serum.mp4 --spp 64  # path-traced
 cargo run -q -p aes -- export serum.json --out serum.glb
 ```
 
-`aes agent <brief.txt> --out takes/` directs a brief with Claude. Set `ANTHROPIC_API_KEY`, or
-sign in with `ant auth login` and set
-`ANTHROPIC_AUTH_TOKEN=$(ant auth print-credentials --access-token)`. `aes eval eval/briefs.json` runs the H1 evaluation: each brief under
+`aes agent <brief.txt> --out takes/` directs a brief with Claude. Sign in with `ant auth login`,
+or set `ANTHROPIC_API_KEY`; both commands check the credential before any work. `aes eval eval/briefs.json` runs the H1 evaluation: each brief under
 both conditions with the same budget, one JSON line per brief and condition. The bpy condition
 needs Blender 4.2 LTS (`--blender`). It runs code the model writes with your rights, so run it
 in a container or VM: Blender starts without this process's environment, API keys included, but

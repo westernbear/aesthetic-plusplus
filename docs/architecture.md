@@ -38,7 +38,7 @@ Every stage that can tell the LLM something owns its diagnostic codes, declared 
 Heavy dependencies, pinned in the workspace `Cargo.toml`: manifold3d 0.4.2 (manifold 3.5,
 built with cmake) for CSG, parry3d-f64 for scene queries, wgpu for the draft raster and the
 path tracer, OIDN behind aes-render's `oidn` feature, parley and skrifa for text, vello_cpu
-for overlays, gltf for every GLB, ureq for HTTP. ffmpeg is a program, not a crate; Blender
+for overlays, gltf for every GLB, the `anthropic` SDK (on a tokio runtime) for Claude and ureq for other HTTP. ffmpeg is a program, not a crate; Blender
 too, for the bpy condition only.
 
 ## Data flow
@@ -236,8 +236,9 @@ follows.
 | Commands find assets themselves | `--assets`, `assets/` by default, on every command that resolves | `cargo xtask assets` fills `assets/`; tests point elsewhere. |
 | `aes export` contents unstated | The rest pose: each node a glTF node with its world transform and mesh, materials through `Glb::material` (metallic-roughness and KHR extensions), and the camera; no lights, motion or text | KHR_lights_punctual has no area lights, and the bpy baseline exports its own scenes. |
 | Each crate converting ACEScg itself | `aes_ir::AP1_TO_REC709` and `Rgb::to_rec709`/`from_rec709`, used by the grade, the tracer's HDRI and textures and glTF export | glTF, Blender, Poly Haven and PNG all hold linear Rec.709. |
-| Claude client through the Rust SDK | Raw HTTP over `ureq`, shared with the OpenAI-compatible client | The official Rust SDK is async-only and in beta; `LlmClient` is synchronous. Its retries are kept: 408, 429 and 5xx are tried twice more after `retry-after`, else 1 then 2 s. |
-| `Anthropic` endpoint fixed | A `base_url` field, from `ANTHROPIC_BASE_URL` in `from_env` | Proxies and the mock-server tests stand in for the API. |
+| Claude client through the Rust SDK | The `anthropic` crate (0.3, in beta); each `Anthropic` blocks on a one-thread tokio runtime of its own. `OpenAiCompatible` stays on `ureq` | The SDK is async-only and `LlmClient` is synchronous. The SDK finds an `ant auth login` sign-in and tries 408, 409, 429 and 5xx twice more after `retry-after`. |
+| `Anthropic` endpoint fixed | `Anthropic::new` takes an `anthropic::Client`; `from_env` reads `ANTHROPIC_BASE_URL` through the SDK | Proxies and the mock-server tests stand in for the API. |
+| Credentials found at the first call | `aes agent` and `aes eval` list one model, which is free, before any work | The SDK looks credentials up lazily, and `direct` ends a program on a failed call, so a missing or expired sign-in would otherwise give empty takes. |
 | Prompt caching unstated | Top-level `cache_control` on every Claude request; cache reads and writes count as input tokens against the budget | Repair turns resend the conversation so far. |
 | Assistant turns echoed whole | Text only | Thinking blocks may be stripped from earlier turns; the loop keeps no tool calls. |
 | `DslEngine::language` from `check` | Each public prelude function's header from its source, defaults that name module constants shown as their values, then its docstring's first line; ordered `CORE`, then those whose names the brief's words name, then by module, cut at 40 | The prelude source is what `check` reads. `CORE` adds `geo.asset` and `geo.stage` to the list the skeleton named: every product shot has both. |

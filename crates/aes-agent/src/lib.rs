@@ -10,6 +10,12 @@ use aes_assets::Registry;
 use aes_check::Predicate;
 use aes_ir::{Diagnostic, Scene, Severity};
 use aes_render::{Gpu, View};
+use anthropic::types::beta::messages::{
+    BetaBase64ImageSourceMediaType, BetaCacheControlEphemeral, BetaContentBlockParam, BetaEffortLevel,
+    BetaFallbacksParam, BetaImageBlockParam, BetaMessageParam, BetaOutputConfig, BetaStopReason,
+    BetaThinkingConfigAdaptive, MessageCreateParams,
+};
+use anthropic::types::models::ModelListParams;
 use base64::Engine as _;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -71,100 +77,84 @@ pub trait LlmClient {
     fn send(&self, system: &str, messages: &[Message]) -> Result<Reply, String>;
 }
 
-pub enum Credential {
-    /// Sent as `x-api-key`.
-    ApiKey(String),
-    /// Sent as `authorization: Bearer ...`.
-    Bearer(String),
-}
-
-/// Claude over the Messages API, raw HTTP: the official Rust SDK is async-only and in beta,
-/// and `LlmClient` is synchronous.
-/// - `POST {base_url}/v1/messages` with `anthropic-version: 2026-10-21`
-///   and `content-type: application/json`.
-/// - Body: `model`, `max_tokens`, `system`, `messages`, `thinking: {"type": "adaptive"}`,
-///   `output_config: {"effort": ...}`, and top-level `cache_control` so repair turns read the
-///   conversation so far from the cache. A PNG part becomes `{"type": "image", "source":
-///   {"type": "base64", "media_type": "image/png", "data": ...}}`.
-/// - A refusal is HTTP 200 with `stop_reason: "refusal"`; check it before reading `content`.
-///   Server-side fallback is on: `anthropic-beta: server-side-fallback-2026-07-01` and
-///   `"fallbacks": "default"` in the body.
-/// - This API version rejects `temperature`, `top_p` and `top_k`. LLM output is not
+/// Claude over the Messages API through the official SDK. The SDK is async and `LlmClient` is
+/// not, so each call blocks on a one-thread runtime of its own.
+/// - Adaptive thinking at `effort`, and top-level `cache_control` so repair turns read the
+///   conversation so far from the cache.
+/// - Server-side fallback is on (`server-side-fallback-2026-07-01`, `fallbacks: "default"`).
+///   A refusal still comes back as `stop_reason: "refusal"`, and is an error here.
+/// - The SDK's API version rejects `temperature`, `top_p` and `top_k`. LLM output is not
 ///   reproducible; determinism starts at the IR.
+/// - The SDK tries a rate limit, an overload or a dropped connection again twice.
 pub struct Anthropic {
-    /// `https://api.anthropic.com` unless a proxy or a test server stands in.
-    pub base_url: String,
-    pub credential: Credential,
+    client: anthropic::Client,
+    runtime: tokio::runtime::Runtime,
     pub model: String,
-    /// `low` to `max`. Claude Opus 5.5 defaults to `medium`; program writing wants `high`.
-    pub effort: String,
+    /// Claude Opus 5.5 defaults to `medium`; program writing wants `high`.
+    pub effort: BetaEffortLevel,
 }
 
 impl Anthropic {
-    /// `ANTHROPIC_API_KEY`, else `ANTHROPIC_AUTH_TOKEN`, with `claude-opus-5-5` at `high` effort,
-    /// at `ANTHROPIC_BASE_URL` when it is set.
-    pub fn from_env() -> Option<Self> {
-        let var = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
-        let credential = var("ANTHROPIC_API_KEY")
-            .map(Credential::ApiKey)
-            .or_else(|| var("ANTHROPIC_AUTH_TOKEN").map(Credential::Bearer))?;
-        let base_url = var("ANTHROPIC_BASE_URL").unwrap_or_else(|| "https://api.anthropic.com".into());
-        Some(Self { base_url, credential, model: "claude-opus-5-5".into(), effort: "high".into() })
+    /// `claude-opus-5-5` at `high` effort through `client`.
+    pub fn new(client: anthropic::Client) -> Result<Self, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        Ok(Self { client, runtime, model: "claude-opus-5-5".into(), effort: BetaEffortLevel::High })
+    }
+
+    /// The client `anthropic::Client::from_env` builds: `ANTHROPIC_API_KEY`, else
+    /// `ANTHROPIC_AUTH_TOKEN`, else a login saved by `ant auth login`, at `ANTHROPIC_BASE_URL`
+    /// when it is set.
+    pub fn from_env() -> Result<Self, String> {
+        Self::new(anthropic::Client::from_env().map_err(|e| e.to_string())?)
+    }
+
+    /// Lists one model, which is free, so a missing or expired credential fails before any work.
+    pub fn check(&self) -> Result<(), String> {
+        let list = self.client.models().list(ModelListParams::new().limit(1));
+        self.runtime.block_on(async { list.await }).map(drop).map_err(|e| e.to_string())
     }
 }
 
 /// A reply longer than this is cut off and comes back as an error. A program fits in far
 /// fewer, thinking included.
-const MAX_TOKENS: u64 = 16_000;
+const MAX_TOKENS: i64 = 16_000;
 
 impl LlmClient for Anthropic {
     fn send(&self, system: &str, messages: &[Message]) -> Result<Reply, String> {
-        let content = |parts: &[Part]| -> Vec<Value> {
-            parts
+        let messages = messages.iter().map(|m| {
+            let content: Vec<BetaContentBlockParam> = m
+                .parts
                 .iter()
                 .map(|p| match p {
-                    Part::Text(t) => json!({"type": "text", "text": t}),
-                    Part::Png(png) => json!({"type": "image", "source": {
-                        "type": "base64", "media_type": "image/png", "data": BASE64.encode(png),
-                    }}),
+                    Part::Text(t) => BetaContentBlockParam::text(t),
+                    Part::Png(png) => BetaImageBlockParam::from_bytes(png, BetaBase64ImageSourceMediaType::Png).into(),
                 })
-                .collect()
-        };
-        let body = json!({
-            "model": self.model,
-            "max_tokens": MAX_TOKENS,
-            "system": system,
-            "messages": messages.iter().map(|m| json!({"role": role(m.role), "content": content(&m.parts)})).collect::<Vec<_>>(),
-            "thinking": {"type": "adaptive"},
-            "output_config": {"effort": self.effort},
-            "fallbacks": "default",
-            "cache_control": {"type": "ephemeral"},
+                .collect();
+            match m.role {
+                Role::User => BetaMessageParam::user(content),
+                Role::Assistant => BetaMessageParam::assistant(content),
+            }
         });
-        let auth = match &self.credential {
-            Credential::ApiKey(key) => ("x-api-key", key.clone()),
-            Credential::Bearer(token) => ("authorization", format!("Bearer {token}")),
-        };
-        let headers = [
-            auth,
-            ("anthropic-version", "2026-10-21".into()),
-            ("anthropic-beta", "server-side-fallback-2026-07-01".into()),
-        ];
-        let r = post(&format!("{}/v1/messages", self.base_url), &headers, &body)?;
-        match r["stop_reason"].as_str() {
-            Some("refusal") => return Err(format!("refused: {}", r["stop_details"])),
-            Some("max_tokens") => return Err(format!("the reply ran past {MAX_TOKENS} tokens")),
+        let params = MessageCreateParams::new(self.model.as_str(), messages, MAX_TOKENS)
+            .system(system)
+            .thinking(BetaThinkingConfigAdaptive::new())
+            .output_config(BetaOutputConfig::new().effort(self.effort.clone()))
+            .cache_control(BetaCacheControlEphemeral::new())
+            .add_beta("server-side-fallback-2026-07-01")
+            .fallbacks(BetaFallbacksParam::Default);
+        let call = self.client.beta().messages().create(&params);
+        let r = self.runtime.block_on(async { call.await }).map_err(|e| e.to_string())?;
+        match r.stop_reason {
+            Some(BetaStopReason::Refusal) => return Err(format!("refused: {:?}", r.stop_details)),
+            Some(BetaStopReason::MaxTokens) => return Err(format!("the reply ran past {MAX_TOKENS} tokens")),
             _ => {}
         }
         // A non-streaming reply leaves out what a declined model wrote before its fallback,
-        // so every text block is the answer; thinking blocks are not.
-        let blocks = r["content"].as_array().ok_or_else(|| format!("no content in {r}"))?;
-        let text = blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect();
-        let n = |k: &str| r["usage"][k].as_u64().unwrap_or(0);
-        Ok(Reply {
-            text,
-            input_tokens: n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"),
-            output_tokens: n("output_tokens"),
-        })
+        // so every text block is the answer; `text()` skips thinking blocks.
+        let u = &r.usage;
+        let input =
+            u.input_tokens + u.cache_creation_input_tokens.unwrap_or(0) + u.cache_read_input_tokens.unwrap_or(0);
+        Ok(Reply { text: r.text(), input_tokens: input as u64, output_tokens: u.output_tokens as u64 })
     }
 }
 
@@ -177,7 +167,7 @@ fn role(role: Role) -> &'static str {
     }
 }
 
-/// POSTs `body` as JSON and reads JSON back. A rate limit, an overload or a dropped
+/// POSTs `body` as JSON and reads JSON back, for `OpenAiCompatible`. A rate limit, an overload or a dropped
 /// connection is tried again twice, after the server's `retry-after` or else 1 then 2 seconds.
 fn post(url: &str, headers: &[(&str, String)], body: &Value) -> Result<Value, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()

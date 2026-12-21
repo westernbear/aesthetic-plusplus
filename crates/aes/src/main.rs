@@ -48,8 +48,8 @@ enum Cmd {
         #[arg(long, default_value = "assets")]
         assets: PathBuf,
     },
-    /// Direct a brief (a text file) with the LLM loop on Claude (`ANTHROPIC_API_KEY` or
-    /// `ANTHROPIC_AUTH_TOKEN`). Each take, best first, goes to `--out/<rank>/`: its program,
+    /// Direct a brief (a text file) with the LLM loop on Claude (`ant auth login` or
+    /// `ANTHROPIC_API_KEY`). Each take, best first, goes to `--out/<rank>/`: its program,
     /// IR, diagnostics and draft views. The metrics go to stdout.
     Agent {
         brief: PathBuf,
@@ -95,10 +95,11 @@ fn read(path: &Path) -> Result<String, Fail> {
     std::fs::read_to_string(path).map_err(|e| Fail::Io(format!("{}: {e}", path.display())))
 }
 
+/// Fails before any work when the credential is missing or no longer works.
 fn claude() -> Result<Anthropic, Fail> {
-    Anthropic::from_env().ok_or_else(|| {
-        Fail::Io("no credentials: set ANTHROPIC_API_KEY, or ANTHROPIC_AUTH_TOKEN (`ant auth print-credentials --access-token`)".into())
-    })
+    let claude = Anthropic::from_env().map_err(Fail::Io)?;
+    claude.check().map_err(|e| Fail::Io(format!("Claude API: {e}")))?;
+    Ok(claude)
 }
 
 /// One entry of an `aes eval` task file. Paths are relative to the file.

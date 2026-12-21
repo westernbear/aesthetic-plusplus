@@ -1,6 +1,6 @@
 //! The HTTP clients against a local server that records each request.
 
-use aes_agent::{Anthropic, Credential, LlmClient, Message, OpenAiCompatible, Part, Role};
+use aes_agent::{Anthropic, LlmClient, Message, OpenAiCompatible, Part, Role};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -46,12 +46,7 @@ fn serve(replies: Vec<(u16, &'static str, &'static str)>) -> (String, JoinHandle
 }
 
 fn claude(url: String) -> Anthropic {
-    Anthropic {
-        base_url: url,
-        credential: Credential::ApiKey("key".into()),
-        model: "claude-opus-5-5".into(),
-        effort: "high".into(),
-    }
+    Anthropic::new(anthropic::Client::builder().api_key("key").base_url(url).build().unwrap()).unwrap()
 }
 
 fn conversation() -> Vec<Message> {
@@ -62,7 +57,7 @@ fn conversation() -> Vec<Message> {
     ]
 }
 
-const CLAUDE_OK: &str = r#"{"content": [{"type": "thinking", "thinking": "", "signature": "s"},
+const CLAUDE_OK: &str = r#"{"id": "msg_1", "model": "claude-opus-5-5", "content": [{"type": "thinking", "thinking": "", "signature": "s"},
     {"type": "text", "text": "hello "}, {"type": "text", "text": "world"}],
     "stop_reason": "end_turn", "usage": {"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 3}}"#;
 
@@ -74,8 +69,8 @@ fn claude_requests_carry_the_api_version_fallbacks_and_images_and_replies_keep_o
 
     let (head, body) = server.join().unwrap().remove(0);
     for line in [
-        "post /v1/messages ",
-        "x-api-key: key",
+        "post /v1/messages",
+        "authorization: bearer key",
         "anthropic-version: 2026-10-21",
         "anthropic-beta: server-side-fallback-2026-07-01",
         "content-type: application/json",
@@ -98,7 +93,7 @@ fn claude_requests_carry_the_api_version_fallbacks_and_images_and_replies_keep_o
 
 #[test]
 fn a_refusal_is_an_error() {
-    let refusal = r#"{"content": [], "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"},
+    let refusal = r#"{"id": "msg_1", "model": "claude-opus-5-5", "content": [], "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"},
         "usage": {"input_tokens": 1, "output_tokens": 0}}"#;
     let (url, _server) = serve(vec![(200, "", refusal)]);
     let err = claude(url).send("s", &conversation()).unwrap_err();
@@ -118,7 +113,7 @@ fn a_bad_request_is_not_tried_again() {
     let bad = r#"{"type": "error", "error": {"type": "invalid_request_error", "message": "no"}}"#;
     let (url, server) = serve(vec![(400, "", bad)]);
     let err = claude(url).send("s", &conversation()).unwrap_err();
-    assert!(err.contains("HTTP 400") && err.contains("invalid_request_error"), "{err}");
+    assert!(err.starts_with("400") && err.contains("invalid_request_error"), "{err}");
     assert_eq!(server.join().unwrap().len(), 1);
 }
 

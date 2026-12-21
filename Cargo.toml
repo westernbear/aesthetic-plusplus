@@ -41,6 +41,9 @@ parley = { version = "0.13", default-features = false, features = ["std"] }
 vello_cpu = "0.5"
 skrifa = "0.50"
 ureq = { version = "3", features = ["json"] }
+# The official Claude SDK, async only: `aes-agent` blocks on a one-thread tokio runtime.
+anthropic = { version = "0.3", default-features = false, features = ["rustls"] }
+tokio = { version = "1", features = ["rt"] }
 base64 = "0.22"
 png = "0.18"
 half = "2"

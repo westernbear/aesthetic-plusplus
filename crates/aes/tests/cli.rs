@@ -119,23 +119,18 @@ fn render_with_spp_encodes_one_traced_frame_per_frame_interval() {
     assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "64,3");
 }
 
-/// A Messages API that answers each request, one per connection, with the next text in
-/// `texts`, 50 tokens in and 5 out.
+/// A Messages API that answers each message request, one per connection, with the next text in
+/// `texts`, 50 tokens in and 5 out, and the credential check with an empty model list.
 fn messages_api(texts: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
     use std::io::{BufRead, BufReader, Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
-        for text in texts {
-            let reply = serde_json::json!({
-                "content": [{"type": "text", "text": text}],
-                "stop_reason": "end_turn",
-                "usage": {"input_tokens": 50, "output_tokens": 5},
-            })
-            .to_string();
+        let mut texts = texts.into_iter().peekable();
+        while texts.peek().is_some() {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut length = 0;
+            let (mut head, mut length) = (String::new(), 0);
             loop {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
@@ -145,8 +140,21 @@ fn messages_api(texts: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
                 if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
                     length = v.trim().parse().unwrap();
                 }
+                head += &line;
             }
             reader.read_exact(&mut vec![0; length]).unwrap();
+            let reply = if head.starts_with("GET /v1/models") {
+                serde_json::json!({"data": [], "has_more": false, "first_id": null, "last_id": null})
+            } else {
+                serde_json::json!({
+                    "id": "msg_1",
+                    "model": "claude-opus-5-5",
+                    "content": [{"type": "text", "text": texts.next().unwrap()}],
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 50, "output_tokens": 5},
+                })
+            }
+            .to_string();
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
                 reply.len()
@@ -193,12 +201,14 @@ fn the_brief_suite_reads_as_tasks() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/briefs.json");
     let out = Command::new(env!("CARGO_BIN_EXE_aes"))
         .args([Path::new("eval"), &briefs])
-        .env_remove("ANTHROPIC_API_KEY")
-        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        // No credential variable and no home to find an `ant auth login` profile in.
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
         .output()
         .unwrap();
     // The file is read before credentials are looked for.
-    assert!(String::from_utf8_lossy(&out.stderr).starts_with("no credentials"), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.starts_with("Claude API: ") && stderr.contains("no credential"), "{out:?}");
     let tasks: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&briefs).unwrap()).unwrap();
     assert_eq!(tasks.len(), 30);
 }

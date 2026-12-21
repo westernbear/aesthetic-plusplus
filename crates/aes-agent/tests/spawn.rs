@@ -17,7 +17,8 @@ fn blender_starts_without_the_environment_and_writes_only_into_a_private_folder(
     }
     // A stand-in Blender: it keeps its environment and the first request, then exits unanswered.
     let fake = root.join("blender");
-    let script = "#!/bin/sh\n[ -e {0}/env ] || env > {0}/env\nread -r request && printf '%s\\n' \"$request\" >> {0}/requests\n";
+    let script =
+        "#!/bin/sh\n[ -e {0}/env ] || env > {0}/env\nread -r request && printf '%s\\n' \"$request\" >> {0}/requests\n";
     std::fs::write(&fake, script.replace("{0}", &root.display().to_string())).unwrap();
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
     let folders = || -> Vec<PathBuf> {
