@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+# Tests that drive a real Blender (`AES_BLENDER`, else `blender` on PATH).
+blender = []
+
 [dependencies]
 aes-ir.workspace = true
 aes-dsl.workspace = true
@@ -12,6 +16,10 @@ aes-assets.workspace = true
 aes-render.workspace = true
 aes-check.workspace = true
 aes-scene.workspace = true
+aes-geom.workspace = true
+gltf.workspace = true
+blake3.workspace = true
+serde.workspace = true
 ureq.workspace = true
 base64.workspace = true
 serde_json.workspace = true

@@ -37,22 +37,29 @@ const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const ZBUFFER: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 impl Gpu {
-    /// The first adapter wgpu offers, a software one included (`WGPU_BACKEND` and
-    /// `WGPU_ADAPTER_NAME` choose).
+    /// The first adapter wgpu offers that renders to float targets, a software one included
+    /// (`WGPU_BACKEND` and `WGPU_ADAPTER_NAME` choose).
     pub fn new() -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let options = wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::HighPerformance),
             ..Default::default()
         };
-        let adapter = match pollster::block_on(instance.request_adapter(&options)) {
-            Ok(a) => a,
-            Err(e) => {
-                let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
-                let names: Vec<String> = all.iter().map(|a| format!("{:?}", a.get_info())).collect();
-                return Err(format!("no GPU adapter fits ({e}); found: [{}]", names.join(", ")));
-            }
+        // The preferred adapter, else any other, that can render the draft's targets: GL
+        // backends without float color buffers cannot.
+        let mut found: Vec<wgpu::Adapter> =
+            pollster::block_on(instance.request_adapter(&options)).into_iter().collect();
+        found.extend(pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all())));
+        let renders = |a: &wgpu::Adapter| {
+            [COLOR, DEPTH, IDS, ZBUFFER].iter().all(|f| {
+                a.get_texture_format_features(*f).allowed_usages.contains(wgpu::TextureUsages::RENDER_ATTACHMENT)
+            })
         };
+        let Some(i) = found.iter().position(renders) else {
+            let names: Vec<String> = found.iter().map(|a| format!("{:?}", a.get_info())).collect();
+            return Err(format!("no GPU adapter renders to {COLOR:?}; found: [{}]", names.join(", ")));
+        };
+        let adapter = found.swap_remove(i);
         // The tracer binds eleven storage buffers, more than the portable default of eight.
         let descriptor = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))

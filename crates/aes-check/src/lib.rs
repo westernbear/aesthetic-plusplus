@@ -59,8 +59,10 @@ aes_ir::codes! {
 
 /// A timing rule a brief states about nodes. A node's motion runs from the start of the first
 /// track on it to the end of the last, however the program arranged them; a node with no
-/// track has none, so a predicate on it fails.
-#[derive(Debug, Clone, PartialEq)]
+/// track has none, so a predicate on it fails. In JSON: `{"before": ["a", "b"]}`,
+/// `{"overlap": ["a", "b"]}`, `{"length": {"node": "a", "min": 1, "max": 2}}`.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Predicate {
     /// `a`'s motion ends before `b`'s starts.
     Before(NodeId, NodeId),

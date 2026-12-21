@@ -17,11 +17,14 @@ better product hero shots than the same LLM writing Blender `bpy` directly.
 
 | Part | State |
 |---|---|
-| Language front end (`aes-dsl`): lexer, parser, type checker, interpreter | Works. Every example compiles to its golden IR. |
+| Language front end (`aes-dsl`): lexer, parser, type checker, interpreter, IR-to-program emitter | Works. Every example compiles to its golden IR. |
 | IR (`aes-ir`): types, canonical JSON, validation, diff | Works |
-| CLI: `aes compile`, `aes validate`, `aes diff` | Works |
-| Scene resolution, geometry, rendering, checkers, media, assets, the LLM loop | Skeleton: types and signatures, bodies are `todo!()` |
-| CLI: `aes render`, `aes export`, `aes agent`, `aes eval` | Not yet |
+| Assets, geometry, scene resolution, checkers, media | Works. The example meshes are primitive stand-ins (`cargo xtask assets`). |
+| Rendering: draft views, AgX grade, GPU path tracer | Works. Tested on lavapipe (software Vulkan); speed on a real GPU is unmeasured. |
+| LLM loop (`aes-agent`): Claude and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model. |
+| bpy baseline: Blender over stdin, glTF import into the IR | Works with Blender 4.2.23 |
+| CLI: `compile`, `validate`, `diff`, `render`, `export`, `agent`, `eval` | Works |
+| H1 evaluation: 30 briefs, BlenderGym placement and lighting subset | Ready to run; no results yet. 10 of the 20 BlenderGym tasks fit the DSL's 32 KiB limit; `aes eval` skips the rest |
 
 ## A program
 
@@ -53,7 +56,8 @@ scene = ae.scene(
 
 ## Getting started
 
-You need a stable Rust toolchain that supports edition 2024 (`rustup update stable`).
+You need a stable Rust toolchain that supports edition 2024 (`rustup update stable`), cmake
+(it builds manifold), a Vulkan driver (Mesa's lavapipe will do), and ffmpeg for video.
 
 ```sh
 git clone https://github.com/westernbear/aesthetic-plusplus.git
@@ -72,6 +76,24 @@ diagnostics instead and exits with 1. One of those for
 
 `aes validate <ir.json>` checks an IR file, and `aes diff <before.json> <after.json>` lists the
 nodes and sections that differ.
+
+To render, first fill the asset registry, `assets/`, with the example meshes, font and HDRI:
+
+```sh
+cargo xtask assets
+cargo run -q -p aes -- compile examples/serum_reveal.py > serum.json
+cargo run -q -p aes -- render serum.json --out views/            # four draft views as PNG
+cargo run -q -p aes -- render serum.json --out serum.mp4 --spp 64  # path-traced video
+cargo run -q -p aes -- export serum.json --out serum.glb
+```
+
+`aes agent <brief.txt> --out takes/` directs a brief with Claude. Set `ANTHROPIC_API_KEY`, or
+sign in with `ant auth login` and set
+`ANTHROPIC_AUTH_TOKEN=$(ant auth print-credentials --access-token)`. `aes eval eval/briefs.json` runs the H1 evaluation: each brief under
+both conditions with the same budget, one JSON line per brief and condition. The bpy condition
+needs Blender 4.2 LTS (`--blender`). It runs code the model writes with your rights, so run it
+in a container or VM. `eval/blendergym/fetch.sh` fetches the BlenderGym subset into
+`eval/blendergym/data/tasks.json`.
 
 ## Documentation
 

@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 aes-agent.workspace = true
+aes-check.workspace = true
 aes-ir.workspace = true
 aes-dsl.workspace = true
 aes-assets.workspace = true
@@ -16,6 +17,11 @@ aes-render.workspace = true
 aes-media.workspace = true
 clap.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+
+[features]
+# Tests that drive a real Blender (`AES_BLENDER`, else `blender` on PATH).
+blender = []
 
 [dev-dependencies]
 aes-dsl.workspace = true

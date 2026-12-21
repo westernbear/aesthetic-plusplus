@@ -1,7 +1,8 @@
 //! The directing loop end to end on the DSL, with scripted replies standing in for the LLMs.
 
 use aes_agent::{
-    Brief, Budget, CANDIDATES, DslEngine, Engine, LlmClient, Message, Part, Reply, Role, SceneBackend, direct, metrics,
+    Brief, Budget, CANDIDATES, DslEngine, Engine, LlmClient, Message, Part, Reply, Role, SceneBackend, direct,
+    distance, metrics,
 };
 use aes_assets::Registry;
 use aes_render::Gpu;
@@ -60,7 +61,12 @@ fn engine() -> Engine {
 }
 
 fn brief() -> Brief {
-    Brief { text: "A rounded box spins on a stage beside 3D text.".into(), reference: None, predicates: vec![] }
+    Brief {
+        text: "A rounded box spins on a stage beside 3D text.".into(),
+        reference: None,
+        predicates: vec![],
+        start: None,
+    }
 }
 
 fn pngs(m: &Message) -> usize {
@@ -106,6 +112,51 @@ fn programs_are_repaired_by_edits_and_the_judge_orders_the_takes() {
     assert_eq!(sent[2].1.len(), 1, "the next program starts a fresh conversation");
     let judged = &judge.sent.borrow()[0].1;
     assert_eq!(pngs(&judged[0]), 4, "the judge sees each take's camera view");
+}
+
+#[test]
+fn every_program_edits_the_start_program_and_the_take_is_measured_against_a_goal() {
+    let start = program(GOOD, 10);
+    let turn = "<<<<<<< SEARCH\ndeg(10)\n=======\ndeg(40)\n>>>>>>> REPLACE";
+    let writer = Scripted::new(&[turn; CANDIDATES]);
+    let mut engine = engine();
+    let brief = Brief { start: Some(start.clone()), ..brief() };
+    let mut budget = Budget { turns: 8, tokens: u64::MAX };
+    let ranked = direct(&writer, &Scripted::new(&[]), &mut DslEngine, &mut engine, &brief, &mut budget);
+
+    assert_eq!(ranked.len(), CANDIDATES);
+    assert!(ranked.iter().all(|t| t.program == program(GOOD, 40)));
+    let opening = &writer.sent.borrow()[0].1[0];
+    let Part::Text(shown) = &opening.parts[1] else { panic!("the start program follows the brief") };
+    assert!(shown.contains(&start), "{shown}");
+    assert_eq!(pngs(opening), 4, "with its run's views");
+
+    // A goal that differs from the take in one light: 1 stop brighter, 0.1 rad higher.
+    let take = aes_dsl::compile(&ranked[0].program).unwrap();
+    let mut goal = take.clone();
+    goal.look.lights[0].exposure += 1.0;
+    goal.look.lights[0].elevation.0 += 0.1;
+    let resolve = |scene: &aes_ir::Scene| aes_scene::resolve(scene, &engine.assets, &mut vec![]).unwrap();
+    let d = distance(&resolve(&take), &resolve(&goal));
+    let n = take.look.lights.len() as f64;
+    assert_eq!((d.nodes, d.camera, d.view), (Some(0.0), 0.0, 0.0));
+    assert!((d.exposure.unwrap() - 1.0 / n).abs() < 1e-12 && (d.direction.unwrap() - 0.1 / n).abs() < 1e-12, "{d:?}");
+
+    // An empty group holds nothing to measure, wherever it is; where the camera looks is the view.
+    let with_aim = |x: f64| {
+        let mut scene = take.clone();
+        let mut aim = scene.nodes[0].clone();
+        (aim.id, aim.kind) = (aes_ir::NodeId("aim".into()), aes_ir::NodeKind::Group { children: vec![] });
+        (aim.material, aim.bevel, aim.voids) = (None, None, vec![]);
+        let position = [aes_ir::Length(x), aes_ir::Length(0.0), aes_ir::Length(0.0)];
+        aim.placement = Some(aes_ir::Placement::At { position, rotation: [aes_ir::Angle(0.0); 3] });
+        scene.nodes.push(aim);
+        resolve(&scene)
+    };
+    let (near, mut far) = (with_aim(0.0), with_aim(1.0));
+    assert_eq!(distance(&near, &far).nodes, Some(0.0));
+    far.rest_camera.target[0] += 1.0;
+    assert!(distance(&near, &far).view > 0.01);
 }
 
 #[test]

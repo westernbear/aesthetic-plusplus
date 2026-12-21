@@ -14,6 +14,7 @@ version = "0.0.1"
 dependencies = [
  "aes-agent",
  "aes-assets",
+ "aes-check",
  "aes-dsl",
  "aes-geom",
  "aes-ir",
@@ -22,6 +23,7 @@ dependencies = [
  "aes-scene",
  "clap",
  "png",
+ "serde",
  "serde_json",
 ]
 
@@ -32,10 +34,14 @@ dependencies = [
  "aes-assets",
  "aes-check",
  "aes-dsl",
+ "aes-geom",
  "aes-ir",
  "aes-render",
  "aes-scene",
  "base64 0.22.1",
+ "blake3",
+ "gltf",
+ "serde",
  "serde_json",
  "ureq",
 ]
@@ -64,6 +70,7 @@ dependencies = [
  "aes-media",
  "aes-render",
  "aes-scene",
+ "serde",
 ]
 
 [[package]]

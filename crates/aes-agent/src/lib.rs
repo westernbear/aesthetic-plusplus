@@ -8,15 +8,16 @@
 
 use aes_assets::Registry;
 use aes_check::Predicate;
-use aes_ir::{Diagnostic, NodeId, Scene, Severity};
+use aes_ir::{Diagnostic, Scene, Severity};
 use aes_render::{Gpu, View};
 use base64::Engine as _;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-use std::io;
-use std::path::Path;
-use std::process::Child;
+use std::collections::BTreeSet;
 use std::time::Duration;
+
+mod bpy;
+
+pub use bpy::{BPY_LOSSES, BlenderBpy, import_gltf};
 
 aes_ir::codes! {
     OUT_OF_SCOPE = "EDT001" Error "The edit changed something outside its declared scope"
@@ -392,24 +393,6 @@ fn prelude_symbols() -> Vec<Symbol> {
     out
 }
 
-/// The H1 baseline: a resident Blender process running LLM-written bpy. Each program starts
-/// from an empty factory scene (`read_factory_settings(use_empty=True)`), so nothing
-/// carries over between attempts. Its scene comes back as glTF and is imported into the IR,
-/// so everything after `scene` is the same for both conditions.
-pub struct BlenderBpy {
-    child: Child,
-    /// Each id's Blender object name, from the last import.
-    names: BTreeMap<NodeId, String>,
-}
-
-impl BlenderBpy {
-    /// Starts `blender` in the background, ready to run programs.
-    pub fn spawn(blender: &Path) -> io::Result<Self> {
-        let _ = blender;
-        todo!("blender --background with a script that reads programs from stdin")
-    }
-}
-
 impl SceneBackend for DslEngine {
     /// The import lines, then the signatures of at most `SYMBOLS` prelude functions: `CORE`,
     /// then those whose names the brief's words name, then the rest by module (`MODULES`).
@@ -444,89 +427,15 @@ impl SceneBackend for DslEngine {
     }
 }
 
-impl SceneBackend for BlenderBpy {
-    fn language(&self, brief: &Brief) -> String {
-        let _ = brief;
-        todo!("a bpy reference, the empty start scene, and BPY_LOSSES")
-    }
-
-    fn scene(&mut self, program: &str, assets: &mut Registry, out: &mut Vec<Diagnostic>) -> Option<Scene> {
-        let _ = (&self.child, program, assets, out);
-        todo!(
-            "reset Blender, run the program (an exception is BPY002), export glTF and its sidecar, import_gltf into self.names"
-        )
-    }
-
-    fn explain(&self, program: &str, diags: &mut [Diagnostic]) {
-        let _ = (&self.names, program, diags);
-        todo!(
-            "Blender names in `at` and messages, lines where the program names them; hints kept for BPY codes only, the others being written for the DSL"
-        )
-    }
-}
-
-/// What a Blender scene loses on its way into the IR, by key. The bpy prompt carries the
-/// texts, and `import_gltf` notes each loss a scene has as `BPY001`, its message the key.
-pub const BPY_LOSSES: &[(&str, &str)] = &[
-    ("camera", "The camera has no roll, does not zoom, moves only around one aim point, and focuses on it."),
-    ("world", "The world is one uniform color: no HDRI, sky or texture. Light the product with lights."),
-    ("materials", "Materials keep only what glTF holds: no procedural shader nodes."),
-    ("scale", "Scale animates only uniformly."),
-    (
-        "lights",
-        "Lights keep only a color temperature and do not move; every light but the sun is a softbox facing the camera's aim point.",
-    ),
-    (
-        "grade",
-        "The view is AgX, base or Punchy, with the view exposure; other view transforms, looks and color curves are ignored.",
-    ),
-];
-
-/// Imports the bpy baseline's scene into the IR, with each id's Blender object name. `gltf`
-/// is Blender's glTF export. `sidecar` is the JSON `BlenderBpy::scene` writes beside it with
-/// what the exporter drops: the render settings, every light with its type and size, the
-/// camera's f-stop when its depth of field is on, the world's color and strength when it is
-/// uniform, the view exposure and look, and the `BPY_LOSSES` keys only the live scene shows
-/// (world, shader nodes, color management). Whatever the IR can hold is carried, and
-/// `BPY_LOSSES` names everything else; the rules below are how.
-/// - Names become ids: lowercased, any other character `_`, an `n` in front when they do not
-///   start with a letter, then made unique.
-/// - Rest is each node's pose on the last frame, where a DSL entrance also ends. Keys are
-///   offsets from it, sampled at the output fps with a `Linear` curve. They run from the last
-///   frame before the pose first changes to the first after it last changes, behind a
-///   `Delay` to that start, so a held pose is not motion.
-/// - The node tree is kept. A node with children, several glTF primitives or no mesh becomes
-///   a group placed `At` its local rest pose; otherwise it is an `Asset`. Rest scale is baked
-///   into meshes and child offsets; animated uniform scale becomes scale keys.
-/// - Each glTF primitive is ingested into `assets` as its own mesh (`License::Generated`,
-///   provider "blender") and becomes an `Asset` with its material: glTF metallic-roughness
-///   and its KHR extensions mapped onto OpenPBR.
-/// - The camera aims at an empty group. One that both moves and turns aims at the point
-///   nearest all its view rays over the shot, an orbit's pivot; any other at a point on its
-///   rest view ray, the first hit or else the point nearest the center of the scene's bounds,
-///   so its rest framing holds. Its lens comes from the field of view at rest across the
-///   frame's long side; its moves become linear orbit and dolly segments, one per frame.
-/// - Suns stay suns. Area lights become softboxes of their size, and point and spot lights
-///   small softboxes. Colors become the nearest kelvin, power exposures in stops.
-/// - The look has a `Sky::Flat` environment of the world's color and strength (black when
-///   the world is not uniform), a grade neutral but for the view exposure (`NEUTRAL_KELVIN`),
-///   `AgxPunchy` for the Punchy look, the f-stop or None, and preset "bpy".
-pub fn import_gltf(
-    gltf: &[u8],
-    sidecar: &[u8],
-    assets: &mut Registry,
-    out: &mut Vec<Diagnostic>,
-) -> Option<(Scene, BTreeMap<NodeId, String>)> {
-    let _ = (gltf, sidecar, assets, out);
-    todo!()
-}
-
 pub struct Brief {
     pub text: String,
     /// Reference image the look should be measured from.
     pub reference: Option<Vec<u8>>,
     /// Over ids `text` names, which programs in both conditions must use.
     pub predicates: Vec<Predicate>,
+    /// The program every take starts from, in the backend's language; None writes from
+    /// scratch.
+    pub start: Option<String>,
 }
 
 /// What a task may still spend. Both H1 conditions get the same budget.
@@ -554,6 +463,8 @@ pub struct Take {
 ///   and is otherwise written again in a fresh conversation. Its take is its best attempt.
 /// - Takes without errors come first; the judge orders each group. The judge's turns are not
 ///   charged to the budget.
+/// - With a start program, the brief comes with it and its run, and every program, rewrites
+///   included, begins as it.
 pub fn direct(
     llm: &dyn LlmClient,
     judge: &dyn LlmClient,
@@ -565,6 +476,12 @@ pub fn direct(
     let system = format!("{WRITER}\n\n{}", backend.language(brief));
     let mut opening = vec![Part::Text(brief.text.clone())];
     opening.extend(brief.reference.iter().map(|png| Part::Png(png.clone())));
+    if let Some(start) = &brief.start {
+        let run = engine.attempt(backend, start, &brief.predicates);
+        opening.push(Part::Text(format!("Edit this program; its run follows.\n```python\n{start}```")));
+        opening.extend(feedback(&run));
+    }
+    let begin = brief.start.clone().unwrap_or_default();
     let mut takes = vec![];
     for i in 0..CANDIDATES {
         let left = (CANDIDATES - i) as u64;
@@ -573,7 +490,7 @@ pub fn direct(
         let mut best: Option<(Counts, String, Attempt)> = None;
         'program: while turns < share.turns && tokens < share.tokens {
             let mut messages = vec![Message { role: Role::User, parts: opening.clone() }];
-            let mut program = String::new();
+            let mut program = begin.clone();
             for repair in 0..=REPAIRS {
                 if turns >= share.turns || tokens >= share.tokens {
                     break 'program;
@@ -715,6 +632,69 @@ pub fn metrics(takes: &[Take]) -> Metrics {
         clean_takes: takes.iter().filter(|t| counts(&t.attempt.diagnostics).errors == 0).count(),
         turns: takes.iter().map(|t| t.turns).sum(),
         tokens: takes.iter().map(|t| t.tokens).sum(),
+    }
+}
+
+/// How far a take is from a goal scene, over what both hold. None where they share nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Distance {
+    /// Mean distance between the rest positions of the nodes both have, in meters, empty
+    /// groups left out.
+    pub nodes: Option<f64>,
+    /// Between the rest camera eyes, in meters.
+    pub camera: f64,
+    /// Between the rest view directions, eye to target, in radians.
+    pub view: f64,
+    /// Mean exposure difference of the lights both have, in stops.
+    pub exposure: Option<f64>,
+    /// Mean angle between those lights' directions (azimuth and elevation), in radians.
+    pub direction: Option<f64>,
+}
+
+pub fn distance(take: &aes_scene::Resolved, goal: &aes_scene::Resolved) -> Distance {
+    let mean = |v: Vec<f64>| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+    let gap = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+    // An empty group holds nothing, so it is at most a point to look at. An imported camera
+    // aims at one on the first surface its view ray meets: moving a node moves it, and
+    // `view` already measures where the camera looks.
+    let empty: Vec<&aes_ir::NodeId> = goal
+        .scene
+        .walk()
+        .into_iter()
+        .filter(|(n, _)| matches!(&n.kind, aes_ir::NodeKind::Group { children } if children.is_empty()))
+        .map(|(n, _)| &n.id)
+        .collect();
+    let nodes = goal
+        .rest
+        .iter()
+        .filter(|(id, _)| !empty.contains(id))
+        .filter_map(|(id, g)| Some(gap(take.rest.get(id)?.translation, g.translation)))
+        .collect();
+    let lights: Vec<_> = goal
+        .scene
+        .look
+        .lights
+        .iter()
+        .filter_map(|g| Some((take.scene.look.lights.iter().find(|l| l.id == g.id)?, g)))
+        .collect();
+    let toward = |l: &aes_ir::Light| {
+        let (az, el) = (l.azimuth.0, l.elevation.0);
+        [az.sin() * el.cos(), el.sin(), az.cos() * el.cos()]
+    };
+    // atan2 keeps small angles exact, where acos of the dot product does not.
+    let angle = |a: [f64; 3], b: [f64; 3]| {
+        let cross = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+        gap(cross, [0.0; 3]).atan2((0..3).map(|i| a[i] * b[i]).sum())
+    };
+    Distance {
+        nodes: mean(nodes),
+        camera: gap(take.rest_camera.eye, goal.rest_camera.eye),
+        view: {
+            let ahead = |c: &aes_scene::CameraPose| std::array::from_fn(|i| c.target[i] - c.eye[i]);
+            angle(ahead(&take.rest_camera), ahead(&goal.rest_camera))
+        },
+        exposure: mean(lights.iter().map(|(t, g)| (t.exposure - g.exposure).abs()).collect()),
+        direction: mean(lights.iter().map(|(t, g)| angle(toward(t), toward(g))).collect()),
     }
 }
 

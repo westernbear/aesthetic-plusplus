@@ -103,7 +103,9 @@ fn the_world_shows_only_when_visible_and_frames_repeat_exactly() {
     let b = production(&gpu, &shown, &registry(), 0.0, 4).unwrap();
     let aes_ir::Sky::Flat { color } = shown.scene.look.environment.sky else { unreachable!() };
     let corner = b.pixels[0];
-    assert!(corner[3] == 1.0 && (corner[1] - color.0[1] as f32).abs() < 1e-3, "{corner:?} vs {color:?}");
+    // OIDN's network moves even a flat color by a few percent.
+    let tolerance = if cfg!(feature = "oidn") { 0.01 } else { 1e-3 };
+    assert!(corner[3] == 1.0 && (corner[1] - color.0[1] as f32).abs() < tolerance, "{corner:?} vs {color:?}");
     assert_eq!(b, production(&gpu, &shown, &registry(), 0.0, 4).unwrap());
 }
 

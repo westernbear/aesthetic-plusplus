@@ -20,24 +20,26 @@ Each crate depends only on crates above it.
 ```
 aes-dsl-derive   #[dsl]: serde attributes + schema for each IR type
 aes-ir           the contract: IR types, canonical JSON, hashes, seeds, reading, validation, diff, reveal units, Diagnostic
-aes-dsl          the language: lex, parse, check, lower; `aesthetic._ir` (native), the prelude, compile, locate
+aes-dsl          the language: lex, parse, check, lower; `aesthetic._ir` (native), the prelude, compile, locate, emit
 aes-assets       hash-pinned registry (meshes, HDRIs, fonts, images), Imported, check, ImageTo3d: Tripo, Meshy
 aes-geom         node meshes: analytic primitives, CSG (manifold3d 3.5), voids, bevel, solidify
 aes-media        Image; text layout (parley, keep-all), overlay drawing (vello_cpu), ffmpeg Encoder
 aes-scene        resolve: references, shapes, placement, constraint + camera solve, S(t)
 aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade (AgX)
 aes-check        physics, composition, motion and text checkers
-aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics
+aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics, goal distance
 aes              CLI: compile validate render diff export agent eval
-xtask            cargo xtask gen: docs/errors.md
+xtask            cargo xtask gen: docs/errors.md; cargo xtask assets: the example registry
 ```
 
 Every stage that can tell the LLM something owns its diagnostic codes, declared with
 `aes_ir::codes!`. `docs/errors.md` is generated from those declarations.
 
-Heavy dependencies (manifold3d, parry3d-f64, wgpu, OIDN, parley, vello_cpu, glTF) are
-not in the skeleton yet. Each crate's `Cargo.toml` names the ones to add when it is
-implemented, with a version where one is already known to matter.
+Heavy dependencies, pinned in the workspace `Cargo.toml`: manifold3d 0.4.2 (manifold 3.5,
+built with cmake) for CSG, parry3d-f64 for scene queries, wgpu for the draft raster and the
+path tracer, OIDN behind aes-render's `oidn` feature, parley and skrifa for text, vello_cpu
+for overlays, gltf for every GLB, ureq for HTTP. ffmpeg is a program, not a crate; Blender
+too, for the bpy condition only.
 
 ## Data flow
 
@@ -245,3 +247,18 @@ follows.
 | Ranking unstated | Takes without errors first, each group in the judge's order | The judge sees meaning and taste only; correctness comes from the engine. |
 | Draft PNGs in the CLI | `aes_render::drafts`, `overlay` and `png`, shared by `aes render` and `Engine::attempt` | The loop sees exactly what `aes render` writes. |
 | `aes agent` output unstated | `--out/<rank>/` holds `program.py`, `scene.json`, `diagnostics.json` and the view PNGs; the metrics go to stdout; `--turns` (16) and `--tokens` (2,000,000) set the budget | Each take stays inspectable. |
+| How the bpy programs reach Blender | `blender --background --factory-startup --python-expr` with `blender/server.py`: one JSON request per stdin line, one JSON reply line on stdout, which the server takes for itself (Blender's own output goes to stderr); a program that dies or runs past 300 s restarts Blender and is BPY002 | Blender's C output is block-buffered, so a flush can end mid-line and swallow a reply written after it; a hung program must not stall the eval. The programs run with the user's rights, so Blender gets a container or VM. |
+| The sidecar's fields | Render settings, every visible light on the last frame (kind, size, energy, color, position and direction in glTF axes), f-stop, uniform world, film transparency, view exposure and look, Blender version, and the losses only Blender sees | The exporter skips area lights (`export_lights=False` drops the others too, so one source holds them all). |
+| glTF time base | The first animation sample is the first frame; frames step by 1/fps from it | Blender's exporter writes either absolute or slid times depending on version and options; the first sample is the first frame either way in `SCENE` mode with forced sampling. |
+| Rest scale and shear | Each node's frame is the rotation and translation of its world transform (Gram–Schmidt from X); the remaining scale and shear is baked into its meshes, mirrored meshes with their faces turned | Exact at rest for any Blender transform; animated scale that is not uniform against rest is the `scale` loss. |
+| Mesh keys of the bpy baseline | `bpy_` and the first 16 hex digits of the blake3 of the baked GLB; ingested once | Takes of one brief keep distinct meshes, and an unchanged mesh is stored once. |
+| Light units | Sun exposure log2(W/m²); area log2(P/π); point and spot log2(P/4π²), each times the color's luminance after mapping Rec.709 white to `NEUTRAL_KELVIN`'s blackbody | Cycles' conventions as read from its sources; to be checked against a Blender render. White lights stay neutral under the neutral grade. |
+| Camera loss | Noted when the view turns more than 1° off the aim point or rolls more than 1° on any frame, or the lens is not perspective; Blender adds lens animation and shift | An orbit about the aim reproduces every eye position; what it cannot hold is where the camera looks. |
+| Blender version unstated | Blender 4.2 LTS, tested at 4.2.23 | 4.2.3's glTF exporter raises `KeyError` sampling a camera's data in `SCENE` animation mode, so no scene with a camera exports. |
+| `eval/briefs/*.toml` | One JSON task file per suite (`eval/briefs.json`): `id`, `text`, `predicates`, and optional `reference` PNG, `start` and `goal` bpy programs, paths relative to the file | serde_json is already a dependency; one file per suite is what `aes eval` reads. |
+| Edits from a start scene | `Brief::start`, a program in the backend's language: the brief comes with it and its run, and every program, rewrites included, begins as it | BlenderGym tasks are edits of a given scene. |
+| The DSL condition's start | The bpy start program's scene, imported (`import_gltf`) and written by `aes_dsl::emit` in the IR's own classes: one statement per node, named by its id, after the nodes it holds, and one per distinct material, `DEFAULT_MATERIAL.replace(...)`. A start the DSL cannot compile back, over its 32 KiB source limit most often, skips the task in both conditions | Both conditions start from the same scene. Builder calls would read better but need an inverse for every builder; the IR classes round-trip exactly. Nested, BlenderGym's scenes spent 43 % of their bytes on indentation. The limit stays: BlenderGym's lighting rooms emit over 300 KB, more than an LLM turn should carry. |
+| BlenderGym's metrics (photometric loss, CLIP) | `aes_agent::distance` from the best take to the goal scene: rest node positions (empty groups left out), camera eye and view direction, light exposure and direction | Both conditions' scenes are IR; pixel metrics would compare our renderer's frames with Blender's goal renders. An imported still camera aims at an empty group on the first surface its view ray meets: moving a box moved the goal's aim, and the DSL take, whose aim stays where the start put it, scored the move twice. |
+| BlenderGym data in the repository | `eval/blendergym/fetch.sh` downloads it into a git-ignored folder and writes the task file; the subset is BlenderGym's own: placement and lighting instances 1 to 10 | BlenderGym states no license. Its programs expect their `.blend` open, so each gets an `open_mainfile` line first. All 20 start scenes import; 10 emit within 32 KiB and compile back to the same scene (placement 1–5, 7 KB; lighting 6–10, 9 KB) and 10 do not (placement 6–10, 58 KB; lighting 1–5, 241 KB). |
+| `aes eval` report unstated | One JSON line per task and condition (best take's counts, clean takes, turns, tokens, goal distance), or one `skipped` line with what Blender gave back when a start or goal scene does not import | Lines stream while the eval runs; sums are a `jq` away. |
+| `Gpu::new` takes what wgpu offers | The preferred adapter, else any other, that renders to the draft's float targets; else an error listing them all | A GL adapter without float color buffers (a machine with no Vulkan driver) failed in pipeline creation, a panic, not an error. |

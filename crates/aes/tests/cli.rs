@@ -119,43 +119,54 @@ fn render_with_spp_encodes_one_traced_frame_per_frame_interval() {
     assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "64,3");
 }
 
+/// A Messages API that answers each request, one per connection, with the next text in
+/// `texts`, 50 tokens in and 5 out.
+fn messages_api(texts: Vec<String>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        for text in texts {
+            let reply = serde_json::json!({
+                "content": [{"type": "text", "text": text}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 50, "output_tokens": 5},
+            })
+            .to_string();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close\r\ncontent-length: {}\r\n\r\n",
+                reply.len()
+            );
+            stream.write_all((head + &reply).as_bytes()).unwrap();
+        }
+    });
+    (url, server)
+}
+
 #[test]
 fn agent_directs_a_brief_through_the_messages_api_and_writes_each_take() {
-    use std::io::{BufRead, BufReader, Read, Write};
     let d = dir("agent");
     let program = "import aesthetic as ae\nfrom aesthetic.units import cm\n\n\
         ped = ae.geo.round_box(\"ped\", (cm(40), cm(10), cm(40)))\n\
         ball = ae.place_on(ae.geo.sphere(\"ball\", cm(6)), ped)\n\
         scene = ae.scene(\"main\", nodes=[ped, ball], camera=ae.cam.shot(\"cam\", target=ball), \
         look=ae.presets.clean().replace(environment=ae.light.flat(\"#606060\")))\n";
-    let reply = serde_json::json!({
-        "content": [{"type": "text", "text": format!("```python\n{program}```")}],
-        "stop_reason": "end_turn",
-        "usage": {"input_tokens": 50, "output_tokens": 5},
-    })
-    .to_string();
     // One Messages API call: the one turn the budget allows, and one take, so no judge.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            if line.trim().is_empty() {
-                break;
-            }
-            if let Some(v) = line.to_lowercase().strip_prefix("content-length:") {
-                length = v.trim().parse().unwrap();
-            }
-        }
-        reader.read_exact(&mut vec![0; length]).unwrap();
-        let head =
-            format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", reply.len());
-        stream.write_all((head + &reply).as_bytes()).unwrap();
-    });
+    let (url, server) = messages_api(vec![format!("```python\n{program}```")]);
     let brief = d.join("brief.txt");
     std::fs::write(&brief, "A ball on a pedestal.").unwrap();
     let takes = d.join("takes");
@@ -175,4 +186,69 @@ fn agent_directs_a_brief_through_the_messages_api_and_writes_each_take() {
     for file in ["scene.json", "diagnostics.json", "camera.png", "top.png"] {
         assert!(take.join(file).exists(), "{file}");
     }
+}
+
+#[test]
+fn the_brief_suite_reads_as_tasks() {
+    let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/briefs.json");
+    let out = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args([Path::new("eval"), &briefs])
+        .env_remove("ANTHROPIC_API_KEY")
+        .env_remove("ANTHROPIC_AUTH_TOKEN")
+        .output()
+        .unwrap();
+    // The file is read before credentials are looked for.
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("no credentials"), "{out:?}");
+    let tasks: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&briefs).unwrap()).unwrap();
+    assert_eq!(tasks.len(), 30);
+}
+
+/// Needs Blender: `AES_BLENDER`, else `blender` on PATH.
+#[cfg(feature = "blender")]
+#[test]
+fn eval_runs_a_task_from_its_start_under_both_conditions_and_measures_them_against_its_goal() {
+    let d = dir("eval");
+    let shot = |x: f64| {
+        format!(
+            "import bpy, math\n\
+             bpy.ops.mesh.primitive_plane_add(size=4)\n\
+             bpy.context.object.name = \"Floor\"\n\
+             bpy.ops.mesh.primitive_cube_add(size=0.5, location=({x}, 0, 0.25))\n\
+             bpy.context.object.name = \"Box\"\n\
+             bpy.ops.object.camera_add(location=(0, -4, 1.5), rotation=(math.radians(75), 0, 0))\n\
+             bpy.context.scene.camera = bpy.context.object\n"
+        )
+    };
+    std::fs::write(d.join("start.py"), shot(0.0)).unwrap();
+    std::fs::write(d.join("goal.py"), shot(1.0)).unwrap();
+    let tasks = d.join("tasks.json");
+    let task = serde_json::json!([{"id": "move_box", "text": "Move the box 1 m right.", "start": "start.py", "goal": "goal.py"}]);
+    std::fs::write(&tasks, task.to_string()).unwrap();
+    // One turn per condition: the DSL program is left as its start, the bpy program moves the box.
+    let edit = |from: &str, to: &str| format!("<<<<<<< SEARCH\n{from}\n=======\n{to}\n>>>>>>> REPLACE");
+    let (url, server) = messages_api(vec![
+        edit("scene = Scene(", "scene = Scene("),
+        edit("location=(0, 0, 0.25)", "location=(1, 0, 0.25)"),
+    ]);
+    let blender = std::env::var_os("AES_BLENDER").unwrap_or("blender".into());
+    let out = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args([Path::new("eval"), &tasks, Path::new("--turns"), Path::new("1"), Path::new("--assets"), &d.join("reg")])
+        .args([Path::new("--blender"), Path::new(&blender)])
+        .env("ANTHROPIC_BASE_URL", &url)
+        .env("ANTHROPIC_API_KEY", "test")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    server.join().unwrap();
+    let rows: Vec<serde_json::Value> =
+        String::from_utf8(out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let conditions: Vec<_> = rows.iter().map(|r| (r["task"].as_str(), r["condition"].as_str())).collect();
+    assert_eq!(conditions, [(Some("move_box"), Some("dsl")), (Some("move_box"), Some("bpy"))], "{rows:#?}");
+    for r in &rows {
+        assert_eq!((&r["turns"], &r["tokens"]), (&1.into(), &55.into()), "{r:#}");
+        assert!(r["best"].is_object(), "a take came back: {r:#}");
+    }
+    // Floor and box: the DSL take stays at the start, the box 1 m from its goal.
+    let nodes = |r: &serde_json::Value| r["goal"]["nodes"].as_f64().unwrap();
+    assert!((nodes(&rows[0]) - 0.5).abs() < 1e-6 && nodes(&rows[1]).abs() < 1e-6, "{rows:#?}");
 }

@@ -214,3 +214,18 @@ fn a_rotation_comes_back_from_the_axes_it_turns_onto() {
         assert!(same, "{xyz:?}: {q:?} vs {back:?}");
     }
 }
+
+#[test]
+fn euler_angles_come_back_from_their_rotation() {
+    for xyz in [[0.3, -0.2, 0.1], [3.0, 0.1, 0.2], [-2.0, 1.4, -3.0], [0.0, 0.0, 0.0], [1.0, -1.5, 2.0]] {
+        let back = aes_geom::to_euler(aes_geom::euler(xyz));
+        assert!((0..3).all(|k| (back[k] - xyz[k]).abs() < 1e-9), "{xyz:?} came back as {back:?}");
+    }
+    // At Y = ±90° only the sum or difference of X and Z is defined; the rotation still is.
+    for xyz in [[0.4, std::f64::consts::FRAC_PI_2, 0.3], [0.4, -std::f64::consts::FRAC_PI_2, -0.2]] {
+        let q = aes_geom::euler(xyz);
+        let back = aes_geom::euler(aes_geom::to_euler(q));
+        let same = (0..4).all(|k| (back[k] - q[k]).abs() < 1e-9) || (0..4).all(|k| (back[k] + q[k]).abs() < 1e-9);
+        assert!(same, "{xyz:?}: {q:?} vs {back:?}");
+    }
+}

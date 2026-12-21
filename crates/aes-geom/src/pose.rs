@@ -58,6 +58,19 @@ pub fn euler(xyz: [f64; 3]) -> [f64; 4] {
     mul(q([0.0, 0.0, 1.0], xyz[2]), mul(q([0.0, 1.0, 0.0], xyz[1]), q([1.0, 0.0, 0.0], xyz[0])))
 }
 
+/// The XYZ angles `euler` turns by to give `q`, Y within ±90°. At ±90° X takes the whole
+/// turn about the shared axis.
+pub fn to_euler(q: [f64; 4]) -> [f64; 3] {
+    let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| rotate(q, e));
+    // Columns of R = Rz Ry Rx: x = (cz cy, sz cy, -sy), y = (.., .., cy sx), z = (.., .., cy cx).
+    let ay = (-x[2]).clamp(-1.0, 1.0).asin();
+    if x[0].hypot(x[1]) < 1e-9 {
+        // R's second column is (sin(x ∓ z) · ±1, cos(x ∓ z), 0) with sin y = ±1.
+        return [(-x[2] * y[0]).atan2(y[1]), ay, 0.0];
+    }
+    [y[2].atan2(z[2]), ay, x[1].atan2(x[0])]
+}
+
 /// The rotation taking +X, +Y and +Z to the orthonormal, right-handed `x`, `y` and `z`
 /// (Shepperd's method).
 pub fn from_axes(x: [f64; 3], y: [f64; 3], z: [f64; 3]) -> [f64; 4] {

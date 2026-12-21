@@ -2,3 +2,6 @@
 /.ruff_cache
 .claude/settings.local.json
 /assets/
+
+# BlenderGym data, fetched by eval/blendergym/fetch.sh
+eval/blendergym/data/

@@ -1,7 +1,7 @@
 //! `aes`: the pipeline from the command line. Diagnostics go to stdout as a JSON array
 //! (exit 1); I/O failures go to stderr (exit 2).
 
-use aes_agent::{Anthropic, Brief, Budget, DslEngine, Engine, direct, metrics};
+use aes_agent::{Anthropic, BlenderBpy, Brief, Budget, DslEngine, Engine, SceneBackend, direct, distance, metrics};
 use aes_assets::{Glb, Registry};
 use aes_ir::{Diagnostic, Scene, Severity, canonical_json};
 use aes_media::{Codec, Encoder};
@@ -65,8 +65,25 @@ enum Cmd {
         #[arg(long, default_value = "assets")]
         assets: PathBuf,
     },
-    /// Run the H1 evaluation over a directory of briefs.
-    Eval { tasks: PathBuf },
+    /// Run the H1 evaluation: every task of a JSON task file (`eval/briefs.json`) under both
+    /// conditions, the DSL and bpy for Blender, each with the same budget. Prints one report
+    /// row per task and condition.
+    Eval {
+        tasks: PathBuf,
+        /// LLM turns each task and condition may spend.
+        #[arg(long, default_value_t = 16)]
+        turns: u32,
+        /// Tokens, in and out, each task and condition may spend.
+        #[arg(long, default_value_t = 2_000_000)]
+        tokens: u64,
+        /// The asset registry.
+        #[arg(long, default_value = "assets")]
+        assets: PathBuf,
+        /// The Blender the bpy condition runs. It runs what the LLM writes with your rights:
+        /// give it a container or VM.
+        #[arg(long, default_value = "blender")]
+        blender: PathBuf,
+    },
 }
 
 enum Fail {
@@ -76,6 +93,29 @@ enum Fail {
 
 fn read(path: &Path) -> Result<String, Fail> {
     std::fs::read_to_string(path).map_err(|e| Fail::Io(format!("{}: {e}", path.display())))
+}
+
+fn claude() -> Result<Anthropic, Fail> {
+    Anthropic::from_env().ok_or_else(|| {
+        Fail::Io("no credentials: set ANTHROPIC_API_KEY, or ANTHROPIC_AUTH_TOKEN (`ant auth print-credentials --access-token`)".into())
+    })
+}
+
+/// One entry of an `aes eval` task file. Paths are relative to the file.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Task {
+    id: String,
+    text: String,
+    #[serde(default)]
+    predicates: Vec<aes_check::Predicate>,
+    /// A PNG the shot should match.
+    reference: Option<PathBuf>,
+    /// A bpy program every take starts from; the DSL condition gets its scene as the program
+    /// `aes_dsl::emit::emit` writes.
+    start: Option<PathBuf>,
+    /// A bpy program whose scene each condition's best take is measured against.
+    goal: Option<PathBuf>,
 }
 
 fn read_ir(path: &Path) -> Result<Scene, Fail> {
@@ -187,10 +227,8 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             io(std::fs::write(&out, export(&scene)), &out)?;
         }
         Cmd::Agent { brief, out, turns, tokens, assets } => {
-            let claude = Anthropic::from_env().ok_or_else(|| {
-                Fail::Io("no credentials: set ANTHROPIC_API_KEY, or ANTHROPIC_AUTH_TOKEN (`ant auth print-credentials --access-token`)".into())
-            })?;
-            let brief = Brief { text: read(&brief)?, reference: None, predicates: vec![] };
+            let claude = claude()?;
+            let brief = Brief { text: read(&brief)?, reference: None, predicates: vec![], start: None };
             let mut engine =
                 Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: io(Registry::open(&assets), &assets)? };
             let mut budget = Budget { turns, tokens };
@@ -218,7 +256,67 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             let best = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
             println!("{}", json!({"best": best, "clean_takes": m.clean_takes, "turns": m.turns, "tokens": m.tokens}));
         }
-        Cmd::Eval { .. } => todo!("each brief under both backends with equal budgets; aes_agent::metrics"),
+        Cmd::Eval { tasks: file, turns, tokens, assets, blender } => {
+            let tasks: Vec<Task> =
+                serde_json::from_str(&read(&file)?).map_err(|e| Fail::Io(format!("{}: {e}", file.display())))?;
+            let claude = claude()?;
+            let dir = file.parent().unwrap_or(Path::new("."));
+            let mut engine =
+                Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: io(Registry::open(&assets), &assets)? };
+            let mut bpy = io(BlenderBpy::spawn(&blender), &blender)?;
+            for task in tasks {
+                let text = |p: &Option<PathBuf>| p.as_ref().map(|p| read(&dir.join(p))).transpose();
+                let (start, goal) = (text(&task.start)?, text(&task.goal)?);
+                // Start and goal scenes come out of Blender like every bpy take. A task whose
+                // scenes do not, or whose start the DSL cannot take back (too large, most
+                // often), is skipped with what was found.
+                let mut scene = |program: &String| {
+                    let mut found = vec![];
+                    bpy.scene(program, &mut engine.assets, &mut found).ok_or(found)
+                };
+                let scenes = start.as_ref().map(&mut scene).transpose().and_then(|s| {
+                    let dsl = s.map(|s| aes_dsl::emit::emit(&s));
+                    if let Some(program) = &dsl {
+                        aes_dsl::compile(program)?;
+                    }
+                    Ok((dsl, goal.as_ref().map(&mut scene).transpose()?))
+                });
+                let (dsl_start, goal) = match scenes {
+                    Ok(scenes) => scenes,
+                    Err(found) => {
+                        println!("{}", json!({"task": task.id, "skipped": found}));
+                        continue;
+                    }
+                };
+                let goal = goal.map(|g| aes_scene::resolve(&g, &engine.assets, &mut vec![]));
+                let reference = task.reference.map(|p| io(std::fs::read(dir.join(&p)), &p)).transpose()?;
+                let conditions: [(&str, &mut dyn SceneBackend, Option<String>); 2] =
+                    [("dsl", &mut DslEngine, dsl_start), ("bpy", &mut bpy, start)];
+                for (condition, backend, start) in conditions {
+                    let brief = Brief {
+                        text: task.text.clone(),
+                        reference: reference.clone(),
+                        predicates: task.predicates.clone(),
+                        start,
+                    };
+                    let takes = direct(&claude, &claude, backend, &mut engine, &brief, &mut Budget { turns, tokens });
+                    let m = metrics(&takes);
+                    let best = takes.first().and_then(|t| t.attempt.scene.as_ref());
+                    let reached = match (&goal, best) {
+                        (Some(Some(goal)), Some(best)) => aes_scene::resolve(best, &engine.assets, &mut vec![])
+                            .map(|best| distance(&best, goal))
+                            .map(|d| json!({"nodes": d.nodes, "camera": d.camera, "view": d.view, "exposure": d.exposure, "direction": d.direction})),
+                        _ => None,
+                    };
+                    let best = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
+                    println!(
+                        "{}",
+                        json!({"task": task.id, "condition": condition, "best": best, "clean_takes": m.clean_takes,
+                            "turns": m.turns, "tokens": m.tokens, "goal": reached})
+                    );
+                }
+            }
+        }
     }
     Ok(())
 }

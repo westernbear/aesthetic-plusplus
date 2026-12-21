@@ -434,15 +434,15 @@ impl Glb {
         let (lo, hi) = mesh.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
             (std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i])))
         });
-        let position = self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some((lo, hi)), 34962);
-        let normal = self.accessor(mesh.normals.as_flattened(), 5126, "VEC3", None, 34962);
+        let position = self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some((lo, hi)), Some(34962));
+        let normal = self.accessor(mesh.normals.as_flattened(), 5126, "VEC3", None, Some(34962));
         let parts = mesh.parts.iter().max().map_or(0, |p| p + 1);
         let primitives: Vec<Value> = (0..parts)
             .filter_map(|part| {
                 let idx: Vec<u32> =
                     mesh.triangles.iter().zip(&mesh.parts).filter(|(_, p)| **p == part).flat_map(|(t, _)| *t).collect();
                 (!idx.is_empty()).then(|| {
-                    let indices = self.accessor(&idx, 5125, "SCALAR", None, 34963);
+                    let indices = self.accessor(&idx, 5125, "SCALAR", None, Some(34963));
                     let mut prim = json!({"attributes": {"POSITION": position, "NORMAL": normal}, "indices": indices});
                     if let Some(m) = materials {
                         prim["material"] = json!(m[part as usize]);
@@ -537,24 +537,28 @@ impl Glb {
         self.push("materials", out)
     }
 
-    /// Writes `data` (f32 or u32 words) to the buffer and returns its accessor index.
-    fn accessor<T: ToLe + Copy>(
+    /// Writes `data` (f32 or u32 words; `kind` SCALAR or VEC2–VEC4) to the buffer and returns
+    /// its accessor index. `target` is the buffer view's: vertices, indices, or none for
+    /// animation samples.
+    pub fn accessor<T: ToLe + Copy>(
         &mut self,
         data: &[T],
         component: u32,
         kind: &str,
         bounds: Option<([f32; 3], [f32; 3])>,
-        target: u32,
+        target: Option<u32>,
     ) -> usize {
-        let count = data.len() / if kind == "VEC3" { 3 } else { 1 };
+        let width = kind.strip_prefix("VEC").and_then(|n| n.parse().ok()).unwrap_or(1);
+        let count = data.len() / width;
         let offset = self.bin.len();
         for v in data {
             self.bin.extend_from_slice(&v.to_le());
         }
-        let view = self.push(
-            "bufferViews",
-            json!({"buffer": 0, "byteOffset": offset, "byteLength": self.bin.len() - offset, "target": target}),
-        );
+        let mut view = json!({"buffer": 0, "byteOffset": offset, "byteLength": self.bin.len() - offset});
+        if let Some(t) = target {
+            view["target"] = json!(t);
+        }
+        let view = self.push("bufferViews", view);
         let mut a = json!({"bufferView": view, "componentType": component, "count": count, "type": kind});
         if let Some((lo, hi)) = bounds {
             a["min"] = json!(lo);
