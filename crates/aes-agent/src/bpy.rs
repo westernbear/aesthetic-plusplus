@@ -46,7 +46,17 @@ const PROGRAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300)
 impl BlenderBpy {
     /// Starts `blender` in the background, ready to run programs.
     pub fn spawn(blender: &Path) -> io::Result<Self> {
-        let mut child = Command::new(blender)
+        // Programs come from an LLM: Blender gets none of this process's environment, its API
+        // keys included, past what it needs to start.
+        // ponytail: not a sandbox; files and the network stay reachable, so run in a container or VM.
+        let mut command = Command::new(blender);
+        command.env_clear();
+        for key in ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "SYSTEMROOT", "USERPROFILE"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command
             .args(["--background", "--factory-startup", "--python-exit-code", "1", "--python-expr", SERVER])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -62,8 +72,14 @@ impl BlenderBpy {
                 }
             }
         });
-        let dir = std::env::temp_dir().join(format!("aes-bpy-{}", child.id()));
-        std::fs::create_dir_all(&dir)?;
+        // A new folder only this user can enter, under a name no one can guess: Blender never
+        // writes through a folder or a link someone else made.
+        let name = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), child.id());
+        let dir = std::env::temp_dir().join(format!("aes-bpy-{name:016x}"));
+        let mut folder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
+        folder.create(&dir)?;
         Ok(Self { child, stdin, replies, blender: blender.to_owned(), dir, names: BTreeMap::new() })
     }
 
@@ -88,6 +104,12 @@ impl BlenderBpy {
             }
             Err(e) => Err(format!("{lost}, and Blender could not be restarted: {e}")),
         }
+    }
+}
+
+impl Drop for BlenderBpy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

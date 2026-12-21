@@ -92,7 +92,9 @@ sign in with `ant auth login` and set
 `ANTHROPIC_AUTH_TOKEN=$(ant auth print-credentials --access-token)`. `aes eval eval/briefs.json` runs the H1 evaluation: each brief under
 both conditions with the same budget, one JSON line per brief and condition. The bpy condition
 needs Blender 4.2 LTS (`--blender`). It runs code the model writes with your rights, so run it
-in a container or VM. `eval/blendergym/fetch.sh` fetches the BlenderGym subset into
+in a container or VM: Blender starts without this process's environment, API keys included, but
+can still read your files and reach the network. `--blender` also takes a wrapper script that
+starts Blender inside a sandbox such as `bwrap`. `eval/blendergym/fetch.sh` fetches the BlenderGym subset into
 `eval/blendergym/data/tasks.json`.
 
 ## Documentation

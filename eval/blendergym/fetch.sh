@@ -7,7 +7,11 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p data
 zip=data/bench_data.zip
-[ -f $zip ] || curl -fL -o $zip https://huggingface.co/datasets/richard-guyunqi/BG_bench_data/resolve/main/bench_data.zip
+# Pinned to one dataset commit and its zip's SHA-256: the zip's programs run in Blender.
+rev=e519b50a5e87901f43b5a894a56e820bdc3a68a9
+sum=119e94735c7b9f68aa75e4870d18581f3fe3a736fbb8b0d07589e972230e2bf2
+[ -f $zip ] || curl -fL -o $zip https://huggingface.co/datasets/richard-guyunqi/BG_bench_data/resolve/$rev/bench_data.zip
+echo "$sum  $zip" | sha256sum -c --quiet - || { echo "$zip is not the pinned BlenderGym data; delete it and run again" >&2; exit 1; }
 data=$(cd data && pwd)
 sep=""
 echo "[" > data/tasks.json
