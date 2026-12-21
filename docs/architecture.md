@@ -1,0 +1,190 @@
+# Architecture
+
+## Goal and hypothesis
+
+aesthetic++ is a research prototype. Hypothesis **H1**: given the same model and the same
+budget, an LLM working through this DSL, its checkers and a VLM loop produces better
+product hero shots than the same LLM writing Blender `bpy` directly.
+
+The first target is a **3D product hero shot** with image-to-3D assets. These are deferred
+to v2:
+- the architectural grammar (archways, terraces, cantilevers, `suspend_from`);
+- clutter scattering;
+- most compositing effects;
+- audio beat analysis.
+
+## Crates
+
+Each crate depends only on crates above it.
+
+```
+aes-dsl-derive   #[dsl]: serde attributes + schema for each IR type
+aes-ir           the contract: IR types, canonical JSON, hashes, seeds, reading, validation, diff, reveal units, Diagnostic
+aes-dsl          the language: lex, parse, check, lower; `aesthetic._ir` (native), the prelude, compile, locate
+aes-assets       hash-pinned registry (meshes, HDRIs, fonts, images), Imported, check, ImageTo3d: Tripo, Meshy
+aes-geom         node meshes: analytic primitives, CSG (manifold3d 3.5), voids, bevel, solidify
+aes-media        Image; text layout (parley, keep-all), overlay drawing (vello_cpu), ffmpeg Encoder
+aes-scene        resolve: references, shapes, placement, constraint + camera solve, S(t)
+aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade (AgX)
+aes-check        physics, composition, motion and text checkers
+aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics
+aes              CLI: compile validate render diff export agent eval
+xtask            cargo xtask gen: docs/errors.md
+```
+
+Every stage that can tell the LLM something owns its diagnostic codes, declared with
+`aes_ir::codes!`. `docs/errors.md` is generated from those declarations.
+
+Heavy dependencies (manifold3d, parry3d, wgpu, OIDN, parley, vello_cpu, glTF) are
+not in the skeleton yet. Each crate's `Cargo.toml` names the ones to add when it is
+implemented, with a version where one is already known to matter.
+
+## Data flow
+
+```
+program.py ──aes_dsl::compile──▶ Scene (IR) ──aes_scene::resolve──▶ Resolved
+   lex, parse, check, lower   from_value    validate (IR00x), SLV00x, GEO00x, AST00x   │
+                                                                                       ├─▶ aes_check::check ──▶ Diagnostics
+                                                                                       ├─▶ aes_render::draft ──▶ 4 views + depth + ids
+                                                                                       └─▶ production ▶ grade ▶ aes_media::draw ▶ Encoder
+```
+
+- `Resolved::at(t)` gives the whole state of the scene at time t.
+- `production` samples times inside the shutter for motion blur.
+- Overlays are drawn after `grade`, in display space.
+
+## The loop
+
+1. `CANDIDATES` = 4 programs are written per brief, and they double as the takes.
+2. Each program gets up to `REPAIRS` = 3 repair turns, fed by diagnostics and draft views.
+3. A program that still fails is written again.
+4. The VLM ranks the takes on meaning and taste. It never reports geometry: the checkers do.
+
+Edits are search/replace blocks with a declared scope. The guard rejects any change outside
+the scope and any change to a locked node.
+
+## Roadmap
+
+| Phase | Scope | Done when |
+|---|---|---|
+| 0: eval harness | 30 product-hero briefs plus a BlenderGym subset; both backends; `aes eval` | Baseline numbers for bpy |
+| 1: H1 critical path | `compile`, `resolve`, the checkers, `draft`, the loop | H1 measured at month 3 |
+| 2: production (parallel to 1) | path tracer, OpenPBR, OIDN, motion blur, AgX grade, text, ffmpeg | Final-quality video |
+| 3: Layer 0 / H2 | intent → craft UX, reference extraction, take picker, axis sliders | Non-experts direct a shot |
+
+After H1:
+- **H1b**: helper-library learning;
+- **H1c**: fine-tuning with checker scores as the RL reward, and Phase 3 widgets;
+- **H2**: non-expert UX.
+
+## H1 evaluation
+
+- **Conditions.** The same LLM writes either aesthetic programs (`DslEngine`) or bpy for a
+  resident Blender (`BlenderBpy`). Both conditions get the same turn, token and candidate
+  budgets. Blender's scene is imported into the IR (`import_gltf`), so from there on both
+  conditions get the same resolve, checkers, draft views and renderer. Each backend words
+  the diagnostics in its own language (`SceneBackend::explain`).
+- **Tasks.** Briefs name the ids their timing predicates use, and ask for no screen text,
+  which the baseline cannot draw; 3D text is allowed.
+- **Models.** One frontier model (Claude through the Messages API) and one small open model
+  (served by vLLM).
+- **Primary metrics** do not depend on the renderer: errors and warnings in the best take,
+  number of clean takes, turns and tokens.
+- **Secondary metrics.** Both conditions are rendered by the same renderer. Then pairwise
+  human preference and VLM Elo.
+
+## Assets
+
+- Image-to-3D: Tripo H3.1 is primary (version pinned, seed passed). Meshy 7.5 is the backup,
+  with training on user data turned off.
+- Only shape and base color are requested. The base color helps a person name the
+  connected components on a turntable at ingest; scenes never render it, because each
+  part gets an OpenPBR material.
+- Library: Poly Haven (HDRIs), ambientCG (materials) and Objaverse, filtered to CC0 and
+  CC-BY, with attribution recorded.
+
+## Decision log
+
+Decisions from the design interview (Q1–Q40) are reflected in the code;
+[language-spec.md](language-spec.md) indexes where. The skeleton differs from the approved plan as
+follows.
+
+| Plan | Skeleton | Why |
+|---|---|---|
+| `#[derive(Dsl)]` registering through `inventory` | Attribute macro `#[dsl]` that also writes the serde attributes. The schema is collected by walking from `Scene::def()`. | One place owns the serde convention. inventory warned on rustc 1.95 and was not needed. |
+| `cargo xtask gen-dsl [--check]` | `cargo xtask gen`, plus a test that fails while a generated file is stale | A separate check flag is easy to forget. |
+| Error enum in `aes-check` | Each stage owns its codes (`codes!`); `errors.md` is generated | Stable crates must not depend on the most volatile one. |
+| Anchors as properties (`pedestal.top`) | Face argument: `place_on(hero, pedestal, face="top")` | The subset has no properties (`docs/frontend-spec.md` §1). It also removes eight symbols. |
+| `Camera.motion`, camera move clips on the camera | Camera moves are clips in `scene(..., motion=...)` | One motion tree. |
+| `Anchor.void`, `Spot`/`Point` lights, `LightPlacement` | Removed | No builder produced them. A cutter's anchor already addresses the cavity. |
+| Subtree hashes keyed by path | Each node hashes its own content and what holds it; `Scene::diff` and `Scene::lineage` answer what changed and what covers it | Editing a void cutter changed the host's hash, so the scope guard could not tell what actually changed. |
+| Node paths (`stage/pedestal/hero`) for seeds, edits and diagnostics | The unique id everywhere; `Scene::holders` keeps the structure | Moving a support changed every path under it: a locked node counted as edited, and its noise was reshuffled. |
+| `Void { cutter, face, offset }` on the host | Void cutters are nodes with a `Carve { face, offset }` placement (`IR007` without one, `IR008` elsewhere) | Moving a cutter changed the host's key: a locked cutter could be moved under the host's scope. |
+| Diff keys inferred from the data | Keyed lists come from the schema; membership is the member's key, order the container's | A scene's first constraint crashed the diff, and removing a group member needed the group in scope. |
+| Diff sections listed by hand | Diff validates both scenes, then takes one key per Scene field (`#field`, or `#field/<id>` per item) | Duplicate ids overwrote each other in the diff, and fields left off the list (`id`, `ir`) were never guarded. |
+| `Look` kept grade and provenance; the preset's lens, f-stop and motion copied into the camera and clips by hand | The IR `Look` holds every craft value, the rig included; a track driver left None is the look's | Examples silently lost depth of field. A slider now changes only `#look`. |
+| Track `dur` beside its `driver` | The driver carries its duration (`ease(s(4))`); a spring lasts until it settles | A spring with a duration, and an ease without one, could be written. |
+| `_ir`, `_fields` and `replace` generated per class | `aesthetic._ir` is native: `aes_dsl::native` derives each class from the schema | 60 copies of the same code, and private methods in what the LLM reads. |
+| Value-to-IR errors in `aes-dsl` (`DSL007`) | `Scene::from_value` in `aes-ir`: version first (`IR005`), then shape (`IR006`) | The CLI and `compile` read IR the same way; a version mismatch used to surface as a shape error. |
+| `TriMesh` in `aes-geom` | In `aes-assets`; `aes-geom` depends on it | The registry no longer waits on the pinned manifold3d. |
+| Transform parent (support, else container) for edit scopes | `Scene::holders`: support and container both; scopes and locks follow either | A locked group's member with its own support escaped the lock, and re-parenting a node pulled it into scope. |
+| Placement in program order | Holders first; the node list order carries no meaning, but the diff still reports it (`#nodes`) | The order was a convention nothing checked, and the diff missed reorders. |
+| `Key { value: Vec<f64> }` plus `Property` | Typed `position`, `rotation`, `scale`, `opacity` key lists on `Keys` | Units were stripped before the property was known: degrees passed as a position. |
+| `replace(**kw)` | A typed keyword-only `replace` per class (`frontend-spec.md` §5.7) | `look.replace(lens=85)` type-checked and meant 85 m. |
+| `Image` in `aes-render` | In `aes-media`; `aes-render` depends on it | Text and encoding no longer depend on the crate that will pull in wgpu. |
+| CPython round-trip | Golden IR per example (`examples/golden`), compared with `compile`'s scene | The reference implementation's output survives its removal, and caught relative imports, `@property` and `TypeVar(...)` while it ran. |
+| Horizon-level check | Dropped | The IR camera has no roll; the horizon is level by construction. |
+| Policy struct (N=4, repair 3) | Constants `CANDIDATES` and `REPAIRS` | They are fixed by the H1 protocol. |
+| One `Rgb` for every color, as a bare tuple | `Rgb` (linear ACEScg) and `DisplayRgb` (screen text) are distinct value classes; every non-string newtype is a class | A display color in a material, or a linear one on text, type-checked. |
+| `sync(clip, marker, beat=None)` with a runtime check | `sync(clip, cue)` and `on_beat(clip, grid, n)`; `beat` and `cue` return their own type | The pairing rule was a `ValueError`, not a type. |
+| `fade(start=0.0)` | `fade` requires `start` | `fade("out", x, end=0.0)` faded from 0 to 0 without a word. |
+| Four takes in one program | One program per take | The other takes were built and thrown away; the slider edits the axis in the program. |
+| Track values outside its span undefined | A track holds its start value before and its end value after | Every evaluator would have picked its own. |
+| `asset()` without `material` | `asset(material=)`; an asset's material covers the parts `parts` leaves out | Unlisted parts had no defined look. |
+| A hand-written list of declared ids | Every field named `id` declares one, read off the serialized scene | A new list with ids would have skipped the uniqueness check and the diff would have merged its items. |
+| Diff keys built in one function and parsed in another | `Scene::keys` records each key's section as it builds it; the nodes field is found by its schema type | Renaming the field would have silently brought back whole-subtree hashes. |
+| `resolve` and `lineage` trust that `validate` ran | Both validate | Callers had to know the order; the CLI went straight to `resolve`. |
+| `Node.material` None meant the prelude's `mat.DEFAULT` | `Material::DEFAULT` in Rust, emitted as `DEFAULT_MATERIAL`; None inherits from the container | The renderer needed a second copy of the defaults, and materials on CSG operands had no meaning. |
+| `Spring { stiffness, damping, mass }` | `Spring { period, damping }`, damping as a ratio | Scaling all three gave the same motion as different IR, and raw values had no sense of scale. |
+| `Sync { marker, beat: Option }` | `Sync { cue }` and `OnBeat { grid, n }` | The IR still allowed a beat index on a cue. |
+| `Environment { hdri: Option, color }` | `sky: Hdri { key, rotation } \| Flat { color }`; `target` only on the softbox | The color was dead next to an HDRI, and a sun had a target. |
+| `aes-media` depends on `aes-scene` | Reveal units are `RevealUnit::units` in `aes-ir`; `OverlayState` lives in `aes-media`, which `aes-scene` depends on | Text and encoding sat on top of the solver. |
+| `Diagnostic.line` with no owner | `aes_dsl::locate`, run by `compile` and the DSL backend | Nothing set it, and section keys had no rule. |
+| Angle signs unstated | One convention on `Angle` | A key light from camera-left could come out mirrored. |
+| `Camera.lens`, `fstop` and `sensor` beside `Look.lens` and `fstop` | The look alone holds lens and f-stop; the sensor is `aes_ir::SENSOR` | A lens set on the camera silently stopped the sliders, and a sensor override changed what every preset lens meant. |
+| `Light.intensity` and `exposure` | `exposure` only, in stops | Two knobs multiplied; nothing set `intensity`. |
+| `scene(look=presets.look())` | `look` is required | A program without a preset call had nothing for a slider to edit, and `scene` imported the presets. |
+| Node materials inherited by a prose rule | `aes_geom::build` takes the container's material and returns per-face `Shape.materials` | The renderer, the draft and glTF export would each have re-implemented the walk, and CSG results could not keep their operands' materials. |
+| `OverlayState` without the reveal style | `OverlayState.style` | `draw` could not tell a wipe from a rise. |
+| `locate` overwrote every `line` | It fills only missing lines | Type and runtime errors lost the lines the checker and the runtime gave them. |
+| Public `holders` on an unvalidated scene | `holders` validates first | Duplicate ids silently merged their holders. |
+| Spring settles "eventually"; no range checks | It lasts its 0.1 % settling time, set by period and damping alone; `SLV006` rejects non-positive spans, damping, bpm and fps | Timing after a spring had no definition, and a zero damping never ended. |
+| `__all__` beside the imports in `aesthetic/__init__.py` | `import x as x` re-exports | Every new top-level name needed two edits. |
+| Examples as the only runtime test of the prelude | `crates/aes-dsl/tests/every_builder.py` calls every builder | About twenty builders never ran. |
+| A track holds its end value; overlaps are `SLV005` | A property takes the last started track's value; only overlapping runs are `SLV005` | Two tracks in `seq` both defined the property at every time. |
+| Camera, opacity and reveal tracks fall back to the look's spring | They name their driver; only node transform tracks may leave it None | A 360° orbit under `playful` overshot by 77°, and a fade-out came back at 5 %. Opacity and reveal progress are also clamped to [0, 1]. |
+| Part names only in the registry entry | `Registry::mesh` returns `Imported { mesh, parts }`; `Registry::check` owns `AST001` and `AST002` | `aes_geom::build` could not map `parts={"cap": ...}` to the mesh. Texture images became `Kind::Image`. |
+| `aes-check` re-deriving clip timing | `Resolved.spans` | `MOT001` predicates would have walked seq/stagger/sync timing a second time. |
+| `replace` typed lists as tuples | `replace` takes any sequence and stores a tuple | `look.replace(lights=[...])` failed the type check while every builder took lists. |
+| `presets.look()` recorded "custom" | It records "look" | Mapping provenance back to the call needed a name table. |
+| `every_builder.py` covered what the examples left out | It calls every public prelude function, and a test checks that | A builder only the examples used broke when an example changed. |
+| A spec restating the stubs, `include_str!`'d into the prompt | The spec indexes where each rule lives; prompts carry the prelude's signatures only | Every rule had two homes, and maintainer text cost prompt tokens. Lock and priority rules moved to `guard` and `Constraint`. |
+| Test helpers copied in two crates | `aes-ir/tests/common`, included by the edit tests through `#[path]` | A change to `Node`'s fields had to touch both. |
+| Whether an entrance may pass through its support (asked after the interview) | Yes: `MOT005` ignores what a node touches at rest, its support included | `rise` must start below a product resting on a pedestal; behind an opaque support it reads as rising out of the surface. The checker no longer catches a spring bouncing into its support. |
+| bpy scenes exported as glTF for rendering, with no path to the checkers (asked after the interview) | `import_gltf` turns them into IR; `SceneBackend::scene` feeds one `Engine::attempt` for both conditions; `grade` always takes a grade | Checker metrics need a resolved scene. The IR camera has no roll and moves by orbit and dolly only, so bpy cameras are approximated, and the bpy prompt carries `BPY_LOSSES`. `BPY001` is a `Note`: counted as a warning, the import's own loss would have cut the baseline's score and spent its repair turns. |
+| Clip timing for sync, on_beat, follow and keys left open | They take no time in their parent; follow runs while its leader's own tracks do and replaces inherited motion; key times count from the clip's start | `Resolved.spans` had no rule for them, and a cap following the bottle it sits on would have moved twice. |
+| Registry keys as plain strings (`asset`, `key`, `font`, `image`) | `MeshKey`, `HdriKey`, `FontKey`, `ImageKey`, found through the schema by `Registry::check` | `check` listed the fields by hand, as ids once were. |
+| `SENSOR` in aes-scene | `aes_ir::SENSOR` beside `Look` | It defines what every IR lens means. |
+| One feedback path, written for the DSL, for both conditions | `SceneBackend::explain`: the DSL locates ids; bpy maps them back to Blender names and drops DSL hints | bpy repairs were told to use `place_on(...)` about ids they never wrote, with no line. |
+| Brief predicates over clip ids | Over node ids; a node's motion spans the tracks on it | The import's sampled keys have ids no brief can name. |
+| `MOT005` exemption keyed to the IR support | Keyed to contact at rest | Imported meshes are placed `At`, so the same shot passed in one condition and failed in the other. |
+| `NEUTRAL` white balance only in `light.py` | `aes_ir::NEUTRAL_KELVIN`, rendered into the prelude | The bpy import needs the neutral grade too. |
+| glTF alone as the baseline's scene | glTF plus a sidecar of what Blender's exporter drops: light types and sizes, the f-stop, render settings | The exporter drops area lights, the usual product key light, so bpy drafts came out black. |
+| Imported tree flattened to world transforms; rest pose unstated | Tree kept as groups; rest is the last frame; one asset per glTF primitive | A child got keys for its parent's moves and failed predicates the DSL shot passed; an entrance rested sunk in its support; a welded component could span two materials. |
+| Baseline losses in a doc comment | `BPY_LOSSES`, the text the bpy prompt carries | A prompt cannot read a doc comment. |
+| Imported keys over the whole shot; camera aimed at its first hit; losses noted only where the glTF shows them | Keys span only real change; the camera aims at its view rays' common point; `BPY_LOSSES` is keyed, and the sidecar carries the losses only the live scene shows | Held poses failed every `Before`, a turntable orbited the bottle's front face, and a gray world or a noise texture went unnoted. |
+| Every Blender camera aimed at its rays' common point; f-stop always carried; world and view black or neutral | Only a moving, turning camera aims at that point; the f-stop only with depth of field on; uniform worlds, view exposure and Punchy carried | A tilt collapsed the camera onto its eye, Blender's default 2.8 blurred every bpy shot, and a white e-commerce world rendered black. |
+| Monty to run programs, `ty` to check them, `.pyi` and `_ir.py` generated for both | The front end is written in Rust: `lex`, `parse`, `check`, `lower` in `aes-dsl`, specified in `docs/frontend-spec.md`; `aesthetic._ir` is native | The project's author wants to write the lexer, parser, type system and IR generation. The IR, its schema, the prelude source and the golden outputs stay as the contract. Cost: the sandbox is now the interpreter's own budgets (`DSL004`), not a subprocess. |
+| The Python prelude as the oracle that tests ran | Golden IR beside each example; two tests wait for `compile` | Nothing runs Python any more; the goldens are what Monty produced. |
+| The author writes all four stages (2026-12-20) | The author wrote the lexer and the full Python 3.14 grammar and handed the rest over: their tokens and grammar are kept, constructs outside the subset parse and are refused by name; `check` and `lower` (an interpreter, `eval.rs`) are new; `geo.solidify` copies `Node`'s fields by name | The author asked for the hand-over. Keeping the full grammar gives each refused construct an exact message; dropping `getattr` and `**e` keeps the language free of reflection. |
+| `license = "UNLICENSED"`, unpublished | GPL-3.0-or-later, public on GitHub (2026-12-21); formatted by rustfmt at 120 columns, checked in CI | The author's choices at publishing. A 120-column width keeps the existing dense style with the smallest reformat. |

@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use aesthetic++ in your research, please cite it as below."
+title: "aesthetic++"
+type: software
+authors:
+  - alias: westernbear
+repository-code: "https://github.com/westernbear/aesthetic-plusplus"
+license: GPL-3.0-or-later
+abstract: >-
+  A typed subset of Python for writing 3D product shots, with a checker that reports every
+  error by line so an LLM can repair its own programs. It tests whether an LLM working through
+  this language and a render-and-critique loop makes better product hero shots than the same
+  LLM writing Blender bpy directly.
+keywords:
+  - domain-specific language
+  - type checker
+  - LLM
+  - 3D rendering
+  - motion graphics

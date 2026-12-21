@@ -1,0 +1,13 @@
+{
+  "ir": 1, "id": "shot", "nodes": [],
+  "camera": {"id": "cam", "target": "hero", "azimuth": null, "elevation": null, "distance": null},
+  "constraints": [], "motion": null, "overlays": [], "markers": [],
+  "look": {
+    "lens": 0.085, "fstop": null, "motion": {"kind": "spring", "period": 0.5, "damping": 0.7},
+    "lights": [], "environment": {"sky": {"kind": "flat", "color": [0.0, 0.0, 0.0]}, "exposure": 0.0, "visible": false},
+    "grade": {"exposure": 0.0, "contrast": 1.0, "saturation": 1.0, "white_balance": 6500.0, "bloom": 0.0,
+              "halation": 0.0, "vignette": 0.0, "grain": 0.0, "tonemap": "agx"},
+    "provenance": {"preset": "look", "axes": [], "reference": null, "take": null}
+  },
+  "output": {"fps": 30, "resolution": [1920, 1080], "duration": null, "shutter": 3.0}
+}

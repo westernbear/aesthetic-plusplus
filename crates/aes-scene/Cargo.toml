@@ -1,0 +1,13 @@
+[package]
+name = "aes-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-ir.workspace = true
+aes-geom.workspace = true
+aes-assets.workspace = true
+aes-media.workspace = true
+# ponytail: add parry3d (signed distance, ray casts) when implementing.

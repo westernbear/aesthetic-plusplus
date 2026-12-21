@@ -1,0 +1,11 @@
+[package]
+name = "aes-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-ir.workspace = true
+aes-assets.workspace = true
+# ponytail: add parley and vello_cpu when implementing; video needs the ffmpeg CLI on PATH.

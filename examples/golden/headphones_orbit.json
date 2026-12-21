@@ -1,0 +1,500 @@
+{
+ "camera": {
+  "azimuth": null,
+  "distance": null,
+  "elevation": 0.20943951023931956,
+  "id": "cam",
+  "target": "headphones"
+ },
+ "constraints": [
+  {
+   "depth": "mid",
+   "kind": "frame",
+   "node": "headphones",
+   "priority": 1.0,
+   "size": 0.6,
+   "slot": "center"
+  },
+  {
+   "depth": "fore",
+   "kind": "frame",
+   "node": "orb",
+   "priority": 1.0,
+   "size": null,
+   "slot": "bottom_left"
+  },
+  {
+   "kind": "separate",
+   "nodes": [
+    "headphones",
+    "orb"
+   ],
+   "priority": 1.0
+  },
+  {
+   "a": "orb",
+   "b": "puck",
+   "kind": "clearance",
+   "min": 0.1,
+   "priority": 1.0
+  }
+ ],
+ "id": "main",
+ "ir": 1,
+ "look": {
+  "environment": {
+   "exposure": 0.0,
+   "sky": {
+    "color": [
+     0.010960157139740233,
+     0.011560317501235299,
+     0.014048770709614966
+    ],
+    "kind": "flat"
+   },
+   "visible": false
+  },
+  "fstop": 6.4399999999999995,
+  "grade": {
+   "bloom": 0.028999999999999998,
+   "contrast": 0.96,
+   "exposure": 0.12,
+   "grain": 0.015,
+   "halation": 0.02,
+   "saturation": 1.0,
+   "tonemap": "agx",
+   "vignette": 0.0525,
+   "white_balance": 6500.0
+  },
+  "lens": 0.0571,
+  "lights": [
+   {
+    "azimuth": -0.6981317007977318,
+    "elevation": 0.5235987755982988,
+    "exposure": 0.0,
+    "id": "key_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.6,
+      0.6
+     ],
+     "target": null
+    }
+   },
+   {
+    "azimuth": 0.8726646259971648,
+    "elevation": 0.17453292519943295,
+    "exposure": -1.375,
+    "id": "fill_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.6,
+      0.6
+     ],
+     "target": null
+    }
+   },
+   {
+    "azimuth": 2.792526803190927,
+    "elevation": 0.4363323129985824,
+    "exposure": -0.7,
+    "id": "rim_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.3,
+      1.2
+     ],
+     "target": null
+    }
+   }
+  ],
+  "motion": {
+   "damping": 0.71,
+   "kind": "spring",
+   "period": 0.5568000000000001
+  },
+  "provenance": {
+   "axes": [
+    {
+     "name": "weight",
+     "value": 0.3
+    },
+    {
+     "name": "snap",
+     "value": 0.4
+    },
+    {
+     "name": "drama",
+     "value": 0.15
+    },
+    {
+     "name": "space",
+     "value": 0.6
+    }
+   ],
+   "preset": "clean",
+   "reference": null,
+   "take": null
+  }
+ },
+ "markers": [],
+ "motion": {
+  "clips": [
+   {
+    "driver": null,
+    "end": 1.0,
+    "id": "appear",
+    "kind": "scale",
+    "start": 0.0,
+    "target": "headphones"
+   },
+   {
+    "driver": {
+     "curve": "sine_in_out",
+     "dur": 6.0,
+     "kind": "ease"
+    },
+    "end": [
+     0.0,
+     0.0
+    ],
+    "id": "turn",
+    "kind": "orbit",
+    "start": [
+     -2.0943951023931953,
+     0.0
+    ],
+    "target": "cam"
+   }
+  ],
+  "kind": "seq"
+ },
+ "nodes": [
+  {
+   "bevel": null,
+   "id": "stage",
+   "kind": {
+    "curve": 0.6,
+    "kind": "cyclorama",
+    "size": [
+     4.0,
+     3.0,
+     4.0
+    ]
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.025288974202814576,
+     0.02618729482023517,
+     0.03216827386366489
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 0.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.8,
+    "specular_roughness_anisotropy": 0.0,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "subsurface_radius": 1.0,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 0.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 0.0
+   },
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "puck",
+   "kind": {
+    "fillet": 0.006,
+    "height": 0.03,
+    "kind": "cylinder",
+    "radius": 0.14
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.33553876127938376,
+     0.3499406156088905,
+     0.3768620506345105
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 1.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.35,
+    "specular_roughness_anisotropy": 0.6,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "subsurface_radius": 1.0,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 0.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 0.0
+   },
+   "placement": {
+    "kind": "place_on",
+    "offset": null,
+    "on": {
+     "face": "top",
+     "node": "stage"
+    },
+    "yaw": null
+   },
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "headphones",
+   "kind": {
+    "height": 0.2,
+    "key": "headphones_over_ear",
+    "kind": "asset",
+    "parts": [],
+    "solidify": false
+   },
+   "locked": false,
+   "material": null,
+   "placement": {
+    "kind": "place_on",
+    "offset": null,
+    "on": {
+     "face": "top",
+     "node": "puck"
+    },
+    "yaw": null
+   },
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "orb",
+   "kind": {
+    "kind": "sphere",
+    "radius": 0.05
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 0.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.05,
+    "specular_roughness_anisotropy": 0.0,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "subsurface_radius": 1.0,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 0.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 1.0
+   },
+   "placement": {
+    "kind": "place_on",
+    "offset": null,
+    "on": {
+     "face": "top",
+     "node": "stage"
+    },
+    "yaw": null
+   },
+   "voids": []
+  }
+ ],
+ "output": {
+  "duration": null,
+  "fps": 30,
+  "resolution": [
+   1920,
+   1080
+  ],
+  "shutter": 3.141592653589793
+ },
+ "overlays": []
+}

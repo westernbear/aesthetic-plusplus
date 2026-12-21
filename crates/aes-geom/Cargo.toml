@@ -1,0 +1,11 @@
+[package]
+name = "aes-geom"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-ir.workspace = true
+aes-assets.workspace = true
+# ponytail: add manifold3d = "=3.5.*" (CSG, CrossSection extrusion; 4.0 broke the API on 2026-12-09) and parry3d (convex decomposition) when implementing.

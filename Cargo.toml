@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+aes-ir = { path = "crates/aes-ir" }
+aes-dsl-derive = { path = "crates/aes-dsl-derive" }
+aes-dsl = { path = "crates/aes-dsl" }
+aes-geom = { path = "crates/aes-geom" }
+aes-scene = { path = "crates/aes-scene" }
+aes-check = { path = "crates/aes-check" }
+aes-render = { path = "crates/aes-render" }
+aes-media = { path = "crates/aes-media" }
+aes-assets = { path = "crates/aes-assets" }
+aes-agent = { path = "crates/aes-agent" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+syn = { version = "2", features = ["full"] }
+quote = "1"
+proc-macro2 = "1"
+
+# ponytail: heavy engine dependencies are not in the skeleton; each crate's Cargo.toml
+# names the ones to pin when it is implemented.

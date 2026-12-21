@@ -1,0 +1,17 @@
+[package]
+name = "aes-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-ir.workspace = true
+aes-dsl.workspace = true
+aes-assets.workspace = true
+aes-render.workspace = true
+aes-check.workspace = true
+# ponytail: add an HTTP client and a PNG encoder when implementing the LLM clients.
+
+[dev-dependencies]
+serde_json.workspace = true

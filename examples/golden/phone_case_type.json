@@ -1,0 +1,556 @@
+{
+ "camera": {
+  "azimuth": null,
+  "distance": null,
+  "elevation": null,
+  "id": "cam",
+  "target": "case"
+ },
+ "constraints": [
+  {
+   "depth": "mid",
+   "kind": "frame",
+   "node": "case",
+   "priority": 1.0,
+   "size": 0.45,
+   "slot": "third_right"
+  },
+  {
+   "kind": "facing",
+   "node": "case",
+   "priority": 1.0,
+   "toward": null
+  }
+ ],
+ "id": "main",
+ "ir": 1,
+ "look": {
+  "environment": {
+   "exposure": -0.8,
+   "sky": {
+    "key": "studio_small_09",
+    "kind": "hdri",
+    "rotation": 0.0
+   },
+   "visible": false
+  },
+  "fstop": 5.4,
+  "grade": {
+   "bloom": 0.044,
+   "contrast": 1.06,
+   "exposure": 0.0,
+   "grain": 0.015,
+   "halation": 0.02,
+   "saturation": 1.0,
+   "tonemap": "agx",
+   "vignette": 0.13999999999999999,
+   "white_balance": 6500.0
+  },
+  "lens": 0.0675,
+  "lights": [
+   {
+    "azimuth": -0.6981317007977318,
+    "elevation": 0.5235987755982988,
+    "exposure": 0.0,
+    "id": "key_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.6,
+      0.6
+     ],
+     "target": null
+    }
+   },
+   {
+    "azimuth": 0.8726646259971648,
+    "elevation": 0.17453292519943295,
+    "exposure": -2.0,
+    "id": "fill_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.6,
+      0.6
+     ],
+     "target": null
+    }
+   },
+   {
+    "azimuth": 2.792526803190927,
+    "elevation": 0.4363323129985824,
+    "exposure": -0.19999999999999996,
+    "id": "rim_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.3,
+      1.2
+     ],
+     "target": null
+    }
+   }
+  ],
+  "motion": {
+   "damping": 0.59,
+   "kind": "spring",
+   "period": 0.588
+  },
+  "provenance": {
+   "axes": [
+    {
+     "name": "weight",
+     "value": 0.5
+    },
+    {
+     "name": "snap",
+     "value": 0.6
+    },
+    {
+     "name": "drama",
+     "value": 0.4
+    },
+    {
+     "name": "space",
+     "value": 0.5
+    }
+   ],
+   "preset": "look",
+   "reference": null,
+   "take": null
+  }
+ },
+ "markers": [
+  {
+   "bpm": 96,
+   "id": "music",
+   "kind": "beat",
+   "offset": 0.0
+  }
+ ],
+ "motion": {
+  "clips": [
+   {
+    "driver": {
+     "curve": "cubic_in_out",
+     "dur": 3.0,
+     "kind": "ease"
+    },
+    "end": 0.0,
+    "id": "push",
+    "kind": "dolly",
+    "start": 0.25,
+    "target": "cam"
+   },
+   {
+    "clip": {
+     "driver": {
+      "curve": "cubic_out",
+      "dur": 0.3,
+      "kind": "ease"
+     },
+     "every": 0.04,
+     "id": "title_in",
+     "kind": "reveal",
+     "per": "char",
+     "style": "rise",
+     "target": "headline"
+    },
+    "grid": "music",
+    "kind": "on_beat",
+    "n": 2
+   },
+   {
+    "clip": {
+     "driver": {
+      "curve": "cubic_in_out",
+      "dur": 0.5,
+      "kind": "ease"
+     },
+     "end": 1.0,
+     "id": "sub_in",
+     "kind": "fade",
+     "start": 0.0,
+     "target": "sub"
+    },
+    "grid": "music",
+    "kind": "on_beat",
+    "n": 6
+   }
+  ],
+  "kind": "par"
+ },
+ "nodes": [
+  {
+   "bevel": null,
+   "id": "floor",
+   "kind": {
+    "curve": 0.6,
+    "kind": "cyclorama",
+    "size": [
+     4.0,
+     3.0,
+     4.0
+    ]
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.8080735234263059,
+     0.7927900268784706,
+     0.7455098707311242
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 0.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.7,
+    "specular_roughness_anisotropy": 0.0,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "subsurface_radius": 1.0,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 0.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 0.0
+   },
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "wall",
+   "kind": {
+    "fillet": 0.005,
+    "kind": "round_box",
+    "size": [
+     0.6,
+     0.5,
+     0.12
+    ]
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.8930393842705142,
+     0.880830812658901,
+     0.8446298443965077
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 0.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.8,
+    "specular_roughness_anisotropy": 0.0,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "subsurface_radius": 1.0,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 0.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 0.0
+   },
+   "placement": {
+    "kind": "place_on",
+    "offset": null,
+    "on": {
+     "face": "top",
+     "node": "floor"
+    },
+    "yaw": null
+   },
+   "voids": [
+    {
+     "bevel": null,
+     "id": "niche",
+     "kind": {
+      "fillet": 0.01,
+      "kind": "round_box",
+      "size": [
+       0.14,
+       0.22,
+       0.08
+      ]
+     },
+     "locked": false,
+     "material": null,
+     "placement": {
+      "face": "front",
+      "kind": "carve",
+      "offset": [
+       0.0,
+       0.0
+      ]
+     },
+     "voids": []
+    }
+   ]
+  },
+  {
+   "bevel": null,
+   "id": "case",
+   "kind": {
+    "height": 0.16,
+    "key": "phone_case_clear",
+    "kind": "asset",
+    "parts": [
+     {
+      "material": {
+       "base_color": [
+        0.6642429226017816,
+        0.2028944395260684,
+        0.07699810195894441
+       ],
+       "base_diffuse_roughness": 0.0,
+       "base_metalness": 0.0,
+       "base_weight": 1.0,
+       "coat_color": [
+        1.0,
+        1.0,
+        1.0
+       ],
+       "coat_darkening": 1.0,
+       "coat_ior": 1.6,
+       "coat_roughness": 0.0,
+       "coat_roughness_anisotropy": 0.0,
+       "coat_weight": 0.0,
+       "emission_color": [
+        1.0,
+        1.0,
+        1.0
+       ],
+       "emission_luminance": 0.0,
+       "fuzz_color": [
+        1.0,
+        1.0,
+        1.0
+       ],
+       "fuzz_roughness": 0.5,
+       "fuzz_weight": 0.0,
+       "geometry_opacity": 1.0,
+       "geometry_thin_walled": false,
+       "specular_color": [
+        1.0,
+        1.0,
+        1.0
+       ],
+       "specular_ior": 1.5,
+       "specular_roughness": 0.3,
+       "specular_roughness_anisotropy": 0.0,
+       "specular_weight": 1.0,
+       "subsurface_color": [
+        0.8,
+        0.8,
+        0.8
+       ],
+       "subsurface_radius": 1.0,
+       "subsurface_radius_scale": [
+        1.0,
+        0.5,
+        0.25
+       ],
+       "subsurface_scatter_anisotropy": 0.0,
+       "subsurface_weight": 0.0,
+       "textures": [],
+       "thin_film_ior": 1.4,
+       "thin_film_thickness": 5e-07,
+       "thin_film_weight": 0.0,
+       "transmission_color": [
+        1.0,
+        1.0,
+        1.0
+       ],
+       "transmission_depth": 0.0,
+       "transmission_dispersion_abbe_number": 20.0,
+       "transmission_dispersion_scale": 0.0,
+       "transmission_scatter": [
+        0.0,
+        0.0,
+        0.0
+       ],
+       "transmission_scatter_anisotropy": 0.0,
+       "transmission_weight": 0.0
+      },
+      "part": "shell"
+     }
+    ],
+    "solidify": false
+   },
+   "locked": false,
+   "material": null,
+   "placement": {
+    "kind": "place_on",
+    "offset": null,
+    "on": {
+     "face": "bottom",
+     "node": "niche"
+    },
+    "yaw": null
+   },
+   "voids": []
+  }
+ ],
+ "output": {
+  "duration": null,
+  "fps": 30,
+  "resolution": [
+   1920,
+   1080
+  ],
+  "shutter": 3.141592653589793
+ },
+ "overlays": [
+  {
+   "align": "start",
+   "color": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "font": "Pretendard",
+   "id": "headline",
+   "line_height": 1.3,
+   "max_width": 0.6,
+   "size": 0.06,
+   "slot": "top_left",
+   "text": "\uc190\uc5d0 \uc950\ub294 \uc21c\uac04, \ub2ec\ub77c\uc9d1\ub2c8\ub2e4",
+   "tracking": 0.0,
+   "weight": 700
+  },
+  {
+   "align": "start",
+   "color": [
+    1.0,
+    1.0,
+    1.0
+   ],
+   "font": "Pretendard",
+   "id": "sub",
+   "line_height": 1.3,
+   "max_width": 0.6,
+   "size": 0.03,
+   "slot": "bottom_left",
+   "text": "\ucd08\uc2ac\ub9bc \ud558\ub4dc \ucf00\uc774\uc2a4",
+   "tracking": 0.0,
+   "weight": 400
+  }
+ ]
+}

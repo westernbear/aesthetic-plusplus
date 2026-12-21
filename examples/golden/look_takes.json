@@ -1,0 +1,273 @@
+{
+ "camera": {
+  "azimuth": null,
+  "distance": null,
+  "elevation": null,
+  "id": "cam",
+  "target": "watch"
+ },
+ "constraints": [
+  {
+   "depth": "mid",
+   "kind": "frame",
+   "node": "watch",
+   "priority": 1.0,
+   "size": 0.5,
+   "slot": "center"
+  },
+  {
+   "kind": "facing",
+   "node": "watch",
+   "priority": 1.0,
+   "toward": null
+  }
+ ],
+ "id": "main",
+ "ir": 1,
+ "look": {
+  "environment": {
+   "exposure": -1.0,
+   "sky": {
+    "key": "studio_small_09",
+    "kind": "hdri",
+    "rotation": 0.0
+   },
+   "visible": false
+  },
+  "fstop": 2.0,
+  "grade": {
+   "bloom": 0.05,
+   "contrast": 1.1,
+   "exposure": -0.06,
+   "grain": 0.015,
+   "halation": 0.02,
+   "saturation": 1.0,
+   "tonemap": "agx",
+   "vignette": 0.175,
+   "white_balance": 6500.0
+  },
+  "lens": 0.0714,
+  "lights": [
+   {
+    "azimuth": -0.6981317007977318,
+    "elevation": 0.5235987755982988,
+    "exposure": 0.0,
+    "id": "key_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.6,
+      0.6
+     ],
+     "target": null
+    }
+   },
+   {
+    "azimuth": 0.8726646259971648,
+    "elevation": 0.17453292519943295,
+    "exposure": -2.25,
+    "id": "fill_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.6,
+      0.6
+     ],
+     "target": null
+    }
+   },
+   {
+    "azimuth": 2.792526803190927,
+    "elevation": 0.4363323129985824,
+    "exposure": 0.0,
+    "id": "rim_light",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "area",
+     "size": [
+      0.3,
+      1.2
+     ],
+     "target": null
+    }
+   }
+  ],
+  "motion": {
+   "damping": 0.6499999999999999,
+   "kind": "spring",
+   "period": 0.6839999999999999
+  },
+  "provenance": {
+   "axes": [
+    {
+     "name": "weight",
+     "value": 0.6
+    },
+    {
+     "name": "snap",
+     "value": 0.5
+    },
+    {
+     "name": "drama",
+     "value": 0.5
+    },
+    {
+     "name": "space",
+     "value": 0.5
+    }
+   ],
+   "preset": "hero",
+   "reference": null,
+   "take": 1
+  }
+ },
+ "markers": [],
+ "motion": {
+  "driver": null,
+  "end": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "id": "intro",
+  "kind": "move",
+  "start": [
+   0.0,
+   -0.02,
+   0.0
+  ],
+  "target": "watch"
+ },
+ "nodes": [
+  {
+   "bevel": null,
+   "id": "stage",
+   "kind": {
+    "curve": 0.6,
+    "kind": "cyclorama",
+    "size": [
+     4.0,
+     3.0,
+     4.0
+    ]
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.005411374260750373,
+     0.005594336677647697,
+     0.006805710625225355
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 0.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.9,
+    "specular_roughness_anisotropy": 0.0,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.8,
+     0.8,
+     0.8
+    ],
+    "subsurface_radius": 1.0,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 0.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 0.0
+   },
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "watch",
+   "kind": {
+    "height": 0.05,
+    "key": "smartwatch",
+    "kind": "asset",
+    "parts": [],
+    "solidify": false
+   },
+   "locked": false,
+   "material": null,
+   "placement": {
+    "kind": "place_on",
+    "offset": null,
+    "on": {
+     "face": "top",
+     "node": "stage"
+    },
+    "yaw": null
+   },
+   "voids": []
+  }
+ ],
+ "output": {
+  "duration": null,
+  "fps": 30,
+  "resolution": [
+   1920,
+   1080
+  ],
+  "shutter": 3.141592653589793
+ },
+ "overlays": []
+}

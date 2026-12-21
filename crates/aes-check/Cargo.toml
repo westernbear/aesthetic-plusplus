@@ -1,0 +1,13 @@
+[package]
+name = "aes-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-ir.workspace = true
+aes-assets.workspace = true
+aes-scene.workspace = true
+aes-render.workspace = true
+# ponytail: add parry3d when implementing.

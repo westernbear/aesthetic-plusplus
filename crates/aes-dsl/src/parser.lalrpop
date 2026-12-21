@@ -1,0 +1,1373 @@
+// The whole of Python 3.14, so that a construct outside the language still parses and its own
+// rule reports what it is (`docs/frontend-spec.md` §1). Such a rule pushes a DSL007 message to
+// `errors` and returns a placeholder; the rules below it keep `()` actions. The subset's rules
+// build the tree in `syntax`; `parse.rs` holds the helpers they call.
+use crate::lex::number;
+use crate::parse::{Arg, ParamItem, call, expr, not_in, not_in_stmt, params, recover, sequence, stmt, target};
+use crate::syntax::{
+    Alias, Clause, ClassDef, ComprehensionKind, Expr, ExprKind, FunctionDef, LexicalError, Module, Span, Spanned,
+    Stmt, StmtKind, TokenKind as Tok, TypeParam,
+};
+
+grammar<'e>(source: &'e str, errors: &'e mut Vec<Spanned<String>>);
+
+// ============================================================================
+// HELPER MACROS
+// ============================================================================
+
+// One or more `T` separated by `,`, and whether a trailing `,` follows
+Comma1<T>: (Vec<T>, bool) = {
+    <v:CommaNoTrail1<T>> <c:","?> => (v, c.is_some()),
+};
+
+// One or more `T` separated by `,`, without trailing `,`
+CommaNoTrail1<T>: Vec<T> = {
+    <t:T> => vec![t],
+    <mut v:CommaNoTrail1<T>> "," <t:T> => {
+        v.push(t);
+        v
+    },
+};
+
+// ============================================================================
+// STARTING RULES
+// ============================================================================
+
+// file_input: statements? EOF;
+pub FileInput: Module = {
+    <body:Statements?> => Module { body: body.unwrap_or_default() },
+};
+
+// ============================================================================
+// GENERAL STATEMENTS
+// ============================================================================
+
+// statements: statement+;
+Statements: Vec<Stmt> = {
+    <s:Statement+> => s.into_iter().flatten().collect(),
+};
+
+// statement: compound_stmt | simple_stmts;
+// A syntax error skips to the end of its logical line, so one run reports several.
+Statement: Vec<Stmt> = {
+    <CompoundStmt> => vec![<>],
+    <SimpleStmts>,
+    <e:!> "NEWLINE" => {
+        recover(source, errors, e);
+        vec![]
+    },
+};
+
+// simple_stmts: simple_stmt (';' simple_stmt)* ';'? NEWLINE;
+SimpleStmts: Vec<Stmt> = {
+    <l:@L> <first:SimpleStmt> <rest:(";" <SimpleStmt>)*> <semi:";"?> <r:@R> "NEWLINE" => {
+        if !rest.is_empty() || semi.is_some() {
+            not_in_stmt(errors, l, r, "`;` is not in the language; put each statement on its own line");
+        }
+        let mut all = vec![first];
+        all.extend(rest);
+        all
+    },
+};
+
+// simple_stmt
+// LR(1) NOTE: `Assignment` and `StarExpressions` (and `TypeAlias` via soft keyword `type`)
+// share common prefixes. In a production LR(1) parser (e.g., RustPython), parse
+// `StarExpressions` first and dispatch on `=`, `:`, or `AugAssign`, validating target
+// forms semantically in the action.
+SimpleStmt: Stmt = {
+    Assignment,
+    TypeAlias,
+    <l:@L> <e:StarExpressions> <r:@R> => stmt(l, StmtKind::Expr(e), r),
+    ReturnStmt,
+    ImportStmt,
+    RaiseStmt,
+    PassStmt,
+    DelStmt,
+    YieldStmt,
+    AssertStmt,
+    BreakStmt,
+    ContinueStmt,
+    GlobalStmt,
+    NonlocalStmt,
+};
+
+// compound_stmt
+// LR(1) NOTE: `MatchStmt` starts with soft keyword `match`, which can also begin a
+// `SimpleStmts` expression (e.g., `match(x)`).
+CompoundStmt: Stmt = {
+    FunctionDef,
+    IfStmt,
+    ClassDef,
+    WithStmt,
+    ForStmt,
+    TryStmt,
+    WhileStmt,
+    MatchStmt,
+};
+
+// ============================================================================
+// SIMPLE STATEMENTS
+// ============================================================================
+
+// assignment
+// LR(1) NOTE: a target and an expression share every prefix, so the target is parsed as
+// `StarExpressions` and checked to be a valid target in the action (the way RustPython does).
+Assignment: Stmt = {
+    <l:@L> <a:StarExpressions> ":" <annotation:Expression> <value:("=" <AnnotatedRhs>)?> <r:@R> => match a.kind {
+        ExprKind::Name(target) => stmt(l, StmtKind::AnnAssign { target, annotation, value }, r),
+        _ => not_in_stmt(errors, l, r, "only a name can be annotated"),
+    },
+    <l:@L> <a:StarExpressions> <rest:("=" <AnnotatedRhs>)+> "TYPE_COMMENT"? <r:@R> => {
+        let mut targets = vec![a];
+        targets.extend(rest);
+        let value = targets.pop().expect("one `=` at least");
+        let targets = targets.into_iter().map(|t| target(errors, t)).collect();
+        stmt(l, StmtKind::Assign { targets, value }, r)
+    },
+    <l:@L> StarExpressions AugAssign AnnotatedRhs <r:@R> =>
+        not_in_stmt(errors, l, r, "augmented assignment (`+=` and the like) is not in the language; write `x = x + ...`"),
+};
+
+// annotated_rhs: yield_expr | star_expressions;
+AnnotatedRhs: Expr = {
+    YieldExpr,
+    StarExpressions,
+};
+
+// augassign
+AugAssign: () = {
+    "+=" => (),
+    "-=" => (),
+    "*=" => (),
+    "@=" => (),
+    "/=" => (),
+    "%=" => (),
+    "&=" => (),
+    "|=" => (),
+    "^=" => (),
+    "<<=" => (),
+    ">>=" => (),
+    "**=" => (),
+    "//=" => (),
+};
+
+// return_stmt: 'return' star_expressions?;
+ReturnStmt: Stmt = {
+    <l:@L> "return" <e:StarExpressions?> <r:@R> => stmt(l, StmtKind::Return(e), r),
+};
+
+// raise_stmt: 'raise' (expression ('from' expression)?)?;
+RaiseStmt: Stmt = {
+    <l:@L> "raise" <r:@R> => not_in_stmt(errors, l, r, "a bare `raise` is not in the language; raise ValueError(\"...\")"),
+    <l:@L> "raise" <e:Expression> <from:("from" Expression)?> <r:@R> => match from {
+        None => stmt(l, StmtKind::Raise(e), r),
+        Some(_) => not_in_stmt(errors, l, r, "`raise ... from` is not in the language"),
+    },
+};
+
+// pass_stmt: 'pass';
+PassStmt: Stmt = {
+    <l:@L> "pass" <r:@R> => not_in_stmt(errors, l, r, "`pass` is not in the language; a body needs a statement or a docstring"),
+};
+
+// break_stmt: 'break';
+BreakStmt: Stmt = {
+    <l:@L> "break" <r:@R> => not_in_stmt(errors, l, r, "`break` is not in the language; filter with `if` in a comprehension"),
+};
+
+// continue_stmt: 'continue';
+ContinueStmt: Stmt = {
+    <l:@L> "continue" <r:@R> => not_in_stmt(errors, l, r, "`continue` is not in the language; filter with `if` in a comprehension"),
+};
+
+// global_stmt: 'global' name (',' name)*;
+GlobalStmt: Stmt = {
+    <l:@L> "global" CommaNoTrail1<Name> <r:@R> => not_in_stmt(errors, l, r, "`global` is not in the language; return the value instead"),
+};
+
+// nonlocal_stmt: 'nonlocal' name (',' name)*;
+NonlocalStmt: Stmt = {
+    <l:@L> "nonlocal" CommaNoTrail1<Name> <r:@R> => not_in_stmt(errors, l, r, "`nonlocal` is not in the language; return the value instead"),
+};
+
+// del_stmt: 'del' del_targets;
+DelStmt: Stmt = {
+    <l:@L> "del" DelTargets <r:@R> => not_in_stmt(errors, l, r, "`del` is not in the language; values never change, so build a new one"),
+};
+
+// yield_stmt: yield_expr;
+YieldStmt: Stmt = {
+    <l:@L> <e:YieldExpr> <r:@R> => stmt(l, StmtKind::Expr(e), r),
+};
+
+// assert_stmt: 'assert' expression (',' expression)?;
+AssertStmt: Stmt = {
+    <l:@L> "assert" Expression ("," Expression)? <r:@R> =>
+        not_in_stmt(errors, l, r, "`assert` is not in the language; `if not ...: raise ValueError(\"...\")`"),
+};
+
+// import_stmt: import_name | import_from;
+ImportStmt: Stmt = {
+    ImportName,
+    ImportFrom,
+};
+
+// Import statements
+// -----------------
+
+// import_name: 'import' dotted_as_names;
+ImportName: Stmt = {
+    <l:@L> "import" <names:DottedAsNames> <r:@R> => stmt(l, StmtKind::Import(names), r),
+};
+
+DotOrEllipsis: () = {
+    "." => (),
+    "..." => (),
+};
+
+// import_from
+ImportFrom: Stmt = {
+    <l:@L> "from" <dots:DotOrEllipsis*> <module:DottedName> "import" <names:ImportFromTargets> <r:@R> => match names {
+        _ if !dots.is_empty() => not_in_stmt(errors, l, r, "relative imports are not in the language; import `aesthetic...`"),
+        Some(names) => stmt(l, StmtKind::ImportFrom { module, names }, r),
+        None => not_in_stmt(errors, l, r, "`import *` is not in the language; name what you import"),
+    },
+    <l:@L> "from" DotOrEllipsis+ "import" ImportFromTargets <r:@R> =>
+        not_in_stmt(errors, l, r, "relative imports are not in the language; import `aesthetic...`"),
+};
+
+// import_from_targets
+ImportFromTargets: Option<Vec<Alias>> = {
+    "(" <v:Comma1<ImportFromAsName>> ")" => Some(v.0),
+    <CommaNoTrail1<ImportFromAsName>> => Some(<>),
+    "*" => None,
+};
+
+// import_from_as_name: name ('as' name)?;
+ImportFromAsName: Alias = {
+    <name:Name> <asname:("as" <Name>)?> => Alias { name, asname },
+};
+
+// dotted_as_names: dotted_as_name (',' dotted_as_name)*;
+DottedAsNames: Vec<Alias> = {
+    CommaNoTrail1<DottedAsName>,
+};
+
+// dotted_as_name: dotted_name ('as' name)?;
+DottedAsName: Alias = {
+    <name:DottedName> <asname:("as" <Name>)?> => Alias { name, asname },
+};
+
+// dotted_name: dotted_name '.' name | name;
+DottedName: String = {
+    <a:DottedName> "." <b:Name> => format!("{a}.{b}"),
+    Name,
+};
+
+// ============================================================================
+// COMPOUND STATEMENTS
+// ============================================================================
+
+// Common elements
+// ---------------
+
+// block: NEWLINE INDENT statements DEDENT | simple_stmts;
+Block: Vec<Stmt> = {
+    "NEWLINE" "INDENT" <Statements> "DEDENT",
+    SimpleStmts,
+};
+
+// decorators: ('@' named_expression NEWLINE)+;
+Decorators: () = {
+    ("@" NamedExpression "NEWLINE")+ => (),
+};
+
+// Class definitions
+// -----------------
+
+// class_def: decorators? class_def_raw;
+ClassDef: Stmt = {
+    <l:@L> <d:Decorators?> <c:ClassDefRaw> <r:@R> => match d {
+        None => c,
+        Some(_) => not_in_stmt(errors, l, r, "decorators are not in the language"),
+    },
+};
+
+// class_def_raw: 'class' name type_params? ('(' arguments? ')')? ':' block;
+ClassDefRaw: Stmt = {
+    <l:@L> "class" <name:Name> <tp:TypeParams?> <args:("(" <Arguments?> ")")?> ":" <body:Block> <r:@R> => {
+        let mut bases = vec![];
+        for arg in args.flatten().unwrap_or_default() {
+            match arg {
+                Arg::Pos(e) if !matches!(e.kind, ExprKind::Starred(_)) => bases.push(e),
+                _ => {
+                    not_in_stmt(errors, l, r, "a class takes base classes only");
+                }
+            }
+        }
+        match tp {
+            None => stmt(l, StmtKind::Class(ClassDef { name, bases, body }), r),
+            Some(_) => not_in_stmt(errors, l, r, "a class with type parameters is not in the language"),
+        }
+    },
+};
+
+// Function definitions
+// --------------------
+
+// function_def: decorators? function_def_raw;
+FunctionDef: Stmt = {
+    <l:@L> <d:Decorators?> <f:FunctionDefRaw> <r:@R> => match d {
+        None => f,
+        Some(_) => not_in_stmt(errors, l, r, "decorators are not in the language"),
+    },
+};
+
+// function_def_raw
+FunctionDefRaw: Stmt = {
+    <l:@L> <a:"async"?> "def" <name:Name> <tp:TypeParams?> "(" <p:Params?> ")" <returns:("->" <Expression>)?> ":" FuncTypeComment? <body:Block> <r:@R> => {
+        let params = params(errors, p.unwrap_or_default());
+        match a {
+            None => stmt(l, StmtKind::Def(FunctionDef { name, type_params: tp.unwrap_or_default(), params, returns, body }), r),
+            Some(_) => not_in_stmt(errors, l, r, "`async` is not in the language"),
+        }
+    },
+};
+
+// Function parameters
+// -------------------
+// LR(1) NOTE: `PythonParser.g4` makes every comma optional (`param ','?`), which no LR(1)
+// grammar can accept. Parameters are a flat comma-separated list instead; the order of
+// `/`, `*`, defaults and `**` is checked in the action. `TYPE_COMMENT` after a parameter is
+// not supported.
+
+// params: parameters;
+Params: Vec<Spanned<ParamItem>> = {
+    <v:Comma1<ParamItem>> => v.0,
+};
+
+ParamItem: Spanned<ParamItem> = {
+    <l:@L> <p:Param> <default:DefaultAssignment?> <r:@R> =>
+        Spanned { span: Span::from((l, r)), value: ParamItem::Param { name: p.0, annotation: p.1, default } },
+    <l:@L> "/" <r:@R> => Spanned { span: Span::from((l, r)), value: ParamItem::Slash },
+    <l:@L> "*" <r:@R> => Spanned { span: Span::from((l, r)), value: ParamItem::Star(None) },
+    <l:@L> "*" <n:Name> <a:StarAnnotation?> <r:@R> => Spanned { span: Span::from((l, r)), value: ParamItem::Star(Some((n, a))) },
+    <l:@L> "**" Param <r:@R> => Spanned { span: Span::from((l, r)), value: ParamItem::DoubleStar },
+};
+
+// param: name annotation?;
+Param: (String, Option<Expr>) = {
+    <n:Name> <a:Annotation?> => (n, a),
+};
+
+// annotation: ':' expression;
+Annotation: Expr = {
+    ":" <Expression>,
+};
+
+// star_annotation: ':' star_expression;
+StarAnnotation: Expr = {
+    ":" <StarExpression>,
+};
+
+// default_assignment: '=' expression;
+DefaultAssignment: Expr = {
+    "=" <Expression>,
+};
+
+// If statement
+// ------------
+
+// if_stmt: 'if' named_expression ':' block (elif_stmt | else_block?);
+IfStmt: Stmt = {
+    <l:@L> "if" <test:NamedExpression> ":" <body:Block> <e:ElifStmt> <r:@R> => stmt(l, StmtKind::If { test, body, orelse: vec![e] }, r),
+    <l:@L> "if" <test:NamedExpression> ":" <body:Block> <e:ElseBlock?> <r:@R> =>
+        stmt(l, StmtKind::If { test, body, orelse: e.unwrap_or_default() }, r),
+};
+
+// elif_stmt: 'elif' named_expression ':' block (elif_stmt | else_block?);
+ElifStmt: Stmt = {
+    <l:@L> "elif" <test:NamedExpression> ":" <body:Block> <e:ElifStmt> <r:@R> => stmt(l, StmtKind::If { test, body, orelse: vec![e] }, r),
+    <l:@L> "elif" <test:NamedExpression> ":" <body:Block> <e:ElseBlock?> <r:@R> =>
+        stmt(l, StmtKind::If { test, body, orelse: e.unwrap_or_default() }, r),
+};
+
+// else_block: 'else' ':' block;
+ElseBlock: Vec<Stmt> = {
+    "else" ":" <Block>,
+};
+
+// While statement
+// ---------------
+
+// while_stmt: 'while' named_expression ':' block else_block?;
+WhileStmt: Stmt = {
+    <l:@L> "while" NamedExpression ":" Block ElseBlock? <r:@R> =>
+        not_in_stmt(errors, l, r, "`while` is not in the language; loop with `for` over a sequence"),
+};
+
+// For statement
+// -------------
+
+// for_stmt: 'async'? 'for' star_targets 'in' star_expressions ':' TYPE_COMMENT? block else_block?;
+ForStmt: Stmt = {
+    <l:@L> <a:"async"?> "for" <t:StarTargets> "in" <iter:StarExpressions> ":" "TYPE_COMMENT"? <body:Block> <e:ElseBlock?> <r:@R> => {
+        let target = target(errors, t);
+        match (a, e) {
+            (None, None) => stmt(l, StmtKind::For { target, iter, body }, r),
+            (Some(_), _) => not_in_stmt(errors, l, r, "`async` is not in the language"),
+            (_, Some(_)) => not_in_stmt(errors, l, r, "`for ... else` is not in the language"),
+        }
+    },
+};
+
+// With statement
+// --------------
+
+// with_stmt
+// LR(1) NOTE: the parenthesized form `with (a as b, c as d):` is not supported; it cannot be
+// told from a parenthesized expression without unbounded lookahead.
+WithStmt: Stmt = {
+    <l:@L> "async"? "with" CommaNoTrail1<WithItem> ":" "TYPE_COMMENT"? Block <r:@R> =>
+        not_in_stmt(errors, l, r, "`with` is not in the language"),
+};
+
+// with_item: expression ('as' star_target)?;
+WithItem: () = {
+    Expression ("as" StarTarget)? => (),
+};
+
+// Try statement
+// -------------
+
+// try_stmt
+TryStmt: Stmt = {
+    <l:@L> "try" ":" Block FinallyBlock <r:@R> => not_in_stmt(errors, l, r, "`try` is not in the language"),
+    <l:@L> "try" ":" Block ExceptBlock+ ElseBlock? FinallyBlock? <r:@R> => not_in_stmt(errors, l, r, "`try` is not in the language"),
+    <l:@L> "try" ":" Block ExceptStarBlock+ ElseBlock? FinallyBlock? <r:@R> => not_in_stmt(errors, l, r, "`try` is not in the language"),
+};
+
+// Except statement (includes Python 3.14 PEP 758 unparenthesized `except E1, E2:`)
+// --------------------------------------------------------------------------------
+
+// except_block: 'except' (expression ('as' name)? | expressions)? ':' block;
+ExceptBlock: () = {
+    "except" ":" Block => (),
+    "except" Expression "as" Name ":" Block => (),
+    "except" Expressions ":" Block => (),
+};
+
+// except_star_block: 'except' '*' (expression ('as' name)? | expressions) ':' block;
+ExceptStarBlock: () = {
+    "except" "*" Expression "as" Name ":" Block => (),
+    "except" "*" Expressions ":" Block => (),
+};
+
+// finally_block: 'finally' ':' block;
+FinallyBlock: () = {
+    "finally" ":" Block => (),
+};
+
+// Match statement
+// ---------------
+
+// match_stmt: 'match' subject_expr ':' NEWLINE INDENT case_block+ DEDENT;
+MatchStmt: Stmt = {
+    <l:@L> "match" SubjectExpr ":" "NEWLINE" "INDENT" CaseBlock+ "DEDENT" <r:@R> =>
+        not_in_stmt(errors, l, r, "`match` is not in the language; use `if`/`elif` with `isinstance`"),
+};
+
+// subject_expr: star_named_expression ',' star_named_expressions? | named_expression;
+SubjectExpr: () = {
+    StarNamedExpression "," StarNamedExpressions? => (),
+    NamedExpression => (),
+};
+
+// case_block: 'case' patterns guard? ':' block;
+CaseBlock: () = {
+    "case" Patterns Guard? ":" Block => (),
+};
+
+// guard: 'if' named_expression;
+Guard: () = {
+    "if" NamedExpression => (),
+};
+
+// patterns: open_sequence_pattern | pattern;
+Patterns: () = {
+    OpenSequencePattern => (),
+    Pattern => (),
+};
+
+// pattern: as_pattern | or_pattern;
+Pattern: () = {
+    AsPattern => (),
+    OrPattern => (),
+};
+
+// as_pattern: or_pattern 'as' pattern_capture_target;
+AsPattern: () = {
+    OrPattern "as" PatternCaptureTarget => (),
+};
+
+// or_pattern: closed_pattern ('|' closed_pattern)*;
+OrPattern: () = {
+    ClosedPattern ("|" ClosedPattern)* => (),
+};
+
+// closed_pattern
+// LR(1) NOTE: `CapturePattern`, `ValuePattern`, and `ClassPattern` all start with `Name`.
+// Factoring `NameOrAttr` with optional `(` ... `)` removes the prefix conflict in LR(1).
+ClosedPattern: () = {
+    LiteralPattern => (),
+    CapturePattern => (),
+    WildcardPattern => (),
+    ValuePattern => (),
+    GroupPattern => (),
+    SequencePattern => (),
+    MappingPattern => (),
+    ClassPattern => (),
+};
+
+// literal_pattern
+LiteralPattern: () = {
+    SignedNumber => (),
+    ComplexNumber => (),
+    Strings => (),
+    "None" => (),
+    "True" => (),
+    "False" => (),
+};
+
+// literal_expr
+LiteralExpr: () = {
+    SignedNumber => (),
+    ComplexNumber => (),
+    Strings => (),
+    "None" => (),
+    "True" => (),
+    "False" => (),
+};
+
+// complex_number: signed_real_number ('+' | '-') imaginary_number;
+ComplexNumber: () = {
+    SignedRealNumber "+" ImaginaryNumber => (),
+    SignedRealNumber "-" ImaginaryNumber => (),
+};
+
+// signed_number: '-'? NUMBER;
+SignedNumber: () = {
+    "-"? "NUMBER" => (),
+};
+
+// signed_real_number: '-'? real_number;
+SignedRealNumber: () = {
+    "-"? RealNumber => (),
+};
+
+// real_number: NUMBER;
+RealNumber: () = {
+    "NUMBER" => (),
+};
+
+// imaginary_number: NUMBER;
+ImaginaryNumber: () = {
+    "NUMBER" => (),
+};
+
+// capture_pattern: pattern_capture_target;
+CapturePattern: () = {
+    PatternCaptureTarget => (),
+};
+
+// pattern_capture_target: name_except_underscore;
+PatternCaptureTarget: () = {
+    NameExceptUnderscore => (),
+};
+
+// wildcard_pattern: '_';
+WildcardPattern: () = {
+    "_" => (),
+};
+
+// value_pattern: attr;
+ValuePattern: () = {
+    Attr => (),
+};
+
+// attr: name ('.' name)+;
+Attr: () = {
+    Name ("." Name)+ => (),
+};
+
+// name_or_attr: name ('.' name)*;
+NameOrAttr: () = {
+    Name ("." Name)* => (),
+};
+
+// group_pattern: '(' pattern ')';
+GroupPattern: () = {
+    "(" Pattern ")" => (),
+};
+
+// sequence_pattern: '[' maybe_sequence_pattern? ']' | '(' open_sequence_pattern? ')';
+SequencePattern: () = {
+    "[" MaybeSequencePattern? "]" => (),
+    "(" OpenSequencePattern? ")" => (),
+};
+
+// open_sequence_pattern: maybe_star_pattern ',' maybe_sequence_pattern?;
+OpenSequencePattern: () = {
+    MaybeStarPattern "," MaybeSequencePattern? => (),
+};
+
+// maybe_sequence_pattern: maybe_star_pattern (',' maybe_star_pattern)* ','?;
+MaybeSequencePattern: () = {
+    Comma1<MaybeStarPattern> => (),
+};
+
+// maybe_star_pattern: star_pattern | pattern;
+MaybeStarPattern: () = {
+    StarPattern => (),
+    Pattern => (),
+};
+
+// star_pattern: '*' name;
+StarPattern: () = {
+    "*" Name => (),
+};
+
+// mapping_pattern
+// LR(1) NOTE: items and `**rest` are a flat list; `**rest` must come last (checked in the action).
+MappingPattern: () = {
+    "{" Comma1<MappingPatternItem>? "}" => (),
+};
+
+MappingPatternItem: () = {
+    KeyValuePattern => (),
+    DoubleStarPattern => (),
+};
+
+// key_value_pattern: (literal_expr | attr) ':' pattern;
+KeyValuePattern: () = {
+    LiteralExpr ":" Pattern => (),
+    Attr ":" Pattern => (),
+};
+
+// double_star_pattern: '**' pattern_capture_target;
+DoubleStarPattern: () = {
+    "**" PatternCaptureTarget => (),
+};
+
+// class_pattern
+// LR(1) NOTE: positional and keyword patterns are a flat list; positional ones must come first
+// (checked in the action).
+ClassPattern: () = {
+    NameOrAttr "(" Comma1<ClassPatternArg>? ")" => (),
+};
+
+ClassPatternArg: () = {
+    Pattern => (),
+    KeywordPattern => (),
+};
+
+// keyword_pattern: name '=' pattern;
+KeywordPattern: () = {
+    Name "=" Pattern => (),
+};
+
+// Type statement (PEP 695)
+// ------------------------
+
+// type_alias: 'type' name type_params? '=' expression;
+TypeAlias: Stmt = {
+    <l:@L> "type" Name TypeParams? "=" Expression <r:@R> =>
+        not_in_stmt(errors, l, r, "`type` statements are not in the language; assign the type to a name"),
+};
+
+// Type parameter declaration
+// --------------------------
+
+// type_params: '[' type_param_seq ']';
+TypeParams: Vec<TypeParam> = {
+    "[" <TypeParamSeq> "]",
+};
+
+// type_param_seq: type_param (',' type_param)* ','?;
+TypeParamSeq: Vec<TypeParam> = {
+    <v:Comma1<TypeParam>> => v.0,
+};
+
+// type_param
+TypeParam: TypeParam = {
+    <l:@L> <name:Name> <bound:TypeParamBound?> <d:TypeParamDefault?> <r:@R> => {
+        if d.is_some() {
+            not_in(errors, l, r, "type parameter defaults are not in the language");
+        }
+        TypeParam { name, bound }
+    },
+    <l:@L> "*" <name:Name> TypeParamStarredDefault? <r:@R> => {
+        not_in(errors, l, r, "`*` type parameters are not in the language");
+        TypeParam { name, bound: None }
+    },
+    <l:@L> "**" <name:Name> TypeParamDefault? <r:@R> => {
+        not_in(errors, l, r, "`**` type parameters are not in the language");
+        TypeParam { name, bound: None }
+    },
+};
+
+// type_param_bound: ':' expression;
+TypeParamBound: Expr = {
+    ":" <Expression>,
+};
+
+// type_param_default: '=' expression;
+TypeParamDefault: Expr = {
+    "=" <Expression>,
+};
+
+// type_param_starred_default: '=' star_expression;
+TypeParamStarredDefault: Expr = {
+    "=" <StarExpression>,
+};
+
+// ============================================================================
+// EXPRESSIONS
+// ============================================================================
+
+// expressions: expression (',' expression)* ','?;
+Expressions: Expr = {
+    <l:@L> <v:Comma1<Expression>> <r:@R> => sequence(errors, l, v, r),
+};
+
+// expression: disjunction ('if' disjunction 'else' expression)? | lambdef;
+Expression: Expr = {
+    <l:@L> <body:Disjunction> <c:("if" <Disjunction> "else" <Expression>)?> <r:@R> => match c {
+        None => body,
+        Some((test, orelse)) => expr(l, ExprKind::IfExp { test: Box::new(test), body: Box::new(body), orelse: Box::new(orelse) }, r),
+    },
+    Lambdef,
+};
+
+// yield_expr: 'yield' ('from' expression | star_expressions?);
+YieldExpr: Expr = {
+    <l:@L> "yield" "from" Expression <r:@R> => not_in(errors, l, r, "`yield` is not in the language; build a tuple or a comprehension"),
+    <l:@L> "yield" StarExpressions? <r:@R> => not_in(errors, l, r, "`yield` is not in the language; build a tuple or a comprehension"),
+};
+
+// star_expressions: star_expression (',' star_expression)* ','?;
+StarExpressions: Expr = {
+    <l:@L> <v:Comma1<StarExpression>> <r:@R> => sequence(errors, l, v, r),
+};
+
+// star_expression: '*' bitwise_or | expression;
+StarExpression: Expr = {
+    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    Expression,
+};
+
+// star_named_expressions: star_named_expression (',' star_named_expression)* ','?;
+StarNamedExpressions: (Vec<Expr>, bool) = {
+    Comma1<StarNamedExpression>,
+};
+
+// star_named_expression: '*' bitwise_or | named_expression;
+StarNamedExpression: Expr = {
+    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    NamedExpression,
+};
+
+// assignment_expression: name ':=' expression;
+AssignmentExpression: Expr = {
+    <l:@L> Name ":=" Expression <r:@R> => not_in(errors, l, r, "`:=` is not in the language; assign on its own line"),
+};
+
+// named_expression: assignment_expression | expression;
+NamedExpression: Expr = {
+    AssignmentExpression,
+    Expression,
+};
+
+// disjunction: conjunction ('or' conjunction)*;
+Disjunction: Expr = {
+    Conjunction,
+    <l:@L> <a:Disjunction> "or" <b:Conjunction> <r:@R> =>
+        expr(l, ExprKind::BoolOp { and: false, left: Box::new(a), right: Box::new(b) }, r),
+};
+
+// conjunction: inversion ('and' inversion)*;
+Conjunction: Expr = {
+    Inversion,
+    <l:@L> <a:Conjunction> "and" <b:Inversion> <r:@R> =>
+        expr(l, ExprKind::BoolOp { and: true, left: Box::new(a), right: Box::new(b) }, r),
+};
+
+// inversion: 'not' inversion | comparison;
+Inversion: Expr = {
+    <l:@L> "not" <e:Inversion> <r:@R> => expr(l, ExprKind::Unary { op: "not", operand: Box::new(e) }, r),
+    Comparison,
+};
+
+// Comparison operators
+// --------------------
+
+// comparison: bitwise_or compare_op_bitwise_or_pair*;
+Comparison: Expr = {
+    <l:@L> <left:BitwiseOr> <rest:CompareOpBitwiseOrPair*> <r:@R> => match rest.is_empty() {
+        true => left,
+        false => expr(l, ExprKind::Compare { left: Box::new(left), rest }, r),
+    },
+};
+
+// compare_op_bitwise_or_pair
+CompareOpBitwiseOrPair: (&'static str, Expr) = {
+    EqBitwiseOr,
+    NotEqBitwiseOr,
+    LteBitwiseOr,
+    LtBitwiseOr,
+    GteBitwiseOr,
+    GtBitwiseOr,
+    NotInBitwiseOr,
+    InBitwiseOr,
+    IsNotBitwiseOr,
+    IsBitwiseOr,
+};
+
+EqBitwiseOr: (&'static str, Expr) = { "==" <BitwiseOr> => ("==", <>) };
+NotEqBitwiseOr: (&'static str, Expr) = { "!=" <BitwiseOr> => ("!=", <>) };
+LteBitwiseOr: (&'static str, Expr) = { "<=" <BitwiseOr> => ("<=", <>) };
+LtBitwiseOr: (&'static str, Expr) = { "<" <BitwiseOr> => ("<", <>) };
+GteBitwiseOr: (&'static str, Expr) = { ">=" <BitwiseOr> => (">=", <>) };
+GtBitwiseOr: (&'static str, Expr) = { ">" <BitwiseOr> => (">", <>) };
+NotInBitwiseOr: (&'static str, Expr) = { "not" "in" <BitwiseOr> => ("not in", <>) };
+InBitwiseOr: (&'static str, Expr) = { "in" <BitwiseOr> => ("in", <>) };
+IsNotBitwiseOr: (&'static str, Expr) = { "is" "not" <BitwiseOr> => ("is not", <>) };
+IsBitwiseOr: (&'static str, Expr) = { "is" <BitwiseOr> => ("is", <>) };
+
+// Bitwise operators
+// -----------------
+
+// bitwise_or: bitwise_or '|' bitwise_xor | bitwise_xor;
+// `|` is kept for annotations (`X | None`); `check` refuses it anywhere else.
+BitwiseOr: Expr = {
+    <l:@L> <a:BitwiseOr> "|" <b:BitwiseXor> <r:@R> => expr(l, ExprKind::Binary { op: "|", left: Box::new(a), right: Box::new(b) }, r),
+    BitwiseXor,
+};
+
+// bitwise_xor: bitwise_xor '^' bitwise_and | bitwise_and;
+BitwiseXor: Expr = {
+    <l:@L> BitwiseXor "^" BitwiseAnd <r:@R> => not_in(errors, l, r, "the `^` operator is not in the language"),
+    BitwiseAnd,
+};
+
+// bitwise_and: bitwise_and '&' shift_expr | shift_expr;
+BitwiseAnd: Expr = {
+    <l:@L> BitwiseAnd "&" ShiftExpr <r:@R> => not_in(errors, l, r, "the `&` operator is not in the language"),
+    ShiftExpr,
+};
+
+// shift_expr: shift_expr ('<<' | '>>') sum | sum;
+ShiftExpr: Expr = {
+    <l:@L> ShiftExpr "<<" Sum <r:@R> => not_in(errors, l, r, "the `<<` operator is not in the language"),
+    <l:@L> ShiftExpr ">>" Sum <r:@R> => not_in(errors, l, r, "the `>>` operator is not in the language"),
+    Sum,
+};
+
+// Arithmetic operators
+// --------------------
+
+// sum: sum ('+' | '-') term | term;
+Sum: Expr = {
+    <l:@L> <a:Sum> "+" <b:Term> <r:@R> => expr(l, ExprKind::Binary { op: "+", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:Sum> "-" <b:Term> <r:@R> => expr(l, ExprKind::Binary { op: "-", left: Box::new(a), right: Box::new(b) }, r),
+    Term,
+};
+
+// term: term ('*' | '/' | '//' | '%' | '@') factor | factor;
+Term: Expr = {
+    <l:@L> <a:Term> "*" <b:Factor> <r:@R> => expr(l, ExprKind::Binary { op: "*", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> <a:Term> "/" <b:Factor> <r:@R> => expr(l, ExprKind::Binary { op: "/", left: Box::new(a), right: Box::new(b) }, r),
+    <l:@L> Term "//" Factor <r:@R> => not_in(errors, l, r, "the `//` operator is not in the language; use `int(a / b)`"),
+    <l:@L> Term "%" Factor <r:@R> => not_in(errors, l, r, "the `%` operator is not in the language"),
+    <l:@L> Term "@" Factor <r:@R> => not_in(errors, l, r, "the `@` operator is not in the language"),
+    Factor,
+};
+
+// factor: '+' factor | '-' factor | '~' factor | power;
+Factor: Expr = {
+    <l:@L> "+" <e:Factor> <r:@R> => expr(l, ExprKind::Unary { op: "+", operand: Box::new(e) }, r),
+    <l:@L> "-" <e:Factor> <r:@R> => expr(l, ExprKind::Unary { op: "-", operand: Box::new(e) }, r),
+    <l:@L> "~" Factor <r:@R> => not_in(errors, l, r, "the `~` operator is not in the language"),
+    Power,
+};
+
+// power: await_primary ('**' factor)?;
+Power: Expr = {
+    <l:@L> <a:AwaitPrimary> <b:("**" <Factor>)?> <r:@R> => match b {
+        None => a,
+        Some(b) => expr(l, ExprKind::Binary { op: "**", left: Box::new(a), right: Box::new(b) }, r),
+    },
+};
+
+// Primary elements
+// ----------------
+
+// await_primary: 'await' primary | primary;
+AwaitPrimary: Expr = {
+    <l:@L> "await" Primary <r:@R> => not_in(errors, l, r, "`await` is not in the language"),
+    Primary,
+};
+
+// primary: primary ('.' name | genexp | '(' arguments? ')' | '[' slices ']') | atom;
+Primary: Expr = {
+    <l:@L> <a:Primary> "." <attr:Name> <r:@R> => expr(l, ExprKind::Attribute { value: Box::new(a), attr }, r),
+    <l:@L> <a:Primary> <g:Genexp> <r:@R> => expr(l, ExprKind::Call { func: Box::new(a), args: vec![g], keywords: vec![] }, r),
+    <l:@L> <a:Primary> "(" <args:Arguments?> ")" <r:@R> => call(errors, l, a, args.unwrap_or_default(), r),
+    <l:@L> <a:Primary> "[" <s:Slices> "]" <r:@R> => expr(l, ExprKind::Subscript { value: Box::new(a), index: Box::new(s) }, r),
+    Atom,
+};
+
+SliceOrStarred: Expr = {
+    Slice,
+    StarredExpression,
+};
+
+// slices: slice | (slice | starred_expression) (',' (slice | starred_expression))* ','?;
+// Factored for LR(1): a single `Slice` is already matched by `Comma1<SliceOrStarred>`
+// (reject a bare single `StarredExpression` without comma semantically if desired).
+Slices: Expr = {
+    <l:@L> <v:Comma1<SliceOrStarred>> <r:@R> => sequence(errors, l, v, r),
+};
+
+// slice: expression? ':' expression? (':' expression?)? | named_expression;
+Slice: Expr = {
+    <l:@L> <lower:Expression?> ":" <upper:Expression?> <step:(":" Expression?)?> <r:@R> => match step {
+        None => expr(l, ExprKind::Slice { lower: lower.map(Box::new), upper: upper.map(Box::new) }, r),
+        Some(_) => not_in(errors, l, r, "a slice step is not in the language"),
+    },
+    NamedExpression,
+};
+
+// atom
+// LR(1) NOTE: `(Tuple | Group | Genexp)`, `(List | Listcomp)`, and `(Dict | Set | Dictcomp | Setcomp)`
+// share leading delimiters `(`, `[`, `{`. In an LR(1) implementation, factor the leading delimiter
+// and decide tuple/group/genexp, list/listcomp, and dict/set/comp after parsing the first element.
+Atom: Expr = {
+    <l:@L> <n:Name> <r:@R> => expr(l, ExprKind::Name(n), r),
+    <l:@L> "True" <r:@R> => expr(l, ExprKind::Bool(true), r),
+    <l:@L> "False" <r:@R> => expr(l, ExprKind::Bool(false), r),
+    <l:@L> "None" <r:@R> => expr(l, ExprKind::None, r),
+    Strings,
+    <l:@L> <n:"NUMBER"> <r:@R> => expr(l, number(&n).expect("`lex` checked every number"), r),
+    Tuple,
+    Group,
+    Genexp,
+    List,
+    Listcomp,
+    Dict,
+    Set,
+    Dictcomp,
+    Setcomp,
+    <l:@L> "..." <r:@R> => expr(l, ExprKind::Ellipsis, r),
+};
+
+// group: '(' (yield_expr | named_expression) ')';
+Group: Expr = {
+    "(" <YieldExpr> ")",
+    "(" <NamedExpression> ")",
+};
+
+// Lambda functions
+// ----------------
+
+// lambdef: 'lambda' lambda_params? ':' expression;
+Lambdef: Expr = {
+    <l:@L> "lambda" LambdaParams? ":" Expression <r:@R> => not_in(errors, l, r, "`lambda` is not in the language; define a function with `def`"),
+};
+
+// lambda_params: lambda_parameters;
+// LR(1) NOTE: flat comma-separated list, like `Params`.
+LambdaParams: () = {
+    Comma1<LambdaParamItem> => (),
+};
+
+LambdaParamItem: () = {
+    Name DefaultAssignment? => (),
+    "/" => (),
+    "*" => (),
+    "*" Name => (),
+    "**" Name => (),
+};
+
+// ============================================================================
+// LITERALS (including PEP 701 f-strings and Python 3.14 PEP 750 t-strings)
+// ============================================================================
+// `lex` refuses f-strings and t-strings, so their rules never match; they stay for the shape
+// of the grammar.
+
+// fstring_middle: fstring_replacement_field | FSTRING_MIDDLE;
+FStringMiddle: () = {
+    FStringReplacementField => (),
+    "FSTRING_MIDDLE" => (),
+};
+
+// fstring_replacement_field
+FStringReplacementField: () = {
+    "{" AnnotatedRhs "="? FStringConversion? FStringFullFormatSpec? "}" => (),
+};
+
+// fstring_conversion: '!' name;
+FStringConversion: () = {
+    "!" Name => (),
+};
+
+// fstring_full_format_spec: ':' fstring_format_spec*;
+FStringFullFormatSpec: () = {
+    ":" FStringFormatSpec* => (),
+};
+
+// fstring_format_spec: FSTRING_MIDDLE | fstring_replacement_field;
+FStringFormatSpec: () = {
+    "FSTRING_MIDDLE" => (),
+    FStringReplacementField => (),
+};
+
+// fstring: FSTRING_START fstring_middle* FSTRING_END;
+FString: () = {
+    "FSTRING_START" FStringMiddle* "FSTRING_END" => (),
+};
+
+// tstring_format_spec: TSTRING_MIDDLE | tstring_replacement_field;
+TStringFormatSpec: () = {
+    "TSTRING_MIDDLE" => (),
+    TStringReplacementField => (),
+};
+
+// tstring_full_format_spec: ':' tstring_format_spec*;
+TStringFullFormatSpec: () = {
+    ":" TStringFormatSpec* => (),
+};
+
+// tstring_replacement_field
+TStringReplacementField: () = {
+    "{" AnnotatedRhs "="? FStringConversion? TStringFullFormatSpec? "}" => (),
+};
+
+// tstring_middle: tstring_replacement_field | TSTRING_MIDDLE;
+TStringMiddle: () = {
+    TStringReplacementField => (),
+    "TSTRING_MIDDLE" => (),
+};
+
+// tstring: TSTRING_START tstring_middle* TSTRING_END;
+TString: () = {
+    "TSTRING_START" TStringMiddle* "TSTRING_END" => (),
+};
+
+// string: STRING;
+StringLit: String = {
+    "STRING",
+};
+
+FStringOrString: Option<String> = {
+    FString => None,
+    StringLit => Some(<>),
+};
+
+// strings: (fstring | string)+ | tstring+;
+Strings: Expr = {
+    <l:@L> <v:FStringOrString+> <r:@R> => match v.as_slice() {
+        [Some(s)] => expr(l, ExprKind::Str(s.clone()), r),
+        _ => not_in(errors, l, r, "adjacent string literals are not joined in the language; use +"),
+    },
+    <l:@L> TString+ <r:@R> => not_in(errors, l, r, "t-strings are not in the language"),
+};
+
+// list: '[' star_named_expressions? ']';
+List: Expr = {
+    <l:@L> "[" <v:StarNamedExpressions?> "]" <r:@R> => expr(l, ExprKind::List(v.map(|v| v.0).unwrap_or_default()), r),
+};
+
+// tuple: '(' (star_named_expression ',' star_named_expressions?)? ')';
+Tuple: Expr = {
+    <l:@L> "(" ")" <r:@R> => expr(l, ExprKind::Tuple(vec![]), r),
+    <l:@L> "(" <first:StarNamedExpression> "," <rest:StarNamedExpressions?> ")" <r:@R> => {
+        let mut items = vec![first];
+        items.extend(rest.map(|v| v.0).unwrap_or_default());
+        expr(l, ExprKind::Tuple(items), r)
+    },
+};
+
+// set: '{' star_named_expressions '}';
+Set: Expr = {
+    <l:@L> "{" StarNamedExpressions "}" <r:@R> => not_in(errors, l, r, "sets are not in the language; use a tuple"),
+};
+
+// Dicts
+// -----
+
+// dict: '{' double_starred_kvpairs? '}';
+Dict: Expr = {
+    <l:@L> "{" <v:DoubleStarredKvPairs?> "}" <r:@R> => match v.unwrap_or_default().into_iter().collect::<Option<Vec<_>>>() {
+        Some(pairs) => expr(l, ExprKind::Dict(pairs), r),
+        None => not_in(errors, l, r, "`**` in a dict display is not in the language"),
+    },
+};
+
+// double_starred_kvpairs: double_starred_kvpair (',' double_starred_kvpair)* ','?;
+DoubleStarredKvPairs: Vec<Option<(Expr, Expr)>> = {
+    <v:Comma1<DoubleStarredKvPair>> => v.0,
+};
+
+// double_starred_kvpair: '**' bitwise_or | kvpair;
+DoubleStarredKvPair: Option<(Expr, Expr)> = {
+    "**" BitwiseOr => None,
+    KvPair => Some(<>),
+};
+
+// kvpair: expression ':' expression;
+KvPair: (Expr, Expr) = {
+    <k:Expression> ":" <v:Expression> => (k, v),
+};
+
+// Comprehensions & Generators
+// ---------------------------
+
+// for_if_clauses: for_if_clause+;
+ForIfClauses: Vec<Clause> = {
+    ForIfClause+,
+};
+
+// for_if_clause: 'async'? 'for' star_targets 'in' disjunction ('if' disjunction)*;
+ForIfClause: Clause = {
+    <l:@L> <a:"async"?> "for" <t:StarTargets> "in" <iter:Disjunction> <conditions:("if" <Disjunction>)*> <r:@R> => {
+        if a.is_some() {
+            not_in(errors, l, r, "`async` is not in the language");
+        }
+        Clause { target: target(errors, t), iter, conditions }
+    },
+};
+
+// listcomp: '[' named_expression for_if_clauses ']';
+Listcomp: Expr = {
+    <l:@L> "[" <e:NamedExpression> <clauses:ForIfClauses> "]" <r:@R> =>
+        expr(l, ExprKind::Comprehension { kind: ComprehensionKind::List, element: Box::new(e), value: None, clauses }, r),
+};
+
+// setcomp: '{' named_expression for_if_clauses '}';
+Setcomp: Expr = {
+    <l:@L> "{" NamedExpression ForIfClauses "}" <r:@R> => not_in(errors, l, r, "sets are not in the language; use a tuple"),
+};
+
+// genexp: '(' (assignment_expression | expression) for_if_clauses ')';
+Genexp: Expr = {
+    <l:@L> "(" <e:NamedExpression> <clauses:ForIfClauses> ")" <r:@R> =>
+        expr(l, ExprKind::Comprehension { kind: ComprehensionKind::Generator, element: Box::new(e), value: None, clauses }, r),
+};
+
+// dictcomp: '{' kvpair for_if_clauses '}';
+Dictcomp: Expr = {
+    <l:@L> "{" <kv:KvPair> <clauses:ForIfClauses> "}" <r:@R> => expr(
+        l,
+        ExprKind::Comprehension { kind: ComprehensionKind::Dict, element: Box::new(kv.0), value: Some(Box::new(kv.1)), clauses },
+        r,
+    ),
+};
+
+// ============================================================================
+// FUNCTION CALL ARGUMENTS
+// ============================================================================
+
+// arguments: args ','?;
+// LR(1) NOTE: `*args`, `name=value` and `**kwargs` share prefixes with expressions, so the
+// arguments are a flat comma-separated list; their order is checked in the action.
+Arguments: Vec<Arg> = {
+    <v:Comma1<ArgItem>> => v.0,
+};
+
+ArgItem: Arg = {
+    NamedExpression => Arg::Pos(<>),
+    <n:Name> "=" <e:Expression> => Arg::Keyword(n, e),
+    StarredExpression => Arg::Pos(<>),
+    <l:@L> "**" Expression <r:@R> => Arg::DoubleStar(Span::from((l, r))),
+};
+
+// starred_expression: '*' expression;
+StarredExpression: Expr = {
+    <l:@L> "*" <e:Expression> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+};
+
+// ============================================================================
+// TARGETS (`for`, `with ... as`, comprehensions, `del`)
+// ============================================================================
+// LR(1) NOTE: `PythonParser.g4` has a separate target grammar (`star_target`, `t_primary`,
+// `star_atom`, `del_t_atom`). It shares every prefix with the expression grammar, and the two
+// can only be told apart after the closing bracket (`(a, b).c` against `(a, b)`). A target is
+// parsed as a `BitwiseOr` instead, which stops before `in`, and the action checks that it is a
+// name, attribute, subscript, or a tuple/list/starred of those.
+
+// star_targets: star_target (',' star_target)* ','?;
+StarTargets: Expr = {
+    <l:@L> <v:Comma1<StarTarget>> <r:@R> => sequence(errors, l, v, r),
+};
+
+// star_target: '*' star_target | target_with_star_atom;
+StarTarget: Expr = {
+    <l:@L> "*" <e:BitwiseOr> <r:@R> => expr(l, ExprKind::Starred(Box::new(e)), r),
+    BitwiseOr,
+};
+
+// del_targets: del_target (',' del_target)* ','?;
+DelTargets: () = {
+    Comma1<BitwiseOr> => (),
+};
+
+// func_type_comment: NEWLINE TYPE_COMMENT | TYPE_COMMENT;
+FuncTypeComment: () = {
+    "NEWLINE" "TYPE_COMMENT" => (),
+    "TYPE_COMMENT" => (),
+};
+
+// ============================================================================
+// SOFT KEYWORDS & IDENTIFIERS
+// ============================================================================
+
+// name_except_underscore: NAME | NAME_OR_TYPE | NAME_OR_CASE;
+// LR(1) NOTE: `match` is not here. `match(x)` (a call) and `match (x):` (a statement) differ only
+// at the end of the line, so `lex` emits "match" only for the statement keyword and `NAME`
+// otherwise, as RustPython's lexer does.
+NameExceptUnderscore: String = {
+    "NAME",
+    "type" => "type".to_string(),
+    "case" => "case".to_string(),
+};
+
+// name: NAME_OR_WILDCARD | name_except_underscore;
+Name: String = {
+    "_" => "_".to_string(),
+    NameExceptUnderscore,
+};
+
+// ============================================================================
+// EXTERNAL LEXER TOKEN MAPPING (`PythonLexer.g4`)
+// ============================================================================
+
+extern {
+    type Location = usize;
+    type Error = LexicalError;
+
+    enum Tok {
+        // Layout & special tokens
+        "NEWLINE" => Tok::Newline,
+        "INDENT" => Tok::Indent,
+        "DEDENT" => Tok::Dedent,
+        "TYPE_COMMENT" => Tok::TypeComment(<String>),
+
+        // Identifiers & literals
+        "NAME" => Tok::Name(<String>),
+        "NUMBER" => Tok::Number(<String>),
+        "STRING" => Tok::String(<String>),
+
+        // f-strings & t-strings
+        "FSTRING_START" => Tok::FStringStart(<String>),
+        "FSTRING_MIDDLE" => Tok::FStringMiddle(<String>),
+        "FSTRING_END" => Tok::FStringEnd(<String>),
+        "TSTRING_START" => Tok::TStringStart(<String>),
+        "TSTRING_MIDDLE" => Tok::TStringMiddle(<String>),
+        "TSTRING_END" => Tok::TStringEnd(<String>),
+
+        // Soft keywords
+        "type" => Tok::Type,
+        "match" => Tok::Match,
+        "case" => Tok::Case,
+        "_" => Tok::Underscore,
+
+        // Hard keywords
+        "False" => Tok::False,
+        "None" => Tok::None,
+        "True" => Tok::True,
+        "and" => Tok::And,
+        "as" => Tok::As,
+        "assert" => Tok::Assert,
+        "async" => Tok::Async,
+        "await" => Tok::Await,
+        "break" => Tok::Break,
+        "class" => Tok::Class,
+        "continue" => Tok::Continue,
+        "def" => Tok::Def,
+        "del" => Tok::Del,
+        "elif" => Tok::Elif,
+        "else" => Tok::Else,
+        "except" => Tok::Except,
+        "finally" => Tok::Finally,
+        "for" => Tok::For,
+        "from" => Tok::From,
+        "global" => Tok::Global,
+        "if" => Tok::If,
+        "import" => Tok::Import,
+        "in" => Tok::In,
+        "is" => Tok::Is,
+        "lambda" => Tok::Lambda,
+        "nonlocal" => Tok::Nonlocal,
+        "not" => Tok::Not,
+        "or" => Tok::Or,
+        "pass" => Tok::Pass,
+        "raise" => Tok::Raise,
+        "return" => Tok::Return,
+        "try" => Tok::Try,
+        "while" => Tok::While,
+        "with" => Tok::With,
+        "yield" => Tok::Yield,
+
+        // Delimiters & operators
+        "(" => Tok::LParen,
+        ")" => Tok::RParen,
+        "[" => Tok::LBracket,
+        "]" => Tok::RBracket,
+        "{" => Tok::LBrace,
+        "}" => Tok::RBrace,
+        "." => Tok::Dot,
+        ":" => Tok::Colon,
+        "," => Tok::Comma,
+        ";" => Tok::Semi,
+        "+" => Tok::Plus,
+        "-" => Tok::Minus,
+        "*" => Tok::Star,
+        "/" => Tok::Slash,
+        "|" => Tok::VBar,
+        "&" => Tok::Amper,
+        "<" => Tok::Less,
+        ">" => Tok::Greater,
+        "=" => Tok::Equal,
+        "%" => Tok::Percent,
+        "==" => Tok::EqEqual,
+        "!=" => Tok::NotEqual,
+        "<=" => Tok::LessEqual,
+        ">=" => Tok::GreaterEqual,
+        "~" => Tok::Tilde,
+        "^" => Tok::CircumFlex,
+        "<<" => Tok::LeftShift,
+        ">>" => Tok::RightShift,
+        "**" => Tok::DoubleStar,
+        "+=" => Tok::PlusEqual,
+        "-=" => Tok::MinusEqual,
+        "*=" => Tok::StarEqual,
+        "/=" => Tok::SlashEqual,
+        "%=" => Tok::PercentEqual,
+        "&=" => Tok::AmperEqual,
+        "|=" => Tok::VBarEqual,
+        "^=" => Tok::CircumFlexEqual,
+        "<<=" => Tok::LeftShiftEqual,
+        ">>=" => Tok::RightShiftEqual,
+        "**=" => Tok::DoubleStarEqual,
+        "//" => Tok::DoubleSlash,
+        "//=" => Tok::DoubleSlashEqual,
+        "@" => Tok::At,
+        "@=" => Tok::AtEqual,
+        "->" => Tok::RArrow,
+        "..." => Tok::Ellipsis,
+        ":=" => Tok::ColonEqual,
+        "!" => Tok::Exclamation,
+    }
+}

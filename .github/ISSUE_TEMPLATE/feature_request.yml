@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a language construct, a builder, a checker or a command.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The shot or program you want to write, and where the language stops you.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you propose
+      description: How a program would use it. For a language change, which part of docs/frontend-spec.md changes.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered

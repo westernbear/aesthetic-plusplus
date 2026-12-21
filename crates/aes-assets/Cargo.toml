@@ -1,0 +1,11 @@
+[package]
+name = "aes-assets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+aes-ir.workspace = true
+serde.workspace = true
+# ponytail: add blake3, serde_json, gltf (import) and an HTTP client (Tripo, Meshy) when implementing.
