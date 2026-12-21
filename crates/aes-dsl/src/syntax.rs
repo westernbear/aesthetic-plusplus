@@ -420,6 +420,34 @@ pub struct ClassDef {
 pub struct Expr {
     pub span: Span,
     pub kind: ExprKind,
+    /// 1 for a leaf, else one more than its deepest part. `parse::expr` keeps it at most
+    /// `parse::MAX_DEPTH`, which bounds how deep every walk of the tree recurses.
+    pub depth: u32,
+}
+
+impl ExprKind {
+    /// The expressions directly inside this one.
+    pub fn parts(&self) -> Vec<&Expr> {
+        use ExprKind::*;
+        match self {
+            None | Bool(_) | Int(_) | Float(_) | Str(_) | Ellipsis | Name(_) => vec![],
+            Attribute { value: e, .. } | Unary { operand: e, .. } | Starred(e) => vec![e],
+            Call { func, args, keywords } => {
+                std::iter::once(&**func).chain(args).chain(keywords.iter().map(|(_, e)| e)).collect()
+            }
+            Tuple(items) | List(items) => items.iter().collect(),
+            Dict(pairs) => pairs.iter().flat_map(|(k, v)| [k, v]).collect(),
+            Binary { left, right, .. } | BoolOp { left, right, .. } => vec![left, right],
+            Compare { left, rest } => std::iter::once(&**left).chain(rest.iter().map(|(_, e)| e)).collect(),
+            IfExp { test, body, orelse } => vec![test, body, orelse],
+            Subscript { value, index } => vec![value, index],
+            Slice { lower, upper } => lower.iter().chain(upper).map(|e| &**e).collect(),
+            Comprehension { element, value, clauses, .. } => std::iter::once(&**element)
+                .chain(value.as_deref())
+                .chain(clauses.iter().flat_map(|c| [&c.target, &c.iter].into_iter().chain(&c.conditions)))
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

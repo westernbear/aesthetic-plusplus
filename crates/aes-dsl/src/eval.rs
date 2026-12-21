@@ -7,22 +7,24 @@ use crate::builtins::{self, Builtin, Error, MathFn, Method, Receiver};
 use crate::native::{self, Kind, Native, Omitted};
 use crate::prelude::{self, Prelude};
 use crate::syntax::{Clause, ComprehensionKind, Expr, ExprKind, FunctionDef, Module, ParamKind, Stmt, StmtKind};
-use crate::{LIMIT_EXCEEDED, RUNTIME_ERROR};
+use crate::{LIMIT_EXCEEDED, MAX_NESTING, RUNTIME_ERROR};
 use aes_ir::schema::{Field, Ty};
 use aes_ir::{Code, Diagnostic};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::ops::Deref;
 use std::rc::Rc;
 
 // ponytail: fixed budgets, counted (never timed) so a limit trips at the same place on every
 // machine. The examples use under 1% of each; raise them when a real program needs more.
-/// One per evaluated expression node. Using them all takes about 1 s in a debug build.
+/// Work: one step per expression node evaluated, and one per value an operation walks (an item
+/// iterated, a key compared). Using them all takes about 1 s in a debug build.
 const MAX_STEPS: u64 = 2_000_000;
-/// Calls in progress. Test threads have 2 MB stacks; each level here costs a few KB of them.
+/// Calls and generator loops in progress. Each level costs a few KB of stack.
 const MAX_DEPTH: u32 = 64;
-/// Elements of every tuple, list, dict, string and instance built, summed. Values are never
-/// freed while the program runs, so this bounds what is alive.
+/// Elements of every tuple, list, dict, string and instance built, summed, which bounds what
+/// is alive; and the most values one value may hold written out (its [`Shape`]'s weight).
 const MAX_SIZE: u64 = 1_000_000;
 
 #[derive(Clone)]
@@ -32,10 +34,10 @@ pub enum Value<'a> {
     Int(i64),
     Float(f64),
     Str(Rc<str>),
-    Tuple(Rc<[Value<'a>]>),
-    List(Rc<[Value<'a>]>),
+    Tuple(Rc<Held<Value<'a>>>),
+    List(Rc<Held<Value<'a>>>),
     /// Insertion order; keys compared with `==`.
-    Dict(Rc<[(Value<'a>, Value<'a>)]>),
+    Dict(Rc<Held<(Value<'a>, Value<'a>)>>),
     Instance(Rc<Instance<'a>>),
     /// A `Unit` native (`Length`) and its number.
     Unit(&'static str, f64),
@@ -56,10 +58,87 @@ pub enum Value<'a> {
     Gen(Rc<Gen<'a>>),
 }
 
+/// What walking a whole value visits (`==`, `<`, lowering, dropping): how deep it nests, and
+/// its weight, the values it holds written out, a part shared by several counted each time.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    pub depth: u32,
+    pub weight: u64,
+}
+
+impl Shape {
+    const LEAF: Shape = Shape { depth: 1, weight: 1 };
+
+    fn holding<'v, 'a: 'v>(parts: impl IntoIterator<Item = &'v Value<'a>>) -> Shape {
+        parts.into_iter().map(Value::shape).fold(Shape::LEAF, |s, p| Shape {
+            depth: s.depth.max(p.depth + 1),
+            weight: s.weight.saturating_add(p.weight),
+        })
+    }
+}
+
+impl Value<'_> {
+    pub fn shape(&self) -> Shape {
+        match self {
+            Value::Str(s) => Shape { depth: 1, weight: 1 + s.len() as u64 },
+            Value::Tuple(xs) | Value::List(xs) => xs.shape,
+            Value::Dict(pairs) => pairs.shape,
+            Value::Instance(i) => i.shape,
+            Value::Gen(g) => g.shape,
+            Value::Wrap(_, v) | Value::Method(_, v) => Shape::holding([&**v]),
+            // A function's defaults can hold only functions defined before it, so a chain of
+            // them is as long as the program, which `compile` bounds.
+            _ => Shape::LEAF,
+        }
+    }
+}
+
+/// The items of a tuple, list or dict, with their shape worked out once.
+pub struct Held<T> {
+    shape: Shape,
+    items: Box<[T]>,
+}
+
+impl<T> Deref for Held<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.items
+    }
+}
+
+fn seq(items: Vec<Value<'_>>) -> Rc<Held<Value<'_>>> {
+    Rc::new(Held { shape: Shape::holding(&items), items: items.into() })
+}
+
+fn dict<'a>(pairs: Vec<(Value<'a>, Value<'a>)>) -> Rc<Held<(Value<'a>, Value<'a>)>> {
+    Rc::new(Held { shape: Shape::holding(pairs.iter().flat_map(|(k, v)| [k, v])), items: pairs.into() })
+}
+
+/// Refuses a value just built that nests too deep or holds too much written out.
+fn admit(v: Value<'_>) -> R<Value<'_>> {
+    let Shape { depth, weight } = v.shape();
+    if depth > MAX_NESTING {
+        return Err(fail(&LIMIT_EXCEEDED, format!("a value nests more than {MAX_NESTING} deep; build it flatter")));
+    }
+    if weight > MAX_SIZE {
+        let message = format!("a value holds more than {MAX_SIZE} values written out; share fewer parts");
+        return Err(fail(&LIMIT_EXCEEDED, message));
+    }
+    Ok(v)
+}
+
 pub struct Instance<'a> {
     pub class: Rc<Class>,
     /// In the order of [`Class::fields`].
     pub fields: Vec<Value<'a>>,
+    shape: Shape,
+}
+
+impl<'a> Instance<'a> {
+    fn new(class: Rc<Class>, fields: Vec<Value<'a>>) -> Rc<Self> {
+        Rc::new(Instance { class, shape: Shape::holding(&fields), fields })
+    }
 }
 
 /// A native class, or a `class` statement's subclass of one (`class Solid(Node)`), which
@@ -109,6 +188,17 @@ pub struct Gen<'a> {
     /// An `ExprKind::Comprehension` of kind `Generator`.
     expr: &'a Expr,
     env: Env<'a>,
+    /// The first `for`'s iterable, run when the generator was made, as in Python.
+    first: Value<'a>,
+    shape: Shape,
+}
+
+impl<'a> Gen<'a> {
+    /// Nothing compares or writes out a generator, so only its depth counts.
+    fn new(expr: &'a Expr, env: Env<'a>, first: Value<'a>) -> Rc<Self> {
+        let depth = Shape::holding(std::iter::once(&first).chain(env.layers.iter().flat_map(|l| l.values()))).depth;
+        Rc::new(Gen { expr, env, first, shape: Shape { depth, weight: 1 } })
+    }
 }
 
 #[derive(Clone)]
@@ -119,6 +209,11 @@ struct Env<'a> {
 }
 
 impl<'a> Env<'a> {
+    /// The values its layers hold, which copying it copies.
+    fn size(&self) -> u64 {
+        self.layers.iter().map(|l| l.len() as u64).sum()
+    }
+
     fn set(&mut self, name: &'a str, v: Value<'a>) {
         match self.layers.last_mut() {
             Some(layer) => layer.insert(name, v),
@@ -184,6 +279,47 @@ impl<'a> Interp<'a> {
         self.modules.insert(module.name.clone(), module.clone());
         self.block(&mut Env { layers: vec![], module: module.clone() }, &main.body)?;
         Ok(module)
+    }
+
+    /// Counts `n` steps of work.
+    fn charge(&mut self, n: u64) -> R<()> {
+        self.steps = self.steps.saturating_add(n);
+        if self.steps > MAX_STEPS {
+            return Err(fail(
+                &LIMIT_EXCEEDED,
+                format!("the program ran more than {MAX_STEPS} steps; every loop must end"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Runs `f` one call or generator loop deeper.
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth == MAX_DEPTH {
+            return Err(fail(
+                &LIMIT_EXCEEDED,
+                format!(
+                    "calls and generators nest more than {MAX_DEPTH} deep; a function may be calling itself without end"
+                ),
+            ));
+        }
+        self.depth += 1;
+        let out = f(self);
+        self.depth -= 1;
+        out
+    }
+
+    /// Inserts or, for a key already there, replaces: a later key wins, as in Python.
+    fn insert(&mut self, pairs: &mut Vec<(Value<'a>, Value<'a>)>, k: Value<'a>, v: Value<'a>) -> R<()> {
+        // ponytail: keys are found by a scan, charged as if `k` were compared whole with each,
+        // so a dict of n keys costs about n² steps to build; hash keys if programs need dicts
+        // of more than a few hundred.
+        self.charge((pairs.len() as u64).saturating_mul(k.shape().weight))?;
+        match pairs.iter_mut().find(|(old, _)| eq(old, &k)) {
+            Some(pair) => pair.1 = v,
+            None => pairs.push((k, v)),
+        }
+        Ok(())
     }
 
     fn grow(&mut self, n: usize) -> R<()> {
@@ -393,13 +529,7 @@ impl<'a> Interp<'a> {
     // --- Expressions ---
 
     fn eval(&mut self, env: &mut Env<'a>, e: &'a Expr) -> R<Value<'a>> {
-        self.steps += 1;
-        if self.steps > MAX_STEPS {
-            return Err(fail(
-                &LIMIT_EXCEEDED,
-                format!("the program ran more than {MAX_STEPS} steps; every loop must end"),
-            ));
-        }
+        self.charge(1)?;
         Ok(match &e.kind {
             ExprKind::None => Value::None,
             ExprKind::Bool(b) => Value::Bool(*b),
@@ -421,17 +551,17 @@ impl<'a> Interp<'a> {
                 }
                 self.call(f, args, kws)?
             }
-            ExprKind::Tuple(items) => Value::Tuple(self.items(env, items)?.into()),
-            ExprKind::List(items) => Value::List(self.items(env, items)?.into()),
+            ExprKind::Tuple(items) => admit(Value::Tuple(seq(self.items(env, items)?)))?,
+            ExprKind::List(items) => admit(Value::List(seq(self.items(env, items)?)))?,
             ExprKind::Dict(pairs) => {
                 let mut out = vec![];
                 for (k, v) in pairs {
                     let k = self.eval(env, k)?;
                     let v = self.eval(env, v)?;
-                    insert(&mut out, k, v);
+                    self.insert(&mut out, k, v)?;
                 }
                 self.grow(out.len())?;
-                Value::Dict(out.into())
+                admit(Value::Dict(dict(out)))?
             }
             ExprKind::Unary { op, operand } => unary(op, self.eval(env, operand)?)?,
             ExprKind::Binary { op, left, right } => {
@@ -441,7 +571,7 @@ impl<'a> Interp<'a> {
                 if matches!(v, Value::Str(_) | Value::Tuple(_) | Value::List(_)) {
                     self.grow(len(&v).unwrap_or(0))?;
                 }
-                v
+                admit(v)?
             }
             ExprKind::BoolOp { and, left, right } => {
                 let a = self.eval(env, left)?;
@@ -451,6 +581,7 @@ impl<'a> Interp<'a> {
                 let mut a = self.eval(env, left)?;
                 for (op, e) in rest {
                     let b = self.eval(env, e)?;
+                    self.charge(comparing(op, &a, &b))?;
                     if !compare(op, &a, &b)? {
                         return Ok(Value::Bool(false));
                     }
@@ -469,12 +600,21 @@ impl<'a> Interp<'a> {
                         let mut bound =
                             |me: &mut Self, b: &'a Option<Box<Expr>>| b.as_ref().map(|b| me.eval(env, b)).transpose();
                         let (lo, hi) = (bound(self, lower)?, bound(self, upper)?);
+                        if let Value::Str(_) = v {
+                            self.charge(v.shape().weight)?;
+                        }
                         let v = slice(&v, lo, hi)?;
                         self.grow(len(&v).unwrap_or(0))?;
                         v
                     }
                     _ => {
                         let i = self.eval(env, index)?;
+                        // A dict's key and a string's character are found by a scan.
+                        self.charge(match &v {
+                            Value::Dict(pairs) => (pairs.len() as u64).saturating_mul(i.shape().weight),
+                            Value::Str(_) => v.shape().weight,
+                            _ => 0,
+                        })?;
                         subscript(&v, &i)?
                     }
                 }
@@ -482,13 +622,15 @@ impl<'a> Interp<'a> {
             ExprKind::Slice { .. } | ExprKind::Starred(_) => {
                 return Err(raise(Error::Type, "this expression belongs inside [] or a call"));
             }
-            ExprKind::Comprehension { kind: ComprehensionKind::Generator, .. } => {
-                Value::Gen(Rc::new(Gen { expr: e, env: env.clone() }))
+            ExprKind::Comprehension { kind: ComprehensionKind::Generator, clauses, .. } => {
+                let first = self.eval(env, &clauses[0].iter)?;
+                self.charge(env.size())?;
+                admit(Value::Gen(Gen::new(e, env.clone(), first)))?
             }
             ExprKind::Comprehension { kind, element, value, clauses } => {
                 let mut out = vec![];
                 env.layers.push(HashMap::new());
-                let run = self.clauses(env, clauses, &mut |me, env| {
+                let run = self.clauses(env, clauses, None, &mut |me, env| {
                     let k = me.eval(env, element)?;
                     match value {
                         Some(v) => {
@@ -506,11 +648,11 @@ impl<'a> Interp<'a> {
                     ComprehensionKind::Dict => {
                         let mut pairs = vec![];
                         for (k, v) in out {
-                            insert(&mut pairs, k, v);
+                            self.insert(&mut pairs, k, v)?;
                         }
-                        Value::Dict(pairs.into())
+                        admit(Value::Dict(dict(pairs)))?
                     }
-                    _ => Value::List(out.into_iter().map(|(k, _)| k).collect()),
+                    _ => admit(Value::List(seq(out.into_iter().map(|(k, _)| k).collect())))?,
                 }
             }
         })
@@ -545,17 +687,22 @@ impl<'a> Interp<'a> {
     }
 
     /// Runs the `for` clauses of a comprehension, calling `f` for each binding that passes
-    /// every `if`; `f` returns false to stop. The targets go to the top layer of `env`.
+    /// every `if`; `f` returns false to stop. The targets go to the top layer of `env`. `first`
+    /// is the first clause's iterable when it has already run.
     fn clauses(
         &mut self,
         env: &mut Env<'a>,
         clauses: &'a [Clause],
+        first: Option<Value<'a>>,
         f: &mut dyn FnMut(&mut Self, &mut Env<'a>) -> R<bool>,
     ) -> R<bool> {
         let Some((c, rest)) = clauses.split_first() else {
             return f(self, env);
         };
-        let items = self.eval(env, &c.iter)?;
+        let items = match first {
+            Some(items) => items,
+            None => self.eval(env, &c.iter)?,
+        };
         self.iterate(&items, &mut |me, item| {
             me.bind(env, &c.target, item)?;
             for cond in &c.conditions {
@@ -563,7 +710,7 @@ impl<'a> Interp<'a> {
                     return Ok(true);
                 }
             }
-            me.clauses(env, rest, f)
+            me.clauses(env, rest, None, f)
         })
     }
 
@@ -573,6 +720,7 @@ impl<'a> Interp<'a> {
         match v {
             Value::Tuple(xs) | Value::List(xs) => {
                 for x in xs.iter() {
+                    self.charge(1)?;
                     if !f(self, x.clone())? {
                         return Ok(false);
                     }
@@ -581,6 +729,7 @@ impl<'a> Interp<'a> {
             }
             Value::Dict(pairs) => {
                 for (k, _) in pairs.iter() {
+                    self.charge(1)?;
                     if !f(self, k.clone())? {
                         return Ok(false);
                     }
@@ -589,6 +738,7 @@ impl<'a> Interp<'a> {
             }
             Value::Str(s) => {
                 for c in s.chars() {
+                    self.charge(1)?;
                     if !f(self, Value::Str(c.to_string().into()))? {
                         return Ok(false);
                     }
@@ -599,11 +749,15 @@ impl<'a> Interp<'a> {
                 let ExprKind::Comprehension { element, clauses, .. } = &g.expr.kind else {
                     unreachable!("a generator holds a comprehension")
                 };
+                self.charge(g.env.size())?;
                 let mut env = g.env.clone();
                 env.layers.push(HashMap::new());
-                self.clauses(&mut env, clauses, &mut |me, env| {
-                    let x = me.eval(env, element)?;
-                    f(me, x)
+                let first = g.first.clone();
+                self.nested(|me| {
+                    me.clauses(&mut env, clauses, Some(first), &mut |me, env| {
+                        let x = me.eval(env, element)?;
+                        f(me, x)
+                    })
                 })
             }
             other => Err(raise(Error::Type, format!("{} is not iterable", type_name(other)))),
@@ -655,7 +809,7 @@ impl<'a> Interp<'a> {
             }
             Value::Native(n) => match (&n.kind, args.as_slice()) {
                 (Kind::Unit, [x]) if kws.is_empty() => Ok(Value::Unit(n.name, number(x)?)),
-                (Kind::Wrapper(_), [x]) if kws.is_empty() => Ok(Value::Wrap(n.name, Rc::new(frozen(x.clone())))),
+                (Kind::Wrapper(_), [x]) if kws.is_empty() => admit(Value::Wrap(n.name, Rc::new(frozen(x.clone())))),
                 _ => Err(raise(Error::Type, format!("{} takes one value", n.name))),
             },
             Value::Builtin(b) => self.builtin(b, args, kws),
@@ -670,6 +824,8 @@ impl<'a> Interp<'a> {
 
     fn call_func(&mut self, func: &Func<'a>, args: Vec<Value<'a>>, kws: Vec<(&'a str, Value<'a>)>) -> R<Value<'a>> {
         let def = func.def;
+        // Binding matches each keyword against every parameter.
+        self.charge((def.params.len() as u64).saturating_mul(1 + kws.len() as u64))?;
         let mut locals: HashMap<&'a str, Value<'a>> = HashMap::new();
         let mut args = args.into_iter();
         for p in &def.params {
@@ -680,7 +836,7 @@ impl<'a> Interp<'a> {
                     }
                 }
                 ParamKind::VarArgs => {
-                    locals.insert(&p.name, Value::Tuple(args.by_ref().collect()));
+                    locals.insert(&p.name, admit(Value::Tuple(seq(args.by_ref().collect())))?);
                 }
                 ParamKind::KeywordOnly => {}
             }
@@ -703,16 +859,9 @@ impl<'a> Interp<'a> {
                 locals.insert(&p.name, v);
             }
         }
-        self.depth += 1;
-        if self.depth > MAX_DEPTH {
-            return Err(fail(
-                &LIMIT_EXCEEDED,
-                format!("calls nest more than {MAX_DEPTH} deep; a function may be calling itself without end"),
-            ));
-        }
-        let flow = self.block(&mut Env { layers: vec![locals], module: func.module.clone() }, &def.body);
-        self.depth -= 1;
-        Ok(match flow? {
+        let flow =
+            self.nested(|me| me.block(&mut Env { layers: vec![locals], module: func.module.clone() }, &def.body))?;
+        Ok(match flow {
             Flow::Return(v) => v,
             Flow::Next => Value::None,
         })
@@ -737,12 +886,12 @@ impl<'a> Interp<'a> {
             out.push(match (v, native::omitted(&f.ty)) {
                 (Some(v), _) => v,
                 (None, Some(Omitted::None)) => Value::None,
-                (None, Some(Omitted::Empty)) => Value::Tuple(Rc::new([])),
+                (None, Some(Omitted::Empty)) => Value::Tuple(seq(vec![])),
                 (None, None) => return Err(raise(Error::Type, format!("{}(...) needs `{}`", class.name, f.name))),
             });
         }
         self.grow(out.len())?;
-        Ok(Value::Instance(Rc::new(Instance { class, fields: out })))
+        admit(Value::Instance(Instance::new(class, out)))
     }
 
     fn method(
@@ -752,13 +901,17 @@ impl<'a> Interp<'a> {
         args: Vec<Value<'a>>,
         kws: Vec<(&'a str, Value<'a>)>,
     ) -> R<Value<'a>> {
+        self.charge(text(&args))?;
         match (m, receiver, args.as_slice()) {
             (Method::StartsWith, Value::Str(s), [Value::Str(prefix)]) if kws.is_empty() => {
                 Ok(Value::Bool(s.starts_with(&**prefix)))
             }
             (Method::Items, Value::Dict(pairs), []) if kws.is_empty() => {
                 self.grow(pairs.len())?;
-                Ok(Value::List(pairs.iter().map(|(k, v)| Value::Tuple(Rc::new([k.clone(), v.clone()]))).collect()))
+                admit(Value::List(seq(pairs
+                    .iter()
+                    .map(|(k, v)| Value::Tuple(seq(vec![k.clone(), v.clone()])))
+                    .collect())))
             }
             (Method::Replace, Value::Instance(i), []) => {
                 self.construct(i.class.clone(), i.fields.iter().cloned().map(Some).collect(), kws)
@@ -768,6 +921,7 @@ impl<'a> Interp<'a> {
     }
 
     fn builtin(&mut self, b: Builtin, mut args: Vec<Value<'a>>, kws: Vec<(&'a str, Value<'a>)>) -> R<Value<'a>> {
+        self.charge(text(&args))?;
         if let (Builtin::Int, [("base", base)]) = (b, kws.as_slice()) {
             args.push(base.clone());
         } else if !kws.is_empty() {
@@ -812,21 +966,32 @@ impl<'a> Interp<'a> {
                 })?;
                 Value::Bool(all)
             }
-            (Builtin::Tuple, [x]) => Value::Tuple(self.collect(x)?.into()),
+            (Builtin::Tuple, [x]) => {
+                let items = self.collect(x)?;
+                self.grow(items.len())?;
+                admit(Value::Tuple(seq(items)))?
+            }
             (Builtin::Sorted, [x]) => {
                 let mut items = self.collect(x)?;
+                self.grow(items.len())?;
                 let mut error = None;
-                items.sort_by(|a, b| match order(a, b) {
-                    Ok(o) => o.unwrap_or(Ordering::Equal),
-                    Err(e) => {
-                        error.get_or_insert(e);
-                        Ordering::Equal
+                items.sort_by(|a, b| {
+                    if error.is_some() {
+                        return Ordering::Equal;
+                    }
+                    let cost = a.shape().weight.min(b.shape().weight);
+                    match self.charge(cost).and_then(|()| order(a, b)) {
+                        Ok(o) => o.unwrap_or(Ordering::Equal),
+                        Err(e) => {
+                            error = Some(e);
+                            Ordering::Equal
+                        }
                     }
                 });
                 if let Some(e) = error {
                     return Err(e);
                 }
-                Value::List(items.into())
+                admit(Value::List(seq(items)))?
             }
             (Builtin::IsInstance, [x, classes]) => {
                 let classes = match classes {
@@ -864,7 +1029,7 @@ fn from_json<'a>(ir: &ModuleValue<'a>, ty: &Ty, json: &serde_json::Value) -> Val
             unreachable!("`aesthetic._ir` has the class `{}`", n.name)
         };
         let fields = class.fields().iter().map(|f| from_json(ir, &f.ty, &json[f.name])).collect();
-        Value::Instance(Rc::new(Instance { class, fields }))
+        Value::Instance(Instance::new(class, fields))
     };
     match ty {
         Ty::Float => Value::Float(json.as_f64().expect("a float")),
@@ -874,7 +1039,7 @@ fn from_json<'a>(ir: &ModuleValue<'a>, ty: &Ty, json: &serde_json::Value) -> Val
         Ty::Option(_) if json.is_null() => Value::None,
         Ty::Option(t) => from_json(ir, t, json),
         Ty::List(t) | Ty::Array(t, _) => {
-            Value::Tuple(json.as_array().expect("an array").iter().map(|j| from_json(ir, t, j)).collect())
+            Value::Tuple(seq(json.as_array().expect("an array").iter().map(|j| from_json(ir, t, j)).collect()))
         }
         Ty::Named(def) => {
             let n = native::native(def().name).expect("every IR type is native");
@@ -990,11 +1155,18 @@ pub fn type_name(v: &Value) -> String {
     }
 }
 
-/// Inserts or, for a key already there, replaces: a later key wins, as in Python.
-fn insert<'a>(pairs: &mut Vec<(Value<'a>, Value<'a>)>, k: Value<'a>, v: Value<'a>) {
-    match pairs.iter_mut().find(|(old, _)| eq(old, &k)) {
-        Some(pair) => pair.1 = v,
-        None => pairs.push((k, v)),
+/// What a builtin or a method reads of its arguments: every string, whole.
+fn text(args: &[Value]) -> u64 {
+    args.iter().filter(|a| matches!(a, Value::Str(_))).map(|a| a.shape().weight).sum()
+}
+
+/// At most how many values `a op b` walks.
+fn comparing(op: &str, a: &Value, b: &Value) -> u64 {
+    let (a, b) = (a.shape().weight, b.shape().weight);
+    match op {
+        "is" | "is not" => 0,
+        "in" | "not in" => a.saturating_add(b),
+        _ => a.min(b),
     }
 }
 
@@ -1025,8 +1197,8 @@ fn binary<'a>(op: &str, a: Value<'a>, b: Value<'a>) -> R<Value<'a>> {
         }
         ("**", Int(0), Int(_)) => return Err(raise(Error::ZeroDivision, "0 cannot be raised to a negative power")),
         ("+", Str(x), Str(y)) => Str(format!("{x}{y}").into()),
-        ("+", Tuple(x), Tuple(y)) => Tuple(x.iter().chain(y.iter()).cloned().collect()),
-        ("+", List(x), List(y)) => List(x.iter().chain(y.iter()).cloned().collect()),
+        ("+", Tuple(x), Tuple(y)) => Tuple(seq(x.iter().chain(y.iter()).cloned().collect())),
+        ("+", List(x), List(y)) => List(seq(x.iter().chain(y.iter()).cloned().collect())),
         ("+", Unit(n, x), Unit(m, y)) if n == m => Unit(n, x + y),
         ("-", Unit(n, x), Unit(m, y)) if n == m => Unit(n, x - y),
         ("*", Unit(n, x), Int(_) | Float(_)) => Unit(n, x * number(&b)?),
@@ -1218,8 +1390,8 @@ fn slice<'a>(v: &Value<'a>, lo: Option<Value<'a>>, hi: Option<Value<'a>>) -> R<V
     let hi = hi.max(lo);
     Ok(match v {
         Value::Str(s) => Value::Str(s.chars().skip(lo).take(hi - lo).collect::<String>().into()),
-        Value::Tuple(xs) => Value::Tuple(xs[lo..hi].into()),
-        Value::List(xs) => Value::List(xs[lo..hi].into()),
+        Value::Tuple(xs) => Value::Tuple(seq(xs[lo..hi].to_vec())),
+        Value::List(xs) => Value::List(seq(xs[lo..hi].to_vec())),
         _ => unreachable!("only these have a len"),
     })
 }

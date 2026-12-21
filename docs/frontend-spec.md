@@ -363,8 +363,9 @@ only correctly-rounded operations and a fixed algorithm for `**` (the prelude us
 `((v + 0.055) / 1.055) ** 2.4`), `math.radians` and friends. A NaN or infinity may exist while the
 program runs; it is `DSL006` only if it reaches the IR (§8).
 
-**Budget (`DSL004`):** the run is counted in steps (one per evaluated expression node), call
-depth, and live value count, never wall-clock time, so a limit trips at the same place every time.
+**Budget (`DSL004`):** the run is counted in steps (one per evaluated expression node and per
+value an operation walks), call depth, and live value count, never wall-clock time, so a limit
+trips at the same place every time; §11 lists the limits.
 The numbers are yours to choose; pick them so the examples use a small fraction and a runaway
 loop trips in well under a second. A program with a `for` over a finite sequence always ends, so
 the limits catch recursion and huge comprehensions.
@@ -466,7 +467,23 @@ Left open by this spec and settled in the implementation (2026-12-20):
   line; the checker gives an expression it reported the type `Any`, so one mistake is one finding.
 - `lower` re-resolves names by running the tree; `check` keeps no table for it. The prelude is
   parsed and checked on every compile; nothing is cached until a measurement asks for it.
-- Budgets (`eval.rs`): 2,000,000 evaluated expressions, calls 64 deep, 1,000,000 elements built.
+- Limits, all `DSL004` unless marked, so that no program can make `compile` crash, hang or
+  exhaust memory (2026-12-21):
+  - the program: 32 KiB of source (`lib.rs`), which bounds the checker's quadratic parts (each
+    `if` copies the names known; about 0.5 s at the limit in a release build). `compile` runs on
+    a 256 MiB stack of its own, enough for the deepest recursion the limits below allow in a debug
+    build (a release build needs 16 MiB).
+  - syntax, `DSL007`: an expression nests at most 100 deep (`parse.rs`), blocks at most 100
+    (`lex.rs`).
+  - types (`check.rs`): a type kept in a name, a return or a call result has at most 1,000 parts
+    and nests at most 100 deep (`x = (x, x)` doubles one); the checker infers a return through at
+    most 64 unannotated calls and takes the rest as `Any`; the first 20 unknown names get a "did
+    you mean" hint.
+  - the run (`eval.rs`): 2,000,000 steps, one per expression evaluated and one per value an
+    operation walks (an item iterated, a key compared, a string scanned); calls and generator
+    loops 64 deep; 1,000,000 elements built; a value nests at most 100 deep and holds at most
+    1,000,000 values written out, a shared part counted each time, since `==`, `<` and lowering
+    walk it that way. A generator runs its first iterable when made, as in Python.
 - Bidirectional only where §5.3 says (displays, `x or {}`, calls, returns, annotated names).
   String literals widen to `str` in a list or dict built without an expected type, so
   `parts = {"cap": m}` is a `dict[str, Material]`.
