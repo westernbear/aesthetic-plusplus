@@ -228,7 +228,7 @@ fn denoise(size: [u32; 2], pixels: &mut [[f32; 4]]) -> Result<(), String> {
         .filter_in_place(&mut rgb)
         .map_err(fail)?;
     device.get_error().map_err(fail)?;
-    for (p, c) in pixels.iter_mut().zip(rgb.chunks_exact(3)) {
+    for (p, c) in pixels.iter_mut().zip(rgb.as_chunks::<3>().0) {
         p[..3].copy_from_slice(c);
     }
     Ok(())
@@ -505,16 +505,18 @@ fn png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<[f32; 4]>), png::DecodingErro
     let (color, depth) = (info.color_type, info.bit_depth);
     let samples: Vec<f32> = match depth {
         png::BitDepth::Sixteen => buf[..info.buffer_size()]
-            .chunks_exact(2)
-            .map(|b| f32::from(u16::from_be_bytes([b[0], b[1]])) / 65535.0)
+            .as_chunks()
+            .0
+            .iter()
+            .map(|b| f32::from(u16::from_be_bytes(*b)) / 65535.0)
             .collect(),
         _ => buf[..info.buffer_size()].iter().map(|b| f32::from(*b) / 255.0).collect(),
     };
     let px = match color {
         png::ColorType::Grayscale => samples.iter().map(|g| [*g, *g, *g, 1.0]).collect(),
-        png::ColorType::GrayscaleAlpha => samples.chunks_exact(2).map(|g| [g[0], g[0], g[0], g[1]]).collect(),
-        png::ColorType::Rgb => samples.chunks_exact(3).map(|c| [c[0], c[1], c[2], 1.0]).collect(),
-        _ => samples.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+        png::ColorType::GrayscaleAlpha => samples.as_chunks().0.iter().map(|&[g, a]| [g, g, g, a]).collect(),
+        png::ColorType::Rgb => samples.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 1.0]).collect(),
+        _ => samples.as_chunks().0.to_vec(),
     };
     Ok((info.width, info.height, px))
 }

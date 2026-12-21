@@ -73,7 +73,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Hdr> {
             }
         } else {
             let src = data.get(pos..pos + 4 * w).ok_or_else(|| bad("flat scanline ends early"))?;
-            scan.iter_mut().zip(src.chunks_exact(4)).for_each(|(p, v)| p.copy_from_slice(v));
+            scan.iter_mut().zip(src.as_chunks::<4>().0).for_each(|(p, v)| p.copy_from_slice(v));
             pos += 4 * w;
         }
         pixels.extend(scan.iter().map(|p| {

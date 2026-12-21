@@ -402,6 +402,6 @@ fn render(
     let color: Vec<f32> = bytemuck::pod_collect_to_vec(&rows(0));
     let depth: Vec<f32> = bytemuck::pod_collect_to_vec(&rows(1));
     let ids: Vec<u32> = bytemuck::pod_collect_to_vec(&rows(2));
-    let pixels = color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let pixels = color.as_chunks().0.to_vec();
     Draft { color: Image { size, pixels }, depth, ids, legend }
 }

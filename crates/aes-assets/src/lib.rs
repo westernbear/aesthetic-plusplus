@@ -276,7 +276,7 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
                 Some(i) => i.into_u32().collect(),
                 None => (0..positions.len() as u32).collect(),
             };
-            let triangles: Vec<[u32; 3]> = indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+            let triangles: Vec<[u32; 3]> = indices.as_chunks().0.to_vec();
             if triangles.iter().flatten().any(|&i| i as usize >= positions.len()) {
                 return Err(invalid("a triangle index is out of range"));
             }

@@ -855,11 +855,8 @@ fn primitive(prim: &gltf::Primitive, blob: Option<&[u8]>) -> Option<TriMesh> {
         Some(i) => i.into_u32().collect(),
         None => (0..positions.len() as u32).collect(),
     };
-    let triangles: Vec<[u32; 3]> = indices
-        .chunks_exact(3)
-        .map(|t| [t[0], t[1], t[2]])
-        .filter(|t| t.iter().all(|&v| (v as usize) < positions.len()))
-        .collect();
+    let triangles: Vec<[u32; 3]> =
+        indices.as_chunks().0.iter().copied().filter(|t| t.iter().all(|&v| (v as usize) < positions.len())).collect();
     let normals: Vec<[f32; 3]> = match r.read_normals() {
         Some(n) => n.collect(),
         None => aes_assets::vertex_normals(&positions, &triangles),

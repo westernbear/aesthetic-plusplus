@@ -354,7 +354,7 @@ fn shade(m: &Manifold, materials: Vec<Material>) -> Shape {
     let props = gl.vert_properties();
     let tri = gl.tri_verts();
     let pos = |i: u32| -> [f64; 3] { std::array::from_fn(|k| f64::from(props[i as usize * np + k])) };
-    let faces: Vec<[u32; 3]> = tri.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+    let faces: Vec<[u32; 3]> = tri.as_chunks().0.to_vec();
     let normals: Vec<[f64; 3]> =
         faces.iter().map(|t| cross(sub(pos(t[1]), pos(t[0])), sub(pos(t[2]), pos(t[0])))).collect();
     let mut at: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
