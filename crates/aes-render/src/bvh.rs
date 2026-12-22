@@ -41,7 +41,7 @@ pub fn bounds(points: impl Iterator<Item = [f32; 3]>) -> Bounds {
 }
 
 /// The nodes over items with these `boxes`, root first, and the item order the leaves index.
-/// `leaf` items or fewer are not split further.
+/// A leaf has at most `leaf` items.
 pub fn build(boxes: &[Bounds], leaf: usize) -> (Vec<Node>, Vec<u32>) {
     let centers: Vec<[f32; 3]> = boxes.iter().map(|b| [0, 1, 2].map(|k| (b.0[k] + b.1[k]) / 2.0)).collect();
     let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
@@ -94,9 +94,6 @@ pub fn build(boxes: &[Bounds], leaf: usize) -> (Vec<Node>, Vec<u32>) {
                 }
             }
         }
-        if best.0 >= area(&b) * count as f32 {
-            continue;
-        }
         let (axis, plane) = (best.1, best.2);
         let slice = &mut order[first..first + count];
         let mut i = 0;
@@ -106,8 +103,9 @@ pub fn build(boxes: &[Bounds], leaf: usize) -> (Vec<Node>, Vec<u32>) {
                 i += 1;
             }
         }
+        // Items with one center: no plane parts them, so halve them as they come.
         if i == 0 || i == count {
-            continue;
+            i = count / 2;
         }
         let left = nodes.len();
         nodes.push(Node { lo: [0.0; 3], first: first as u32, hi: [0.0; 3], count: i as u32 });
@@ -146,5 +144,12 @@ mod tests {
         }
         assert!(seen.iter().all(|s| *s == 1));
         assert!(nodes.len() < 400);
+    }
+
+    #[test]
+    fn items_no_plane_parts_still_end_in_leaves_of_the_size_asked_for() {
+        let (nodes, order) = super::build(&[([0.0; 3], [1.0; 3]); 9], 1);
+        assert!(nodes.iter().all(|n| n.count <= 1));
+        assert_eq!(order.len(), 9);
     }
 }

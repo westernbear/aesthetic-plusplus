@@ -105,18 +105,30 @@ fn safe_inv(d: vec3f) -> vec3f {
     return 1.0 / select(d, s * 1e-20, abs(d) < vec3f(1e-20));
 }
 
-// The nearest hit on instance `k` before `hit`, or `hit`.
-fn trace_in(k: u32, o: vec3f, d: vec3f, tau: f32, hit: Hit) -> Hit {
-    var best = hit;
-    let xf = xf_at(k, tau);
-    let im = inv3(xf.m);
-    let oo = im * (o - xf.t);
-    let od = im * d;
-    let inv = safe_inv(od);
+// The hierarchy over instances and each instance's own are one tree: a leaf of the first
+// leads into the root of the second, with the ray taken into the instance's frame.
+fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
+    var best = Hit(tmax, NONE, 0u, 0.0, 0.0);
+    if params.counts.x == 0u {
+        return best;
+    }
+    let world_inv = safe_inv(d);
+    var oo = o;
+    var od = d;
+    var inv = world_inv;
+    // The instance the ray is in, and the stack's height outside it.
+    var k = NONE;
+    var outside = 0u;
     var stack: array<u32, 64>;
-    stack[0] = instances[k].root;
+    stack[0] = params.top;
     var sp = 1u;
     while sp > 0u {
+        if k != NONE && sp == outside {
+            k = NONE;
+            oo = o;
+            od = d;
+            inv = world_inv;
+        }
         sp -= 1u;
         let n = nodes[stack[sp]];
         if n.count == 0u {
@@ -133,6 +145,18 @@ fn trace_in(k: u32, o: vec3f, d: vec3f, tau: f32, hit: Hit) -> Hit {
                 stack[sp] = near;
                 sp += 1u;
             }
+            continue;
+        }
+        if k == NONE {
+            k = n.first;
+            outside = sp;
+            let xf = xf_at(k, tau);
+            let im = inv3(xf.m);
+            oo = im * (o - xf.t);
+            od = im * d;
+            inv = safe_inv(od);
+            stack[sp] = instances[k].root;
+            sp += 1u;
             continue;
         }
         for (var i = n.first; i < n.first + n.count; i++) {
@@ -154,37 +178,6 @@ fn trace_in(k: u32, o: vec3f, d: vec3f, tau: f32, hit: Hit) -> Hit {
             if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > EPS && t < best.t {
                 best = Hit(t, k, i, u, v);
             }
-        }
-    }
-    return best;
-}
-
-fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
-    var best = Hit(tmax, NONE, 0u, 0.0, 0.0);
-    if params.counts.x == 0u {
-        return best;
-    }
-    let inv = safe_inv(d);
-    var stack: array<u32, 64>;
-    stack[0] = params.top;
-    var sp = 1u;
-    while sp > 0u {
-        sp -= 1u;
-        let n = nodes[stack[sp]];
-        if box_t(n, o, inv, best.t) == INF {
-            continue;
-        }
-        if n.count == 0u {
-            let near = box_t(nodes[n.first], o, inv, best.t) <= box_t(nodes[n.first + 1u], o, inv, best.t);
-            if sp < 63u {
-                stack[sp] = select(n.first, n.first + 1u, near);
-                stack[sp + 1u] = select(n.first + 1u, n.first, near);
-                sp += 2u;
-            }
-            continue;
-        }
-        for (var k = n.first; k < n.first + n.count; k++) {
-            best = trace_in(k, o, d, tau, best);
         }
     }
     return best;

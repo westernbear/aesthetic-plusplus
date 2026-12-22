@@ -142,6 +142,8 @@ pub struct Tracer<'a> {
     params: wgpu::Buffer,
     accum: wgpu::Buffer,
     readback: wgpu::Buffer,
+    #[cfg(feature = "oidn")]
+    oidn: oidn::Device,
 }
 
 /// A node's mesh: its hierarchy's root and its bounds.
@@ -157,7 +159,7 @@ const LAYERS: usize = if cfg!(feature = "oidn") { 3 } else { 1 };
 impl<'a> Tracer<'a> {
     pub fn new(gpu: &'a Gpu, scene: &'a Resolved, assets: &Registry) -> Result<Self, String> {
         let limits = gpu.device.limits();
-        let room = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        let room = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
         let mut nodes: Vec<bvh::Node> = vec![];
         let mut tris: Vec<[u32; 4]> = vec![];
         let mut verts: Vec<Vert> = vec![];
@@ -243,6 +245,8 @@ impl<'a> Tracer<'a> {
             params: empty(size_of::<Params>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             accum: empty(frame, storage | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
             readback: empty(frame, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+            #[cfg(feature = "oidn")]
+            oidn: oidn::Device::new().map_err(|e| format!("OIDN: {e:?}"))?,
         })
     }
 
@@ -339,7 +343,7 @@ impl<'a> Tracer<'a> {
         };
         self.readback.unmap();
         #[cfg(feature = "oidn")]
-        let sums = denoise(size, sums)?;
+        let sums = denoise(&self.oidn, size, sums)?;
         Ok(Image { size, pixels: sums })
     }
 }
@@ -362,13 +366,13 @@ fn swept(b: &bvh::Bounds, poses: &[[[f32; 4]; 3]]) -> bvh::Bounds {
 /// OIDN's ray-tracing filter over the color layer, guided by the albedo and normal layers;
 /// alpha is kept.
 #[cfg(feature = "oidn")]
-fn denoise(size: [u32; 2], mut layers: Vec<[f32; 4]>) -> Result<Vec<[f32; 4]>, String> {
+fn denoise(device: &oidn::Device, size: [u32; 2], mut layers: Vec<[f32; 4]>) -> Result<Vec<[f32; 4]>, String> {
     let fail = |e: oidn::Error| format!("OIDN: {e:?}");
-    let device = oidn::Device::new().map_err(fail)?;
     let count = size[0] as usize * size[1] as usize;
     let [mut rgb, albedo, normal] = [0, 1, 2]
         .map(|k| layers[k * count..(k + 1) * count].iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<f32>>());
-    oidn::RayTracing::new(&device)
+    oidn::RayTracing::try_new(device)
+        .map_err(fail)?
         .hdr(true)
         .image_dimensions(size[0] as usize, size[1] as usize)
         .albedo_normal(&albedo, &normal)
