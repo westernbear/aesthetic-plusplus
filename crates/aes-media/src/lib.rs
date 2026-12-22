@@ -309,7 +309,9 @@ impl Encoder {
 /// What `finish` has not named is not whole.
 impl Drop for Encoder {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        // Not `kill`: `ffmpeg` may be a launcher (Chocolatey's is) whose own child would live on
+        // and hold the file, which Windows then does not delete. Without frames it soon ends.
+        drop(self.child.stdin.take());
         let _ = self.child.wait();
         let _ = std::fs::remove_file(&self.part);
     }
