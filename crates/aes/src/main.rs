@@ -1,11 +1,13 @@
 //! `aes`: the pipeline from the command line. Diagnostics go to stdout as a JSON array
 //! (exit 1); I/O failures go to stderr (exit 2).
 
+mod asset;
+mod render;
+
 use aes_agent::{Anthropic, BlenderBpy, Brief, Budget, DslEngine, Engine, SceneBackend, direct, distance, metrics};
 use aes_assets::{Glb, Registry};
-use aes_ir::{Diagnostic, Scene, Severity, canonical_json};
-use aes_media::{Codec, Encoder};
-use aes_render::{Gpu, grade, production};
+use aes_ir::{Diagnostic, Projection, Scene, Severity, canonical_json};
+use aes_render::Gpu;
 use aes_scene::Resolved;
 use clap::{Parser, Subcommand};
 use serde_json::json;
@@ -25,18 +27,20 @@ enum Cmd {
     Compile { program: PathBuf },
     /// Check an IR file's structure.
     Validate { ir: PathBuf },
-    /// Render an IR file: the four draft views of the rest pose as PNGs into the `--out`
-    /// directory, or with --spp a production video (`.mp4` is H.264, `.mov` ProRes 4444).
-    Render {
+    /// Render an IR file: four draft views of the rest pose, or with --spp path-traced frames.
+    Render(render::Render),
+    /// Print where every node and text is on each frame, the camera, and when clips run and
+    /// markers fall, as JSON.
+    Inspect(render::Shot),
+    /// Print what the engine's checks find in an IR file; exits 1 on an error.
+    Check {
         ir: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
-        #[arg(long)]
-        spp: Option<u32>,
-        /// The asset registry.
-        #[arg(long, default_value = "assets")]
-        assets: PathBuf,
+        #[command(flatten)]
+        assets: Assets,
     },
+    /// Fill or list an asset registry.
+    #[command(subcommand)]
+    Asset(asset::Cmd),
     /// Print the nodes and sections that differ between two IR files.
     Diff { before: PathBuf, after: PathBuf },
     /// Write the resolved rest pose as binary glTF: meshes, materials and the camera.
@@ -44,9 +48,8 @@ enum Cmd {
         ir: PathBuf,
         #[arg(long)]
         out: PathBuf,
-        /// The asset registry.
-        #[arg(long, default_value = "assets")]
-        assets: PathBuf,
+        #[command(flatten)]
+        assets: Assets,
     },
     /// Direct a brief (a text file) with the LLM loop on Claude (`ant auth login` or
     /// `ANTHROPIC_API_KEY`). Each take, best first, goes to `--out/<rank>/`: its program,
@@ -61,9 +64,8 @@ enum Cmd {
         /// Tokens, in and out, the takes may spend between them.
         #[arg(long, default_value_t = 2_000_000)]
         tokens: u64,
-        /// The asset registry.
-        #[arg(long, default_value = "assets")]
-        assets: PathBuf,
+        #[command(flatten)]
+        assets: Assets,
     },
     /// Run the H1 evaluation: every task of a JSON task file (`eval/briefs.json`) under both
     /// conditions, the DSL and bpy for Blender, each with the same budget. Prints one report
@@ -76,9 +78,8 @@ enum Cmd {
         /// Tokens, in and out, each task and condition may spend.
         #[arg(long, default_value_t = 2_000_000)]
         tokens: u64,
-        /// The asset registry.
-        #[arg(long, default_value = "assets")]
-        assets: PathBuf,
+        #[command(flatten)]
+        assets: Assets,
         /// The Blender the bpy condition runs. It runs what the LLM writes with your rights:
         /// give it a container or VM.
         #[arg(long, default_value = "blender")]
@@ -86,9 +87,34 @@ enum Cmd {
     },
 }
 
+#[derive(clap::Args)]
+struct Assets {
+    /// An asset registry. Of several, the first that has a key wins.
+    #[arg(long = "assets", default_value = "assets")]
+    roots: Vec<PathBuf>,
+}
+
+impl Assets {
+    fn open(&self) -> Result<Registry, Fail> {
+        Registry::layered(&self.roots).map_err(|e| Fail::Io(format!("{:?}: {e}", self.roots)))
+    }
+}
+
 enum Fail {
     Found(Vec<Diagnostic>),
+    /// Diagnostics already on stdout.
+    Told,
     Io(String),
+}
+
+fn found(diagnostics: &[Diagnostic]) {
+    println!("{}", serde_json::to_string(diagnostics).expect("diagnostics serialize"));
+}
+
+/// Prints `diagnostics`; an error among them fails the command.
+fn verdict(diagnostics: Vec<Diagnostic>) -> Result<(), Fail> {
+    found(&diagnostics);
+    if diagnostics.iter().any(|d| d.severity == Severity::Error) { Err(Fail::Told) } else { Ok(()) }
 }
 
 fn read(path: &Path) -> Result<String, Fail> {
@@ -128,47 +154,6 @@ fn io<T>(r: std::io::Result<T>, what: &Path) -> Result<T, Fail> {
     r.map_err(|e| Fail::Io(format!("{}: {e}", what.display())))
 }
 
-/// The scene resolved against the registry at `assets`; its warnings are printed.
-fn resolve(ir: &Path, assets: &Path) -> Result<(Resolved, Registry), Fail> {
-    let scene = read_ir(ir)?;
-    let registry = io(Registry::open(assets), assets)?;
-    let mut found = vec![];
-    let resolved = aes_scene::resolve(&scene, &registry, &mut found).ok_or_else(|| Fail::Found(found.clone()))?;
-    if !found.is_empty() {
-        println!("{}", serde_json::to_string(&found).expect("diagnostics serialize"));
-    }
-    Ok((resolved, registry))
-}
-
-fn render(scene: &Resolved, registry: &Registry, out: &Path, spp: Option<u32>) -> Result<(), Fail> {
-    let gpu = Gpu::new().map_err(Fail::Io)?;
-    let Some(spp) = spp else {
-        io(std::fs::create_dir_all(out), out)?;
-        for (view, image) in io(aes_render::drafts(&gpu, scene, registry), out)? {
-            let path = out.join(format!("{view:?}.png").to_lowercase());
-            io(std::fs::write(&path, aes_render::png(&image)), &path)?;
-        }
-        return Ok(());
-    };
-    let codec = match out.extension().and_then(|e| e.to_str()) {
-        Some("mp4") => Codec::H264,
-        Some("mov") => Codec::ProRes4444,
-        _ => return Err(Fail::Io(format!("{}: a video ends in .mp4 or .mov", out.display()))),
-    };
-    let output = &scene.scene.output;
-    let frames = ((scene.duration * f64::from(output.fps)).ceil() as u64).max(1);
-    let mut encoder = io(Encoder::start(out, codec, output.fps, output.resolution), out)?;
-    for i in 0..frames {
-        let t = i as f64 / f64::from(output.fps);
-        let mut image =
-            grade(&production(&gpu, scene, registry, t, spp).map_err(Fail::Io)?, &scene.scene.look.grade, i);
-        io(aes_render::overlay(&mut image, scene, &scene.at(t), registry), out)?;
-        io(encoder.push(&image), out)?;
-        eprintln!("frame {}/{frames}", i + 1);
-    }
-    io(encoder.finish(), out)
-}
-
 /// The rest pose: a node a mesh with its materials, and the camera (looking down its -Z).
 // ponytail: no lights, motion or text; KHR_lights_punctual has no area lights.
 fn export(scene: &Resolved) -> Vec<u8> {
@@ -189,10 +174,16 @@ fn export(scene: &Resolved) -> Vec<u8> {
         roots.push(glb.push("nodes", node));
     }
     let cam = &frame.camera;
-    let [w, h] = scene.scene.output.resolution.map(f64::from);
-    let tan_v = aes_ir::SENSOR / (2.0 * cam.lens) * h / w;
-    let perspective = json!({"yfov": 2.0 * tan_v.atan(), "aspectRatio": w / h, "znear": 0.01});
-    let camera = glb.push("cameras", json!({"type": "perspective", "perspective": perspective}));
+    let [w, h] = cam.half(scene.scene.output.resolution);
+    let camera = match cam.projection {
+        Projection::Perspective => {
+            json!({"type": "perspective", "perspective": {"yfov": 2.0 * h.atan(), "aspectRatio": w / h, "znear": 0.01}})
+        }
+        Projection::Orthographic { .. } => {
+            json!({"type": "orthographic", "orthographic": {"xmag": w, "ymag": h, "znear": 0.01, "zfar": 10_000.0}})
+        }
+    };
+    let camera = glb.push("cameras", camera);
     let (r, u, f) = cam.basis();
     let rotation = aes_geom::from_axes(r, u, aes_geom::scale(f, -1.0));
     let node = json!({"name": scene.scene.camera.id.0, "camera": camera, "translation": cam.eye, "rotation": rotation});
@@ -208,30 +199,37 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             println!("{}", canonical_json(&scene));
         }
         Cmd::Validate { ir } => {
-            let found = read_ir(&ir)?.validate();
-            if found.iter().any(|d| d.severity == Severity::Error) {
-                return Err(Fail::Found(found));
-            }
-            println!("{}", serde_json::to_string(&found).expect("diagnostics serialize"));
+            verdict(read_ir(&ir)?.validate())?;
         }
         Cmd::Diff { before, after } => {
             for key in read_ir(&before)?.diff(&read_ir(&after)?).map_err(Fail::Found)? {
                 println!("{key}");
             }
         }
-        Cmd::Render { ir, out, spp, assets } => {
-            let (scene, registry) = resolve(&ir, &assets)?;
-            render(&scene, &registry, &out, spp)?;
+        Cmd::Render(render) => render.run()?,
+        Cmd::Inspect(shot) => println!("{}", shot.inspect()?),
+        Cmd::Check { ir, assets } => {
+            let (scene, registry) = (read_ir(&ir)?, assets.open()?);
+            let mut found = vec![];
+            if let Some(resolved) = aes_scene::resolve(&scene, &registry, &mut found) {
+                found.extend(aes_check::check(&Gpu::new().map_err(Fail::Io)?, &resolved, &registry, &[]));
+            }
+            verdict(found)?;
         }
+        Cmd::Asset(cmd) => asset::run(cmd)?,
         Cmd::Export { ir, out, assets } => {
-            let (scene, _) = resolve(&ir, &assets)?;
-            io(std::fs::write(&out, export(&scene)), &out)?;
+            let mut warnings = vec![];
+            let resolved = aes_scene::resolve(&read_ir(&ir)?, &assets.open()?, &mut warnings);
+            let resolved = resolved.ok_or_else(|| Fail::Found(warnings.clone()))?;
+            if !warnings.is_empty() {
+                found(&warnings);
+            }
+            io(std::fs::write(&out, export(&resolved)), &out)?;
         }
         Cmd::Agent { brief, out, turns, tokens, assets } => {
             let claude = claude()?;
             let brief = Brief { text: read(&brief)?, reference: None, predicates: vec![], start: None };
-            let mut engine =
-                Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: io(Registry::open(&assets), &assets)? };
+            let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()? };
             let mut budget = Budget { turns, tokens };
             let takes = direct(&claude, &claude, &mut DslEngine, &mut engine, &brief, &mut budget);
             for (rank, take) in takes.iter().enumerate() {
@@ -262,8 +260,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
                 serde_json::from_str(&read(&file)?).map_err(|e| Fail::Io(format!("{}: {e}", file.display())))?;
             let claude = claude()?;
             let dir = file.parent().unwrap_or(Path::new("."));
-            let mut engine =
-                Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: io(Registry::open(&assets), &assets)? };
+            let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()? };
             let mut bpy = io(BlenderBpy::spawn(&blender), &blender)?;
             for task in tasks {
                 let text = |p: &Option<PathBuf>| p.as_ref().map(|p| read(&dir.join(p))).transpose();
@@ -325,10 +322,11 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
 fn main() -> ExitCode {
     match run(Cli::parse().cmd) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(Fail::Found(found)) => {
-            println!("{}", serde_json::to_string(&found).expect("diagnostics serialize"));
+        Err(Fail::Found(diagnostics)) => {
+            found(&diagnostics);
             ExitCode::from(1)
         }
+        Err(Fail::Told) => ExitCode::from(1),
         Err(Fail::Io(e)) => {
             eprintln!("{e}");
             ExitCode::from(2)

@@ -61,12 +61,14 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | Code | Severity | Meaning | Repair hint |
 |---|---|---|---|
 | `SLV001` | error | Refers to an id that is not in the scene | Use the id of an existing node, camera, overlay, clip or marker. |
-| `SLV002` | error | The id names the wrong kind of thing for this use | orbit and dolly take the camera, reveal takes an overlay, sync takes a cue, on_beat a beat grid; a CSG operand or void cutter is part of its result or host, so animate, frame or aim at that instead. |
+| `SLV002` | error | The id names the wrong kind of thing for this use | orbit, dolly and camera_keys take the camera, light_keys a light, reveal takes an overlay, sync takes a cue, on_beat a beat grid; a CSG operand or void cutter is part of its result or host, so animate, frame or aim at that instead. |
 | `SLV003` | error | place_on found no surface under this offset | Keep the offset inside the support's face. |
 | `SLV004` | error | These constraints cannot all hold | Drop or change one of the listed constraints. |
 | `SLV005` | error | Two clips drive the same property at the same time | Put them in seq(...), or shift one with delay(...). |
-| `SLV006` | error | A length of time, damping, bpm or fps is not above zero | Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm and fps must be positive; instants, delays and lags may be zero. |
+| `SLV006` | error | A length of time, damping, bpm, fps, lens, camera distance or frame height is not above zero | Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm, fps, the lens, the camera distance and an orthographic height must be positive; instants, delays and lags may be zero. |
 | `SLV007` | error | The output is larger, longer or faster than the engine renders | Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes. |
+| `SLV008` | error | Keys on something this camera or sky does not have | Key the height of an orthographic camera and the lens and f-stop of a perspective one; the color of a flat sky and the rotation of an HDRI. |
+| `SLV009` | error | A bezier that runs back in time | Keep x1 and x2 within 0 and 1, as CSS cubic-bezier does; y1 and y2 may overshoot. |
 
 ## Checkers: physics, composition, motion, text (`aes-check`)
 

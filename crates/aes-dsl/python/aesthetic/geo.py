@@ -79,10 +79,11 @@ def intersect(id: str, *parts: Solid, material: Material | None = None) -> Solid
 
 def asset(
     id: str, key: str, height: Length | None = None, parts: dict[str, Material] | None = None,
-    material: Material | None = None,
+    material: Material | None = None, file_materials: bool = False,
 ) -> Imported:
+    """`file_materials` keeps the colors and textures the mesh came with where `parts` and `material` name none."""
     pm = tuple(_ir.PartMaterial(part=k, material=v) for k, v in sorted((parts or {}).items()))
-    return _make(Imported, id, _ir.Asset(key=key, height=height, parts=pm, solidify=False), material)
+    return _make(Imported, id, _ir.Asset(key=key, height=height, parts=pm, solidify=False, file_materials=file_materials), material)
 
 
 def solidify(node: Imported) -> Solid:

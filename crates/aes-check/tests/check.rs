@@ -28,7 +28,7 @@ fn cube(flip: bool) -> TriMesh {
         triangles[3] = [5, 6, 7];
     }
     let normals = positions.clone();
-    TriMesh { positions, normals, parts: vec![0; triangles.len()], triangles }
+    TriMesh { positions, normals, parts: vec![0; triangles.len()], triangles, ..Default::default() }
 }
 
 fn registry() -> Registry {

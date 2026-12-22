@@ -4,6 +4,9 @@
   "distance": null,
   "elevation": null,
   "id": "cam",
+  "projection": {
+   "kind": "perspective"
+  },
   "target": "case"
  },
  "constraints": [
@@ -23,7 +26,7 @@
   }
  ],
  "id": "main",
- "ir": 1,
+ "ir": 2,
  "look": {
   "environment": {
    "exposure": -0.8,
@@ -408,6 +411,7 @@
    "bevel": null,
    "id": "case",
    "kind": {
+    "file_materials": false,
     "height": 0.16,
     "key": "phone_case_clear",
     "kind": "asset",

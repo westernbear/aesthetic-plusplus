@@ -28,7 +28,7 @@ pub use motion::*;
 pub use scene::*;
 
 /// Bumped on any breaking change to the IR shape. `Scene.ir` must equal it.
-pub const IR_VERSION: u32 = 1;
+pub const IR_VERSION: u32 = 2;
 
 /// One kind of finding. Each stage declares its own with [`codes!`];
 /// `cargo xtask gen` renders them all into `docs/errors.md`.

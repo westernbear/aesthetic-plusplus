@@ -13,14 +13,14 @@ fn registry() -> Registry {
     reg.ingest("Pretendard", &font, Asset { kind: Kind::Font, license: ofl, source: "fixture".into(), parts: vec![] })
         .unwrap();
     let hdri = Asset { kind: Kind::Hdri, license: License::Cc0, source: "test".into(), parts: vec![] };
-    reg.ingest("studio_small_09", b"#?RADIANCE\n", hdri).unwrap();
+    reg.ingest("studio_small_09", b"#?RADIANCE\n\n-Y 1 +X 1\n\x80\x80\x80\x80", hdri).unwrap();
     reg
 }
 
 /// A program: builders, then `scene = ...` from its arguments.
 fn compile(builders: &str, args: &str) -> Scene {
     let src = format!(
-        "import aesthetic as ae\nfrom aesthetic.units import cm, mm, deg, s, ms\n{builders}\nscene = ae.scene(\"main\", {args}, look=ae.presets.hero())\n"
+        "import aesthetic as ae\nfrom aesthetic.units import cm, mm, deg, m, s, ms\n{builders}\nscene = ae.scene(\"main\", {args}, look=ae.presets.hero())\n"
     );
     aes_dsl::compile(&src).unwrap_or_else(|e| panic!("{e:?}"))
 }
@@ -200,4 +200,119 @@ fn outputs_beyond_what_the_engine_renders_are_refused() {
     let mut long = base.clone();
     long.output.duration = Some(aes_ir::Duration(3600.0));
     assert_eq!(codes(&run(&long).1), ["SLV007"]);
+}
+
+#[test]
+fn an_orthographic_frame_is_as_tall_as_it_says_from_any_distance() {
+    let shot = |distance: u32, height: u32| {
+        let camera = format!(
+            "camera=ae.cam.shot(\"cam\", target=ped, azimuth=deg(0), elevation=deg(0), distance=cm({distance}), ortho_height=cm({height}))"
+        );
+        run(&compile(PEDESTAL, &format!("nodes=[ped, box], {camera}")))
+    };
+    for distance in [100, 500] {
+        let camera = shot(distance, 40).0.unwrap().rest_camera;
+        assert_eq!(camera.fstop, None);
+        let [x, y, z] = camera.target;
+        let ([across, down], _) = camera.project([x + 0.1, y + 0.1, z + 0.3], [200, 100]).unwrap();
+        assert!((across - 0.625).abs() < 1e-9 && (down - 0.25).abs() < 1e-9, "from {distance} cm: {across}, {down}");
+    }
+    assert_eq!(codes(&shot(100, 0).1), ["SLV006"]);
+}
+
+/// Two balls, one in a group, before `camera`, moved by `clip`.
+fn keyed(camera: &str, clip: &str) -> (Option<Resolved>, Vec<Diagnostic>) {
+    let builders = format!(
+        "a = ae.geo.sphere(\"a\", cm(5), material=ae.mat.plastic(\"#ff0000\"))\n\
+         duo = ae.geo.group(\"duo\", ae.geo.sphere(\"b\", cm(5)), ae.geo.sphere(\"c\", cm(5)))\n\
+         cam = ae.cam.shot(\"cam\", target=a, distance=m(1){camera})\n\
+         sun = ae.light.sun(\"sun\", azimuth=deg(0), elevation=deg(30))\n\
+         green = ae.color.linear(\"#00ff00\")"
+    );
+    let src = format!(
+        "import aesthetic as ae\nfrom aesthetic.units import cm, mm, deg, m, s, ms\n{builders}\n\
+         look = ae.presets.clean().replace(lights=(sun,), environment=ae.light.flat(\"#000000\"))\n\
+         scene = ae.scene(\"main\", nodes=[a, duo], camera=cam, look=look, motion={clip})\n"
+    );
+    run(&aes_dsl::compile(&src).unwrap_or_else(|e| panic!("{e:?}")))
+}
+
+#[test]
+fn keys_drive_the_camera_the_lights_the_sky_and_a_groups_materials() {
+    let (r, out) = keyed(
+        "",
+        "ae.par(\n\
+         ae.motion.camera_keys(\"zoom\", cam, aim=[(s(0), (cm(0), cm(0), cm(0))), (s(2), (cm(20), cm(0), cm(0)))], lens=[(s(0), mm(50)), (s(2), mm(100))], fstop=[(s(0), 2.0)], curve=\"linear\"),\n\
+         ae.motion.light_keys(\"dawn\", sun, azimuth=[(s(0), deg(0)), (s(2), deg(90))], elevation=[(s(0), deg(10))], exposure=[(s(0), -4.0), (s(2), 2.0)], kelvin=[(s(0), 3000.0)], curve=\"linear\"),\n\
+         ae.motion.sky_keys(\"sky\", exposure=[(s(0), 0.0), (s(2), 1.0)], color=[(s(0), green)], curve=\"linear\"),\n\
+         ae.motion.material_keys(\"tint\", duo, color=[(s(0), green)], roughness=[(s(0), 0.0), (s(2), 1.0)], emission=[(s(0), 0.0), (s(2), 3.0)], bezier=(0.0, 0.0, 1.0, 1.0)))",
+    );
+    let r = r.unwrap_or_else(|| panic!("{out:?}"));
+    let (rest, f) = (r.rest_frame(), r.at(1.0));
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a}, not {b}");
+    // Halfway: the camera and its aim have shifted alike.
+    near(f.camera.target[0] - rest.camera.target[0], 0.1);
+    near(f.camera.eye[0] - rest.camera.eye[0], 0.1);
+    near(f.camera.lens, 0.075);
+    assert_eq!(f.camera.fstop, Some(2.0));
+    let sun = &f.lights[0];
+    near(sun.azimuth.0, std::f64::consts::FRAC_PI_4);
+    near(sun.elevation.0, 10f64.to_radians());
+    assert_eq!((sun.exposure, sun.kelvin), (-1.0, 3000.0));
+    let green = aes_ir::Rgb::from_rec709([0.0, 1.0, 0.0]);
+    near(f.environment.exposure, 0.5);
+    let aes_ir::Sky::Flat { color } = f.environment.sky else { panic!("a flat sky") };
+    // The program's own numbers are rounded.
+    assert!((color.0[1] - green.0[1]).abs() < 1e-6);
+    // The keys reach the group's members and nothing else.
+    assert_eq!(r.materials(&f, &id("a")), &r.shapes[&id("a")].materials[..]);
+    for ball in ["b", "c"] {
+        let m = &r.materials(&f, &id(ball))[0];
+        assert_eq!(m.base_color, color);
+        near(m.specular_roughness, 0.5);
+        near(m.emission_luminance, 1.5);
+    }
+}
+
+#[test]
+fn a_height_key_resizes_an_orthographic_frame() {
+    let clip = "ae.motion.camera_keys(\"zoom\", cam, height=[(s(0), cm(40)), (s(2), cm(20))], curve=\"linear\")";
+    let r = keyed(", ortho_height=cm(40)", clip).0.unwrap();
+    assert!((r.at(1.0).camera.half([100, 100])[1] - 0.15).abs() < 1e-9);
+}
+
+#[test]
+fn keys_with_nothing_to_drive_and_backward_beziers_are_refused() {
+    let ortho = ", ortho_height=cm(40)";
+    let cases = [
+        ("", "ae.motion.camera_keys(\"k\", cam, height=[(s(0), cm(40))])", "SLV008"),
+        (ortho, "ae.motion.camera_keys(\"k\", cam, lens=[(s(0), mm(50))])", "SLV008"),
+        ("", "ae.motion.sky_keys(\"k\", rotation=[(s(0), deg(5))])", "SLV008"),
+        ("", "ae.motion.camera_keys(\"k\", cam, lens=[(s(0), mm(0))])", "SLV006"),
+        ("", "ae.motion.sky_keys(\"k\", exposure=[(s(1), 0.0), (s(1), 1.0)])", "SLV006"),
+        ("", "ae.motion.sky_keys(\"k\", exposure=[(s(1), 0.0)], bezier=(1.2, 0.0, 0.5, 1.0))", "SLV009"),
+    ];
+    for (camera, clip, code) in cases {
+        let (r, out) = keyed(camera, clip);
+        assert!(r.is_none() && codes(&out) == [code], "{clip}: {out:?}");
+    }
+}
+
+#[test]
+fn a_duration_of_n_frames_has_n_frames() {
+    let ball =
+        compile("ball = ae.geo.sphere(\"ball\", cm(5))", "nodes=[ball], camera=ae.cam.shot(\"cam\", target=ball)");
+    let mut scene = run(&ball).0.unwrap();
+    for fps in [24, 25, 30, 50, 60] {
+        scene.scene.output.fps = fps;
+        for n in 1..1000u32 {
+            let exact = f64::from(n) / f64::from(fps);
+            for duration in [exact, (exact * 1e4).round() / 1e4] {
+                scene.duration = duration;
+                assert_eq!(scene.frames(), u64::from(n), "{duration} s at {fps}");
+            }
+            scene.duration = exact + 0.1 / f64::from(fps);
+            assert_eq!(scene.frames(), u64::from(n) + 1);
+        }
+    }
 }

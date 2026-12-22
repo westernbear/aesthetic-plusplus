@@ -1,7 +1,7 @@
 mod mock;
 
 use aes_assets::{Asset, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb};
-use aes_ir::Scene;
+use aes_ir::{Channel, ImageKey, Mapping, Material, Rgb, Scene, TexParam, Texture};
 use std::path::PathBuf;
 
 fn temp(name: &str) -> PathBuf {
@@ -60,20 +60,12 @@ fn a_pinned_file_that_changed_does_not_load() {
 }
 
 #[test]
-fn a_part_list_that_does_not_match_the_mesh_is_refused() {
-    let mut mesh = TriMesh::default();
-    tri(&mut mesh, 0.0, 0.0);
-    let mut reg = Registry::open(&temp("count")).unwrap();
-    reg.ingest("thing", &write_glb(&mesh), mesh_asset(&["a", "b"])).unwrap();
-    assert!(reg.mesh("thing").is_err());
-}
-
-#[test]
 fn ofl_is_for_fonts_only() {
     let mut reg = Registry::open(&temp("ofl")).unwrap();
     let asset = Asset { license: License::Ofl { credit: "x".into() }, ..mesh_asset(&[]) };
-    assert!(reg.ingest("thing", b"x", asset).is_err());
-    assert!(reg.entries.is_empty());
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    assert!(reg.ingest("thing", &write_glb(&mesh), asset).is_err());
 }
 
 #[test]
@@ -135,4 +127,209 @@ fn a_gltf_whose_nodes_loop_is_refused() {
     let gltf =
         r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[0]}]}"#;
     assert!(aes_assets::read_glb(gltf.as_bytes()).is_err());
+}
+
+#[test]
+fn a_glb_brings_its_materials_uvs_and_images() {
+    let mut reg = Registry::open(&temp("quads")).unwrap();
+    reg.ingest("quads", include_bytes!("../../../fixtures/meshes/quads.glb"), mesh_asset(&[])).unwrap();
+    let got = reg.mesh("quads").unwrap();
+    assert_eq!(got.faces, [0, 0, 1, 1]);
+    // The bottom left corner sits at the bottom of the image, whose v runs down.
+    assert_eq!((got.mesh.positions[0], got.mesh.uvs[0]), ([-1.05, -0.5, 0.0], [0.0, 1.0]));
+
+    let tex =
+        |param, image: &str, channel| Texture { param, image: ImageKey(image.into()), mapping: Mapping::Uv, channel };
+    let left = Material {
+        base_color: Rgb::from_rec709([1.0; 3]),
+        specular_roughness: 1.0,
+        emission_luminance: 1.0,
+        emission_color: Rgb([0.0; 3]),
+        textures: vec![tex(TexParam::BaseColor, "quads#0", Channel::R)],
+        ..Material::DEFAULT
+    };
+    let right = Material {
+        base_color: Rgb::from_rec709([0.5; 3]),
+        base_metalness: 1.0,
+        specular_roughness: 0.5,
+        emission_luminance: 1.0,
+        emission_color: Rgb::from_rec709([1.0; 3]),
+        textures: vec![
+            tex(TexParam::BaseColor, "quads#1", Channel::R),
+            tex(TexParam::GeometryOpacity, "quads#1", Channel::A),
+            tex(TexParam::BaseMetalness, "quads#0", Channel::B),
+            tex(TexParam::SpecularRoughness, "quads#0", Channel::G),
+            tex(TexParam::Normal, "quads#0", Channel::R),
+            tex(TexParam::Emission, "quads#1", Channel::R),
+        ],
+        ..Material::DEFAULT
+    };
+    assert_eq!(got.materials, [left, right]);
+
+    // Top left texel: red in the PNG, yellow in the JPEG.
+    for (key, want) in [("quads#0", [1.0, 0.0, 0.0, 1.0]), ("quads#1", [1.0, 1.0, 0.0, 1.0])] {
+        let image = reg.image(key).unwrap();
+        assert_eq!(image.dimensions(), (32, 32));
+        let px = image.get_pixel(0, 0).0;
+        assert!(px.iter().zip(want).all(|(a, b): (&f32, f32)| (a - b).abs() < 0.03), "{key}: {px:?}");
+    }
+    assert!(reg.image("quads#2").is_err());
+}
+
+#[test]
+fn check_accepts_an_image_inside_a_mesh_and_only_one_that_is_there() {
+    let golden = include_str!("../../../examples/golden/serum_reveal.json");
+    let mut scene = Scene::from_value(serde_json::from_str(golden).unwrap()).unwrap();
+    let mut reg = Registry::open(&temp("inside")).unwrap();
+    reg.ingest("quads", include_bytes!("../../../fixtures/meshes/quads.glb"), mesh_asset(&[])).unwrap();
+    let mut missing = |key: &str| {
+        scene.nodes[0].material = Some(Material {
+            textures: vec![Texture {
+                param: TexParam::BaseColor,
+                image: ImageKey(key.into()),
+                mapping: Mapping::Uv,
+                channel: Channel::R,
+            }],
+            ..Material::DEFAULT
+        });
+        reg.check(&scene).iter().any(|d| d.message.contains(key))
+    };
+    assert!(!missing("quads#1"));
+    assert!(missing("quads#2"));
+}
+
+fn image_asset() -> Asset {
+    Asset { kind: Kind::Image, license: License::Owned, source: "test".into(), parts: vec![] }
+}
+
+fn white(width: u32) -> Vec<u8> {
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::RgbaImage::from_pixel(width, 1, image::Rgba([255; 4]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn what_the_engine_could_not_load_is_refused_at_ingest() {
+    let mut reg = Registry::open(&temp("broken")).unwrap();
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    let two_parts = (write_glb(&mesh), mesh_asset(&["a", "b"]));
+    let hdr = |header: &str| (header.as_bytes().to_vec(), Asset { kind: Kind::Hdri, ..image_asset() });
+    let cases = [
+        ("not an image", (b"junk".to_vec(), image_asset())),
+        ("too wide to load", (white(8193), image_asset())),
+        ("not a glTF", (b"junk".to_vec(), mesh_asset(&[]))),
+        ("parts it does not have", two_parts),
+        ("not a font", (b"junk".to_vec(), Asset { kind: Kind::Font, ..image_asset() })),
+        ("an HDRI without pixels", hdr("#?RADIANCE\n\n-Y 1 +X 1\n")),
+        ("an HDRI of 2^64 pixels", hdr("#?RADIANCE\n\n-Y 4294967296 +X 4294967296\n")),
+    ];
+    for (what, (bytes, asset)) in cases {
+        assert!(reg.ingest("x", &bytes, asset).is_err(), "{what}");
+    }
+    assert!(reg.entries.is_empty());
+    reg.ingest("x", &white(2), image_asset()).unwrap();
+}
+
+#[test]
+fn the_first_registry_with_a_key_wins_and_ingest_writes_only_there() {
+    let (project, shared) = (temp("project"), temp("shared"));
+    let mut both = Registry::open(&shared).unwrap();
+    both.ingest("logo", &white(1), image_asset()).unwrap();
+    both.ingest("sky", &white(2), image_asset()).unwrap();
+    Registry::open(&project).unwrap().ingest("logo", &white(3), image_asset()).unwrap();
+    let mut layered = Registry::layered(&[project.clone(), shared]).unwrap();
+    let width = |r: &Registry, key: &str| r.image(key).unwrap().width();
+    assert_eq!((width(&layered, "logo"), width(&layered, "sky")), (3, 2));
+    layered.ingest("icon", &white(4), image_asset()).unwrap();
+    assert_eq!(width(&layered, "icon"), 4);
+    let own: Vec<String> = Registry::open(&project).unwrap().entries.into_keys().collect();
+    assert_eq!(own, ["icon", "logo"]);
+}
+
+/// A triangle as glTF, changed by `edit`: accessors 0 positions, 1 normals, 2 indices, 3 UVs,
+/// each on the buffer view of its number, and 4 with data for one of its many values.
+fn triangle(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    use base64::Engine;
+    let floats: [f32; 24] =
+        [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.];
+    let mut bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+    bytes.extend([0, 0, 1, 0, 2, 0, 0, 0]);
+    let uri =
+        format!("data:application/octet-stream;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+    let mut j = serde_json::json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 3}, "indices": 2}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"componentType": 5123, "count": 1u64 << 40, "type": "SCALAR", "sparse":
+                {"count": 1, "indices": {"bufferView": 2, "componentType": 5123}, "values": {"bufferView": 2}}},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 6}, {"buffer": 0, "byteOffset": 72, "byteLength": 24},
+        ],
+        "buffers": [{"uri": uri, "byteLength": bytes.len()}],
+    });
+    edit(&mut j);
+    serde_json::to_vec(&j).unwrap()
+}
+
+#[test]
+fn a_mesh_whose_data_does_not_fit_is_refused() {
+    let read = |path: &str, value: serde_json::Value| {
+        let file = triangle(|j| {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            j.pointer_mut(parent).unwrap()[key] = value;
+        });
+        std::panic::catch_unwind(|| aes_assets::read_glb(&file).map(|m| m.triangles.len()))
+    };
+    let asset = serde_json::json!({"version": "2.0"});
+    assert_eq!(read("/asset", asset).unwrap().unwrap(), 1);
+    let sparse = serde_json::json!({"count": 9, "indices": {"bufferView": 2, "componentType": 5123}, "values": {"bufferView": 1}});
+    for (path, value) in [
+        ("/meshes/0/primitives/0/indices", 4.into()),
+        ("/accessors/0/count", 0.into()),
+        ("/accessors/0/byteOffset", (u64::MAX - 9).into()),
+        ("/accessors/0/sparse", sparse),
+        ("/accessors/1/count", 1.into()),
+        ("/accessors/1/type", "VEC2".into()),
+        ("/accessors/2/count", 0.into()),
+        ("/accessors/2/count", (1u64 << 40).into()),
+        ("/accessors/2/componentType", 5126.into()),
+        ("/accessors/2/componentType", 5120.into()),
+        ("/accessors/3/count", 1.into()),
+        ("/accessors/3/type", "VEC3".into()),
+        ("/accessors/3/componentType", 5125.into()),
+        ("/bufferViews/0/byteStride", 4.into()),
+        ("/bufferViews/0/byteLength", 1_000_000_000.into()),
+        ("/bufferViews/0/byteOffset", (u64::MAX - 9).into()),
+        ("/bufferViews/1/byteLength", 12.into()),
+        ("/bufferViews/3/byteLength", 8.into()),
+        ("/nodes/0/scale", serde_json::json!([1e39, 1, 1])),
+    ] {
+        let got = read(path, value.clone());
+        assert!(matches!(got, Ok(Err(_))), "{path} = {value}: {got:?}");
+    }
+}
+
+#[test]
+fn processes_can_fill_one_registry_at_once() {
+    let root = temp("together");
+    std::thread::scope(|s| {
+        for n in 0..16 {
+            let root = &root;
+            s.spawn(move || {
+                Registry::open(root).unwrap().ingest(&format!("i{n}"), &white(n + 1), image_asset()).unwrap()
+            });
+        }
+    });
+    let reg = Registry::open(&root).unwrap();
+    assert_eq!(reg.entries.len(), 16);
+    assert!((0..16).all(|n| reg.image(&format!("i{n}")).is_ok()));
 }

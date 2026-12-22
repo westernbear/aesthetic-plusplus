@@ -6,7 +6,7 @@ use aes_geom::{add, conj, cross, dot, from_axes, length, mul, normalize, rotate,
 use aes_ir::{
     Angle, Camera, Clip, Curve, Diagnostic, Driver, Duration, Environment, FactorKey, Grade, IR_VERSION, Length, Light,
     LightKind, Look, Material, MeshKey, NEUTRAL_KELVIN, Node, NodeId, NodeKind, Output, Placement, PositionKey,
-    Provenance, Rgb, RotationKey, SENSOR, Scene, Sky, Tonemap,
+    Projection, Provenance, Rgb, RotationKey, SENSOR, Scene, Sky, Tonemap,
 };
 use gltf::animation::util::ReadOutputs;
 use gltf::animation::{Interpolation, Property};
@@ -76,10 +76,11 @@ impl BlenderBpy {
         // writes through a folder or a link someone else made.
         let name = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), child.id());
         let dir = std::env::temp_dir().join(format!("aes-bpy-{name:016x}"));
-        let mut folder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-        folder.create(&dir)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+        // Windows keeps each user's temporary folder to that user.
+        #[cfg(not(unix))]
+        std::fs::create_dir(&dir)?;
         Ok(Self { child, stdin, replies, blender: blender.to_owned(), dir, names: BTreeMap::new() })
     }
 
@@ -531,6 +532,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         azimuth: Some(Angle(az)),
         elevation: Some(Angle(el)),
         distance: Some(Length(distance)),
+        projection: Projection::Perspective,
     };
 
     // Lights, around the aim point from the camera's rest direction.
@@ -590,7 +592,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         let at = |f: usize| Duration((f - a) as f64 * dt);
         let varies = |differ: &dyn Fn(&Pose, &Pose) -> bool| run.windows(2).any(|w| differ(&w[0], &w[1]));
         let position = if varies(&|p, q| length(sub(p.t, q.t)) > STILL) {
-            (a..=b).map(|f| PositionKey { t: at(f), value: sub(poses[f].t, r.t).map(Length) }).collect()
+            (a..=b).map(|f| PositionKey { t: at(f), value: sub(poses[f].t, r.t).map(Length), bezier: None }).collect()
         } else {
             vec![]
         };
@@ -601,14 +603,14 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
                     let e = to_euler(mul(conj(r.q), poses[f].q));
                     let e = last.map_or(e, |l| [0, 1, 2].map(|c| unwrap(l[c], e[c])));
                     last = Some(e);
-                    RotationKey { t: at(f), value: e.map(Angle) }
+                    RotationKey { t: at(f), value: e.map(Angle), bezier: None }
                 })
                 .collect()
         } else {
             vec![]
         };
         let scale = if varies(&|p, q| (p.k - q.k).abs() > STILL) {
-            (a..=b).map(|f| FactorKey { t: at(f), value: poses[f].k / r.k }).collect()
+            (a..=b).map(|f| FactorKey { t: at(f), value: poses[f].k / r.k, bezier: None }).collect()
         } else {
             vec![]
         };
@@ -707,7 +709,7 @@ type Parts = (NodeId, Vec<(NodeId, MeshKey, Material)>);
 fn tree(i: usize, parts: &[Parts], children: &[Vec<usize>], poses: &[Vec<Pose>], rest: usize) -> Node {
     let asset = |(id, key, material): &(NodeId, MeshKey, Material)| Node {
         id: id.clone(),
-        kind: NodeKind::Asset { key: key.clone(), height: None, parts: vec![], solidify: false },
+        kind: NodeKind::Asset { key: key.clone(), height: None, parts: vec![], solidify: false, file_materials: false },
         material: Some(material.clone()),
         placement: None,
         bevel: None,
@@ -866,6 +868,7 @@ fn primitive(prim: &gltf::Primitive, blob: Option<&[u8]>) -> Option<TriMesh> {
         positions,
         normals,
         triangles,
+        ..Default::default()
     })
 }
 
@@ -883,6 +886,7 @@ fn ingest(mesh: &TriMesh, bake: &Affine, blender: &str, assets: &mut Registry) -
         normals: mesh.normals.iter().map(|n| normal(*n)).collect(),
         triangles: mesh.triangles.iter().map(|t| if mirrored { [t[0], t[2], t[1]] } else { *t }).collect(),
         parts: mesh.parts.clone(),
+        ..Default::default()
     };
     let bytes = aes_assets::write_glb(&baked);
     let key = format!("bpy_{}", &blake3::hash(&bytes).to_hex()[..16]);

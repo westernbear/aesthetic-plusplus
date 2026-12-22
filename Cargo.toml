@@ -46,6 +46,8 @@ anthropic = { version = "0.3", default-features = false, features = ["rustls"] }
 tokio = { version = "1", features = ["rt"] }
 base64 = "0.22"
 png = "0.18"
+# What texture files come in; `png` above only writes frames.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 half = "2"
 naga = { version = "31", features = ["wgsl-in"] }
 oidn = "2.5"

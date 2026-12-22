@@ -11,21 +11,27 @@ const FUZZ_ALBEDO: f32 = 0.25;
 
 struct Node { lo: vec3f, first: u32, hi: vec3f, count: u32 }
 struct Tri { i: vec4u }
+// w holds the UV: u in p, v in n.
 struct Vert { p: vec4f, n: vec4f }
 struct Instance { open: array<vec4f, 3>, close: array<vec4f, 3>, root: u32, op0: f32, op1: f32, pad: u32 }
 struct Material { v: array<vec4f, 12>, tex: array<vec4i, 2> }
-struct Texture { offset: u32, w: u32, h: u32, scale: f32 }
+struct Texture { offset: u32, w: u32, h: u32, scale: f32, uv: u32, channel: u32, pad: vec2u }
 // Area: a = center, b and c = the full edges, d = normal (w = area), a.w = 0.
 // Sun: a.w = 1, d = toward the sun (w = cosine of the half angle).
 struct Light { a: vec4f, b: vec4f, c: vec4f, d: vec4f, radiance: vec4f }
+// w: the aperture's radius, half the frame's width, half its height, the distance in focus.
 struct Camera { eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f }
 struct Params {
     cam: array<Camera, 2>,
     size: vec2u, pass_: u32, seed: u32,
-    tan: vec2f, aperture: f32, focus: f32,
+    // What the sky's texels are times.
+    sky: vec4f,
     env_size: vec2u, env_rotation: f32, env_visible: u32,
     // instances, lights, bounces, 1 when the environment gives light
     counts: vec4u,
+    // where the instances' hierarchy starts in nodes; whether rays run parallel; the images
+    // accumulated: color, then for a denoiser albedo and normal
+    top: u32, orthographic: u32, layers: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -99,36 +105,49 @@ fn safe_inv(d: vec3f) -> vec3f {
     return 1.0 / select(d, s * 1e-20, abs(d) < vec3f(1e-20));
 }
 
+// The hierarchy over instances and each instance's own are one tree: a leaf of the first
+// leads into the root of the second, with the ray taken into the instance's frame.
 fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
     var best = Hit(tmax, NONE, 0u, 0.0, 0.0);
-    for (var k = 0u; k < params.counts.x; k++) {
-        let xf = xf_at(k, tau);
-        let im = inv3(xf.m);
-        let oo = im * (o - xf.t);
-        let od = im * d;
-        let inv = safe_inv(od);
-        var stack: array<u32, 64>;
-        stack[0] = instances[k].root;
-        var sp = 1u;
-        while sp > 0u {
-            sp -= 1u;
-            let n = nodes[stack[sp]];
-            if n.count == 0u {
-                let ta = box_t(nodes[n.first], oo, inv, best.t);
-                let tb = box_t(nodes[n.first + 1u], oo, inv, best.t);
-                // Push the far child first so the near one is visited next.
-                let near = select(n.first + 1u, n.first, ta <= tb);
-                let far = select(n.first, n.first + 1u, ta <= tb);
-                if max(ta, tb) < INF && sp < 63u {
-                    stack[sp] = far;
-                    sp += 1u;
-                }
-                if min(ta, tb) < INF && sp < 63u {
-                    stack[sp] = near;
-                    sp += 1u;
-                }
+    if params.counts.x == 0u {
+        return best;
+    }
+    let world_inv = safe_inv(d);
+    var oo = o;
+    var od = d;
+    var inv = world_inv;
+    // The instance the ray is in, and the stack's height outside it.
+    var k = NONE;
+    var outside = 0u;
+    // What to visit after `at`. Direct3D's FXC drops one of several writes to it in this loop, so
+    // there is only one.
+    var stack: array<u32, 64>;
+    var sp = 0u;
+    var at = params.top;
+    loop {
+        let n = nodes[at];
+        if n.count == 0u {
+            let ta = box_t(nodes[n.first], oo, inv, best.t);
+            let tb = box_t(nodes[n.first + 1u], oo, inv, best.t);
+            if max(ta, tb) < INF && sp < 64u {
+                stack[sp] = select(n.first, n.first + 1u, ta <= tb);
+                sp += 1u;
+            }
+            if min(ta, tb) < INF {
+                at = select(n.first + 1u, n.first, ta <= tb);
                 continue;
             }
+        } else if k == NONE {
+            k = n.first;
+            outside = sp;
+            let xf = xf_at(k, tau);
+            let im = inv3(xf.m);
+            oo = im * (o - xf.t);
+            od = im * d;
+            inv = safe_inv(od);
+            at = instances[k].root;
+            continue;
+        } else {
             for (var i = n.first; i < n.first + n.count; i++) {
                 let tri = tris[i].i;
                 let p0 = verts[tri.x].p.xyz;
@@ -150,13 +169,27 @@ fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
                 }
             }
         }
+        if sp == 0u {
+            break;
+        }
+        if k != NONE && sp == outside {
+            k = NONE;
+            oo = o;
+            od = d;
+            inv = world_inv;
+        }
+        sp -= 1u;
+        at = stack[sp];
     }
     return best;
 }
 
 // ---- Surfaces and materials ------------------------------------------------------------
 
-struct Surface { p: vec3f, ng: vec3f, n: vec3f, t: vec3f, obj: vec3f, objn: vec3f, mat: u32, front: bool, opacity: f32 }
+struct Surface {
+    p: vec3f, ng: vec3f, n: vec3f, t: vec3f, obj: vec3f, objn: vec3f, uv: vec2f,
+    mat: u32, front: bool, opacity: f32,
+}
 
 fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     let xf = xf_at(h.inst, tau);
@@ -167,6 +200,7 @@ fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     let w = 1.0 - h.u - h.v;
     let obj = a.p.xyz * w + b.p.xyz * h.u + c.p.xyz * h.v;
     let objn = normalize(a.n.xyz * w + b.n.xyz * h.u + c.n.xyz * h.v);
+    let uv = vec2f(a.p.w, a.n.w) * w + vec2f(b.p.w, b.n.w) * h.u + vec2f(c.p.w, c.n.w) * h.v;
     let nm = transpose(inv3(xf.m));
     var ng = normalize(nm * cross(b.p.xyz - a.p.xyz, c.p.xyz - a.p.xyz));
     var n = normalize(nm * objn);
@@ -185,14 +219,25 @@ fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     }
     let t = normalize(up - n * dot(n, up));
     let inst = instances[h.inst];
-    return Surface(o + d * h.t, ng, n, t, obj, objn, tri.w, front, mix(inst.op0, inst.op1, tau));
+    return Surface(o + d * h.t, ng, n, t, obj, objn, uv, tri.w, front, mix(inst.op0, inst.op1, tau));
 }
 
+// Repeats past its edges; `uv` runs right and down the image.
 fn texel(tx: Texture, uv: vec2f) -> vec4f {
-    let f = fract(uv);
-    let x = min(u32(f.x * f32(tx.w)), tx.w - 1u);
-    let y = min(u32((1.0 - f.y) * f32(tx.h)), tx.h - 1u);
-    let q = texels[tx.offset + y * tx.w + x];
+    let size = vec2f(f32(tx.w), f32(tx.h));
+    let p = fract(uv) * size - 0.5;
+    let f = fract(p);
+    let lo = vec2u((floor(p) + size) % size);
+    let hi = vec2u((floor(p) + 1.0) % size);
+    return mix(
+        mix(load(tx, lo.x, lo.y), load(tx, hi.x, lo.y), f.x),
+        mix(load(tx, lo.x, hi.y), load(tx, hi.x, hi.y), f.x),
+        f.y,
+    );
+}
+
+fn load(tx: Texture, x: u32, y: u32) -> vec4f {
+    let q = texels[tx.offset + min(y, tx.h - 1u) * tx.w + min(x, tx.w - 1u)];
     return vec4f(unpack2x16float(q.x), unpack2x16float(q.y));
 }
 
@@ -201,27 +246,66 @@ fn blend(n: vec3f) -> vec3f {
     return w / (w.x + w.y + w.z);
 }
 
-// Box-projected in object space, `scale` repeats a meter.
-fn sample_tex(k: i32, s: Surface) -> vec4f {
-    let tx = textures[k];
-    let p = s.obj * tx.scale;
-    let w = blend(s.objn);
-    return w.x * texel(tx, p.zy) + w.y * texel(tx, p.xz) + w.z * texel(tx, p.xy);
+// The image seen along each object axis, `scale` repeats a meter, upright.
+fn project(tx: Texture, obj: vec3f) -> array<vec4f, 3> {
+    let p = obj * tx.scale;
+    return array(
+        texel(tx, vec2f(p.z, -p.y)), texel(tx, vec2f(p.x, -p.z)), texel(tx, vec2f(p.x, -p.y)),
+    );
 }
 
-// Tangent-space (OpenGL) normal map, per projection axis.
-fn sample_normal(k: i32, s: Surface) -> vec3f {
+fn sample_tex(k: i32, s: Surface) -> vec4f {
     let tx = textures[k];
-    let p = s.obj * tx.scale;
+    if tx.uv == 1u {
+        return texel(tx, s.uv);
+    }
+    let t = project(tx, s.obj);
     let w = blend(s.objn);
-    let sg = sign(s.objn);
-    let nx = texel(tx, p.zy).xyz * 2.0 - 1.0;
-    let ny = texel(tx, p.xz).xyz * 2.0 - 1.0;
-    let nz = texel(tx, p.xy).xyz * 2.0 - 1.0;
-    let ax = vec3f(sg.x * nx.z, nx.y, nx.x);
-    let ay = vec3f(ny.x, sg.y * ny.z, ny.y);
-    let az = vec3f(nz.x, nz.y, sg.z * nz.z);
-    return normalize(w.x * ax + w.y * ay + w.z * az);
+    return w.x * t[0] + w.y * t[1] + w.z * t[2];
+}
+
+fn sample_one(k: i32, s: Surface) -> f32 {
+    return sample_tex(k, s)[textures[k].channel];
+}
+
+// The world normal an OpenGL normal map gives: green points up the image.
+fn sample_normal(k: i32, s: Surface, h: Hit, tau: f32) -> vec3f {
+    let tx = textures[k];
+    let xf = xf_at(h.inst, tau);
+    let side = select(-1.0, 1.0, s.front);
+    if tx.uv == 0u {
+        // Each projection tilts the surface's own normal, so a flat map leaves it alone.
+        let t = project(tx, s.obj);
+        let w = blend(s.objn);
+        let x = t[0].xyz * 2.0 - 1.0;
+        let y = t[1].xyz * 2.0 - 1.0;
+        let z = t[2].xyz * 2.0 - 1.0;
+        let n = s.objn;
+        let m = w.x * vec3f(x.z * n.x, x.y + n.y, x.x + n.z)
+            + w.y * vec3f(y.x + n.x, y.z * n.y, y.y + n.z)
+            + w.z * vec3f(z.x + n.x, z.y + n.y, z.z * n.z);
+        return normalize(transpose(inv3(xf.m)) * m) * side;
+    }
+    let tri = tris[h.tri].i;
+    let a = verts[tri.x];
+    let b = verts[tri.y];
+    let c = verts[tri.z];
+    let e1 = b.p.xyz - a.p.xyz;
+    let e2 = c.p.xyz - a.p.xyz;
+    let d1 = vec2f(b.p.w - a.p.w, b.n.w - a.n.w);
+    let d2 = vec2f(c.p.w - a.p.w, c.n.w - a.n.w);
+    let det = d1.x * d2.y - d2.x * d1.y;
+    if abs(det) < 1e-12 {
+        return s.n;
+    }
+    // Right and up the image, along the surface. v runs down.
+    let n = s.n * side;
+    let right = xf.m * (e1 * d2.y - e2 * d1.y) * sign(det);
+    let up = xf.m * (e1 * d2.x - e2 * d1.x) * sign(det);
+    let m = texel(tx, s.uv).xyz * 2.0 - 1.0;
+    let flat_right = normalize(right - n * dot(n, right));
+    let flat_up = normalize(up - n * dot(n, up));
+    return normalize(flat_right * m.x + flat_up * m.y + n * m.z) * side;
 }
 
 struct M {
@@ -249,11 +333,13 @@ fn material(s: Surface) -> M {
     var rough = v[2].z;
     var coat_rough = v[8].x;
     var opacity = v[9].w;
-    if tex[0].x >= 0 { base = sample_tex(tex[0].x, s).xyz * v[0].w; }
-    if tex[0].y >= 0 { metal = sample_tex(tex[0].y, s).x; }
-    if tex[0].z >= 0 { rough = sample_tex(tex[0].z, s).x; }
-    if tex[0].w >= 0 { coat_rough = sample_tex(tex[0].w, s).x; }
-    if tex[1].x >= 0 { opacity = sample_tex(tex[1].x, s).x; }
+    var emission = v[9].xyz;
+    if tex[0].x >= 0 { base *= sample_tex(tex[0].x, s).xyz; }
+    if tex[0].y >= 0 { metal *= sample_one(tex[0].y, s); }
+    if tex[0].z >= 0 { rough *= sample_one(tex[0].z, s); }
+    if tex[0].w >= 0 { coat_rough *= sample_one(tex[0].w, s); }
+    if tex[1].x >= 0 { opacity *= sample_one(tex[1].x, s); }
+    if tex[1].z >= 0 { emission *= sample_tex(tex[1].z, s).xyz; }
     return M(
         base, metal, v[2].y,
         v[1].w, v[1].xyz, alphas(rough, v[2].w), v[4].x,
@@ -261,7 +347,7 @@ fn material(s: Surface) -> M {
         v[5].w, v[5].xyz,
         v[6].w, v[6].xyz, v[11].x,
         v[7].w, v[7].xyz, alphas(coat_rough, v[8].y), v[8].z,
-        v[9].xyz, opacity,
+        emission, opacity,
         v[10].x, v[10].y, v[10].z, v[10].w > 0.5,
     );
 }
@@ -493,7 +579,7 @@ fn env_cell(uv: vec2f) -> vec2u {
 fn env_radiance(d: vec3f) -> vec3f {
     let c = env_cell(env_uv(d));
     let q = env[c.y * params.env_size.x + c.x];
-    return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)).xyz;
+    return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)).xyz * params.sky.xyz;
 }
 
 fn cdf_step(i: u32, start: u32) -> f32 {
@@ -553,6 +639,9 @@ fn frame_of(n: vec3f) -> mat3x3f {
 
 fn sample_light(p: vec3f) -> LightSample {
     let n = params.counts.y + params.counts.w;
+    if n == 0u {
+        return LightSample(vec3f(0.0), INF, vec3f(0.0), 0.0);
+    }
     let k = min(u32(rand() * f32(n)), n - 1u);
     if k == params.counts.y {
         let d = env_sample();
@@ -648,10 +737,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let fwd = normalize(mix(c0.fwd.xyz, c1.fwd.xyz, tau));
     var o = mix(c0.eye.xyz, c1.eye.xyz, tau);
     let px = (vec2f(gid.xy) + vec2f(rand(), rand())) / vec2f(size);
-    var d = normalize(fwd + right * (2.0 * px.x - 1.0) * params.tan.x + up * (1.0 - 2.0 * px.y) * params.tan.y);
-    if params.aperture > 0.0 {
-        let focus = o + d * (params.focus / dot(d, fwd));
-        let r = params.aperture * sqrt(rand());
+    let across = right * (2.0 * px.x - 1.0) * mix(c0.right.w, c1.right.w, tau)
+        + up * (1.0 - 2.0 * px.y) * mix(c0.up.w, c1.up.w, tau);
+    let aperture = mix(c0.eye.w, c1.eye.w, tau);
+    var d = fwd;
+    if params.orthographic == 1u {
+        o += across;
+    } else {
+        d = normalize(fwd + across);
+    }
+    if aperture > 0.0 {
+        let focus = o + d * (mix(c0.fwd.w, c1.fwd.w, tau) / dot(d, fwd));
+        let r = aperture * sqrt(rand());
         let phi = 2.0 * PI * rand();
         o += (right * cos(phi) + up * sin(phi)) * r;
         d = normalize(focus - o);
@@ -715,11 +812,15 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
         var n = s.n;
         if materials[s.mat].tex[1].y >= 0 {
-            let tn = sample_normal(materials[s.mat].tex[1].y, s);
-            let base = mat3x3f(s.t, cross(s.n, s.t), s.n) * tn;
-            if dot(base, -d) > 0.0 {
-                n = normalize(base);
+            let mapped = sample_normal(materials[s.mat].tex[1].y, s, h, tau);
+            if dot(mapped, -d) > 0.0 {
+                n = mapped;
             }
+        }
+        if params.layers > 1u && bounces == 1u {
+            let layer = size.x * size.y;
+            accum[layer + pix] += vec4f(mix(m.base, vec3f(1.0), m.trans_w), 0.0);
+            accum[2u * layer + pix] += vec4f(n, 0.0);
         }
         let tt = normalize(s.t - n * dot(n, s.t));
         let frame = mat3x3f(tt, cross(n, tt), n);
@@ -730,9 +831,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         if m.trans_w > 0.0 && m.disp > 0.0 && !m.thin {
             if hero < 0 {
                 hero = i32(min(u32(rand() * 3.0), 2u));
-                var one = vec3f(0.0);
-                one[hero] = 3.0;
-                through *= one;
+                // Not `one[hero] = 3.0`: Direct3D's FXC writes no vector at a runtime index in a loop.
+                through *= select(vec3f(0.0), vec3f(3.0), vec3i(0, 1, 2) == vec3i(hero));
             }
             var um = array<f32, 3>(0.630, 0.532, 0.465);
             ior = cauchy(m.ior, m.abbe / m.disp, um[hero]);

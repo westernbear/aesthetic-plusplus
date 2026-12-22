@@ -3,8 +3,8 @@
 use crate::physics::{bounds, colliders, near, overlap};
 use crate::{CAMERA_INSIDE, CAMERA_SPEED, JERK, OVERSHOOT, PATH_COLLISION, PREDICATE, Predicate, finding};
 use aes_geom::{add, dot, length, scale, sub};
-use aes_ir::{Diagnostic, NodeId};
-use aes_scene::{Frame, Resolved, drive};
+use aes_ir::{Diagnostic, NodeId, Projection};
+use aes_scene::{CameraPose, Frame, Resolved, drive};
 use std::collections::HashSet;
 
 /// Most a driver may run past its end.
@@ -45,7 +45,7 @@ pub(crate) fn check(
         }
     }
     let fps = f64::from(scene.scene.output.fps);
-    let count = (scene.duration * fps).ceil() as usize;
+    let count = scene.frames() as usize;
     let frames: Vec<Frame> = (0..=count).map(|i| scene.at(i as f64 / fps)).collect();
     // Positions now and an instant later, from one frame before the shot starts.
     let instants: Vec<(Frame, Frame)> = (0..=count + 1)
@@ -73,13 +73,17 @@ pub(crate) fn check(
         let msg = format!("the camera changes speed abruptly at {t:.2} s");
         out.push(finding(&JERK, camera, msg, "a smooth start and stop", format!("a jump at {t:.2} s")));
     }
-    let hfov = 2.0 * (aes_ir::SENSOR / (2.0 * scene.rest_camera.lens)).atan();
+    let distance = |c: &CameraPose| length(sub(c.target, c.eye));
+    // Half the frame's width at the target, in meters.
+    let half = |c: &CameraPose| {
+        let [w, _] = c.half(scene.scene.output.resolution);
+        if c.projection == Projection::Perspective { w * distance(c) } else { w }
+    };
     let mut worst = (0.0, 0.0);
     for (i, w) in frames.windows(2).enumerate() {
         let (a, b) = (&w[0].camera, &w[1].camera);
-        let turn = dot(a.forward(), b.forward()).clamp(-1.0, 1.0).acos() / hfov;
-        let (da, db) = (length(sub(a.target, a.eye)), length(sub(b.target, b.eye)));
-        let sweep = turn.max((db - da).abs() / da);
+        let turn = dot(a.forward(), b.forward()).clamp(-1.0, 1.0).acos() / (2.0 * (half(a) / distance(a)).atan());
+        let sweep = turn.max((half(b) - half(a)).abs() / half(a));
         if sweep > worst.0 {
             worst = (sweep, (i + 1) as f64 / fps);
         }

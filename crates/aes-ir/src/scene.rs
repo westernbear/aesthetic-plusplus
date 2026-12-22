@@ -205,6 +205,9 @@ pub enum NodeKind {
         parts: Vec<PartMaterial>,
         /// Try to repair into a Solid; failure is an error, not a silent fallback.
         solidify: bool,
+        /// Draw faces that neither `parts` nor the node's own material covers with the mesh
+        /// file's materials and textures, not the container's material.
+        file_materials: bool,
     },
     /// Container; children share its material, and those without a support of their own its
     /// placement and motion.
@@ -256,6 +259,17 @@ pub struct Camera {
     pub azimuth: Option<Angle>,
     pub elevation: Option<Angle>,
     pub distance: Option<Length>,
+    pub projection: Projection,
+}
+
+#[dsl]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Projection {
+    /// Seen through `Look.lens`.
+    Perspective,
+    /// Parallel rays through a frame `height` tall, everything in focus; the lens and f-stop
+    /// do nothing. What lies behind the camera is still not seen.
+    Orthographic { height: Length },
 }
 
 #[dsl]

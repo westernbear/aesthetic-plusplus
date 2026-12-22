@@ -3,14 +3,23 @@
 //! ingested like any other file, so a scene never depends on a remote service after ingest.
 
 use aes_ir::schema::{Dsl, Shape, Ty, TypeDef};
-use aes_ir::{Diagnostic, FontKey, HdriKey, ImageKey, Material, MeshKey, NodeKind, Rgb, Scene};
+use aes_ir::{
+    Channel, Diagnostic, FontKey, HdriKey, ImageKey, Mapping, Material, MeshKey, NodeKind, Rgb, Scene, TexParam,
+    Texture,
+};
 use base64::Engine as _;
+use gltf::Semantic;
+use gltf::accessor::{DataType, Dimensions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+mod hdr;
+
+pub use hdr::Hdr;
 
 aes_ir::codes! {
     UNKNOWN_ASSET = "AST001" Error "No asset, HDRI, font or image of this kind has this key"
@@ -31,6 +40,8 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum License {
+    /// A file its owner brought, for their own scenes.
+    Owned,
     Cc0,
     CcBy {
         credit: String,
@@ -75,33 +86,72 @@ pub struct Asset {
 pub struct TriMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// One a position, v running down the image as in glTF; empty when the mesh has none.
+    pub uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u32; 3]>,
     /// Per triangle: index into the asset's part names, or into `Shape.materials` once built.
     pub parts: Vec<u32>,
 }
 
-/// A registry mesh with its part names, in the order `mesh.parts` numbers them.
+/// Most pixels a side of an image, 1 GiB once decoded.
+const IMAGE_SIDE: u32 = 8192;
+
+/// A registry mesh with its part names, in the order `mesh.parts` numbers them, and the
+/// materials its file gives it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Imported {
     pub mesh: TriMesh,
     pub parts: Vec<String>,
+    /// Their images are `<mesh key>#<number in the file>`.
+    pub materials: Vec<Material>,
+    /// Per triangle: index into `materials`.
+    pub faces: Vec<u32>,
 }
 
-/// `registry.json` plus the files it names.
+/// `registry.json` plus the files it names, or several of them as one.
 pub struct Registry {
-    pub root: PathBuf,
+    /// Assets are ingested into the first.
+    roots: Vec<PathBuf>,
     pub entries: BTreeMap<String, Entry>,
 }
 
+/// A root without `registry.json` is an empty registry.
+fn listed(root: &Path) -> io::Result<BTreeMap<String, Entry>> {
+    match fs::read(root.join(REGISTRY)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
 impl Registry {
-    /// A root without `registry.json` is an empty registry.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let entries = match fs::read(root.join(REGISTRY)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e),
+        Self::layered(&[root.to_owned()])
+    }
+
+    /// Several registries read as one; the first that has a key wins.
+    pub fn layered(roots: &[PathBuf]) -> io::Result<Self> {
+        let mut entries = BTreeMap::new();
+        for root in roots.iter().rev() {
+            entries.extend(listed(root)?);
+        }
+        Ok(Self { roots: roots.to_vec(), entries })
+    }
+
+    /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.
+    /// A side is at most `IMAGE_SIDE`: a small file may claim any size.
+    pub fn image(&self, key: &str) -> io::Result<image::Rgba32FImage> {
+        let bytes = match key.rsplit_once('#') {
+            Some((mesh, n)) if !self.entries.contains_key(key) => {
+                embedded(&self.file(mesh, Kind::Mesh)?, n.parse().map_err(invalid)?)?
+            }
+            _ => self.file(key, Kind::Image)?,
         };
-        Ok(Self { root: root.to_owned(), entries })
+        Ok(decode(&bytes)?.into_rgba32f())
+    }
+
+    pub fn hdri(&self, key: &str) -> io::Result<Hdr> {
+        hdr::decode(&self.file(key, Kind::Hdri)?)
     }
 
     /// The pinned bytes of `key`, which must be an asset of `kind`. A hash mismatch is an
@@ -111,7 +161,8 @@ impl Registry {
             self.entries.get(key).filter(|e| e.asset.kind == kind).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("the registry has no {kind:?} `{key}`"))
             })?;
-        let bytes = fs::read(self.root.join(&entry.hash))?;
+        let paths: Vec<PathBuf> = self.roots.iter().map(|r| r.join(&entry.hash)).collect();
+        let bytes = fs::read(paths.iter().find(|p| p.exists()).unwrap_or(&paths[0]))?;
         let actual = blake3::hash(&bytes).to_hex();
         if actual.as_str() != entry.hash {
             return Err(invalid(format!("`{key}` is pinned to {} but its file hashes to {actual}", entry.hash)));
@@ -123,14 +174,7 @@ impl Registry {
     /// Components are connected through shared vertex positions and numbered by their lowest
     /// vertex index, so part numbers are stable.
     pub fn mesh(&self, key: &str) -> io::Result<Imported> {
-        let mesh = read_glb(&self.file(key, Kind::Mesh)?)?;
-        let parts = self.entries[key].asset.parts.clone();
-        let found = mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
-        if !parts.is_empty() && parts.len() != found {
-            let msg = format!("`{key}` names {} parts but its mesh has {found} connected components", parts.len());
-            return Err(invalid(msg));
-        }
-        Ok(Imported { mesh, parts })
+        named(&self.file(key, Kind::Mesh)?, key, &self.entries[key].asset.parts)
     }
 
     /// Every registry key `scene` names exists as the right kind (`AST001`), and every part
@@ -196,7 +240,8 @@ impl Registry {
         let (Some(&(_, kind)), Some(key)) = (kinds.iter().find(|(d, _)| std::ptr::eq(*d, def)), v.as_str()) else {
             return;
         };
-        let found = self.entries.get(key).map(|e| e.asset.kind);
+        let inside = || (kind == Kind::Image && self.image(key).is_ok()).then_some(kind);
+        let found = self.entries.get(key).map(|e| e.asset.kind).or_else(inside);
         if found != Some(kind) {
             let msg = format!("the registry has no {} `{key}`", kind.noun());
             out.push(Diagnostic {
@@ -207,26 +252,46 @@ impl Registry {
         }
     }
 
-    /// Stores `bytes` under their hash and records the entry. Library files must be CC0,
-    /// CC-BY or OFL, which `License` enforces.
+    /// Stores `bytes` under their hash and records the entry in the first root, once they
+    /// decode as the engine will read them.
     pub fn ingest(&mut self, key: &str, bytes: &[u8], asset: Asset) -> io::Result<()> {
         if matches!(asset.license, License::Ofl { .. }) && asset.kind != Kind::Font {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("`{key}`: OFL covers fonts only")));
         }
-        let hash = blake3::hash(bytes).to_hex().to_string();
-        fs::create_dir_all(&self.root)?;
-        fs::write(self.root.join(&hash), bytes)?;
-        let mut entries = self.entries.clone();
-        entries.insert(key.into(), Entry { hash, asset });
-        let tmp = self.root.join(format!("{REGISTRY}.tmp"));
-        fs::write(&tmp, serde_json::to_vec_pretty(&entries).map_err(invalid)?)?;
-        fs::rename(tmp, self.root.join(REGISTRY))?;
-        self.entries = entries;
+        match asset.kind {
+            Kind::Mesh => {
+                named(bytes, key, &asset.parts)?;
+                for n in 0..gltf::Gltf::from_slice(bytes).map_err(invalid)?.images().len() {
+                    decode(&embedded(bytes, n)?)?;
+                }
+            }
+            Kind::Hdri => _ = hdr::decode(bytes)?,
+            Kind::Font => _ = skrifa::FontRef::new(bytes).map_err(invalid)?,
+            Kind::Image => _ = decode(bytes)?,
+        }
+        let entry = Entry { hash: blake3::hash(bytes).to_hex().to_string(), asset };
+        let root = &self.roots[0];
+        fs::create_dir_all(root)?;
+        // Held until it is dropped: another process may be adding to the same registry.
+        let turn = fs::File::create(root.join("registry.lock"))?;
+        turn.lock()?;
+        write_whole(&root.join(&entry.hash), bytes)?;
+        let mut own = listed(root)?;
+        own.insert(key.into(), entry.clone());
+        write_whole(&root.join(REGISTRY), &serde_json::to_vec_pretty(&own).map_err(invalid)?)?;
+        self.entries.insert(key.into(), entry);
         Ok(())
     }
 }
 
 const REGISTRY: &str = "registry.json";
+
+/// Writes `<path>.part` first, so that a file under its own name is whole.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let part = path.with_added_extension("part");
+    fs::write(&part, bytes)?;
+    fs::rename(part, path)
+}
 
 impl Kind {
     fn noun(self) -> &'static str {
@@ -246,14 +311,131 @@ fn invalid(e: impl std::fmt::Display) -> io::Error {
 /// The triangles of a binary or embedded glTF's default scene, node transforms applied.
 /// `parts` numbers the connected components.
 pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
-    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
-    let buffers = g
-        .buffers()
+    Ok(import(bytes, "")?.mesh)
+}
+
+fn buffers(g: &gltf::Gltf) -> io::Result<Vec<Vec<u8>>> {
+    g.buffers()
         .map(|b| match b.source() {
             gltf::buffer::Source::Bin => g.blob.clone().ok_or_else(|| invalid("the GLB has no binary chunk")),
             gltf::buffer::Source::Uri(uri) => data_uri(uri),
         })
-        .collect::<io::Result<Vec<_>>>()?;
+        .collect()
+}
+
+/// A mesh file with a name for each of its parts, or without names.
+fn named(bytes: &[u8], key: &str, parts: &[String]) -> io::Result<Imported> {
+    let read = import(bytes, key)?;
+    let found = read.mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
+    if !parts.is_empty() && parts.len() != found {
+        let msg = format!("`{key}` names {} parts but its mesh has {found} connected components", parts.len());
+        return Err(invalid(msg));
+    }
+    Ok(Imported { parts: parts.to_vec(), ..read })
+}
+
+/// A texture file's pixels.
+fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(IMAGE_SIDE), Some(IMAGE_SIDE));
+    reader.limits(limits);
+    reader.decode().map_err(invalid)
+}
+
+/// The file of image `n` in a glTF.
+fn embedded(bytes: &[u8], n: usize) -> io::Result<Vec<u8>> {
+    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
+    let missing = || invalid(format!("the glTF has no image {n}"));
+    match g.images().nth(n).ok_or_else(missing)?.source() {
+        gltf::image::Source::Uri { uri, .. } => data_uri(uri),
+        gltf::image::Source::View { view, .. } => {
+            let buffers = buffers(&g)?;
+            let data = buffers[view.buffer().index()].get(view.offset()..).and_then(|b| b.get(..view.length()));
+            data.map(<[u8]>::to_vec).ok_or_else(missing)
+        }
+    }
+}
+
+/// glTF's metallic-roughness material in OpenPBR, its images named for the mesh `key`.
+// ponytail: no KHR extensions, occlusion (the tracer finds its own) or normal scale; a masked
+// alpha blends instead of cutting. Add what a provider's files turn out to need.
+fn material(m: &gltf::Material, key: &str) -> Material {
+    let pbr = m.pbr_metallic_roughness();
+    let [r, g, b, a] = pbr.base_color_factor().map(f64::from);
+    let base = pbr.base_color_texture().map(|t| (t.texture(), t.tex_coord()));
+    let metal = pbr.metallic_roughness_texture().map(|t| (t.texture(), t.tex_coord()));
+    let normal = m.normal_texture().map(|t| (t.texture(), t.tex_coord()));
+    let glow = m.emissive_texture().map(|t| (t.texture(), t.tex_coord()));
+    let clear = m.alpha_mode() != gltf::material::AlphaMode::Opaque;
+    let bound = [
+        (TexParam::BaseColor, &base, Channel::R),
+        (TexParam::GeometryOpacity, if clear { &base } else { &None }, Channel::A),
+        (TexParam::BaseMetalness, &metal, Channel::B),
+        (TexParam::SpecularRoughness, &metal, Channel::G),
+        (TexParam::Normal, &normal, Channel::R),
+        (TexParam::Emission, &glow, Channel::R),
+    ];
+    let textures = bound.into_iter().filter_map(|(param, texture, channel)| {
+        let (texture, _) = texture.as_ref().filter(|(_, set)| *set == uv_set(m))?;
+        let image = ImageKey(format!("{key}#{}", texture.source().index()));
+        Some(Texture { param, image, mapping: Mapping::Uv, channel })
+    });
+    Material {
+        base_color: Rgb::from_rec709([r, g, b]),
+        base_metalness: pbr.metallic_factor().into(),
+        specular_roughness: pbr.roughness_factor().into(),
+        geometry_opacity: if clear { a } else { 1.0 },
+        emission_luminance: 1.0,
+        emission_color: Rgb::from_rec709(m.emissive_factor().map(f64::from)),
+        textures: textures.collect(),
+        ..Material::DEFAULT
+    }
+}
+
+/// The UV set a mesh keeps: its base color's.
+// ponytail: one set a vertex; a texture on another set is left off. Baked lightmaps, which the
+// engine does not read, are what usually has a second one.
+fn uv_set(m: &gltf::Material) -> u32 {
+    m.pbr_metallic_roughness().base_color_texture().map_or(0, |t| t.tex_coord())
+}
+
+/// Refuses an accessor that is not `count` values of `shape` and one of `kinds`, or that reads
+/// past its data: the gltf crate panics on some of these and leaves others out.
+fn sound(
+    a: &gltf::Accessor,
+    buffers: &[Vec<u8>],
+    count: usize,
+    shape: Dimensions,
+    kinds: &[DataType],
+) -> io::Result<()> {
+    let fits = |view: gltf::buffer::View, offset: usize, item: usize, count: usize| {
+        let stride = view.stride().unwrap_or(item);
+        let last = count.checked_sub(1).and_then(|n| n.checked_mul(stride));
+        let end = last.and_then(|n| n.checked_add(item)?.checked_add(offset));
+        let bytes = view.offset().checked_add(view.length());
+        stride >= item
+            && end.is_some_and(|e| e <= view.length())
+            && bytes.is_some_and(|e| buffers.get(view.buffer().index()).is_some_and(|b| e <= b.len()))
+    };
+    let base = a.view().map_or(a.sparse().is_some(), |v| fits(v, a.offset(), a.size(), a.count()));
+    let sparse = a.sparse().is_none_or(|s| {
+        let (at, new) = (s.indices(), s.values());
+        fits(at.view(), at.offset(), at.index_type().size(), s.count())
+            && fits(new.view(), new.offset(), a.size(), s.count())
+    });
+    if a.count() == count && a.dimensions() == shape && kinds.contains(&a.data_type()) && base && sparse {
+        return Ok(());
+    }
+    Err(invalid(format!("accessor {} does not fit its data or its use", a.index())))
+}
+
+fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
+    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
+    let buffers = buffers(&g)?;
+    let mut materials = vec![];
+    let mut slots: HashMap<Option<usize>, u32> = HashMap::new();
+    let mut faces = vec![];
     let scene = g.default_scene().or_else(|| g.scenes().next()).ok_or_else(|| invalid("the glTF has no scene"))?;
     let mut mesh = TriMesh::default();
     let mut seen = vec![false; g.nodes().len()];
@@ -267,6 +449,25 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
         for prim in node.mesh().iter().flat_map(|m| m.primitives()) {
             if prim.mode() != gltf::mesh::Mode::Triangles {
                 return Err(invalid(format!("a primitive is drawn as {:?}, not triangles", prim.mode())));
+            }
+            let points = prim.get(&Semantic::Positions).ok_or_else(|| invalid("a primitive has no positions"))?;
+            let set = uv_set(&prim.material());
+            let (count, uv) = (points.count(), [DataType::F32, DataType::U8, DataType::U16]);
+            sound(&points, &buffers, count, Dimensions::Vec3, &[DataType::F32])?;
+            if let Some(a) = prim.get(&Semantic::Normals) {
+                sound(&a, &buffers, count, Dimensions::Vec3, &[DataType::F32])?;
+            }
+            if let Some(a) = prim.get(&Semantic::TexCoords(set)) {
+                sound(&a, &buffers, count, Dimensions::Vec2, &uv)?;
+            }
+            if let Some(a) = prim.indices() {
+                let whole = [DataType::U8, DataType::U16, DataType::U32];
+                sound(&a, &buffers, a.count(), Dimensions::Scalar, &whole)?;
+            }
+            // Before anything is read: a sparse accessor needs no data for the values it counts.
+            let corners = prim.indices().map_or(count, |a| a.count());
+            if mesh.positions.len().saturating_add(count).max(mesh.triangles.len() + corners / 3) > MAX_ELEMENTS {
+                return Err(invalid(format!("the mesh has over {MAX_ELEMENTS} triangles or vertices")));
             }
             let r = prim.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
             let base = mesh.positions.len() as u32;
@@ -284,29 +485,41 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
                 Some(n) => n.collect(),
                 None => vertex_normals(&positions, &triangles),
             };
+            let slot = *slots.entry(prim.material().index()).or_insert_with(|| {
+                materials.push(material(&prim.material(), key));
+                materials.len() as u32 - 1
+            });
+            faces.resize(faces.len() + triangles.len(), slot);
+            if let Some(uvs) = r.read_tex_coords(set) {
+                mesh.uvs.resize(base as usize, [0.0; 2]);
+                mesh.uvs.extend(uvs.into_f32());
+            }
             let cof = cofactor(&m);
             mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
             mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
             mesh.triangles.extend(triangles.iter().map(|t| t.map(|i| i + base)));
-            if mesh.triangles.len() > MAX_TRIANGLES {
-                return Err(invalid(format!("the mesh has over {MAX_TRIANGLES} triangles")));
-            }
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
+    if !mesh.positions.iter().chain(&mesh.normals).flatten().all(|c| c.is_finite()) {
+        return Err(invalid("a vertex is not at a finite place"));
+    }
+    if !mesh.uvs.is_empty() {
+        mesh.uvs.resize(mesh.positions.len(), [0.0; 2]);
+    }
     mesh.parts = components(&mesh);
-    Ok(mesh)
+    Ok(Imported { mesh, parts: vec![], materials, faces })
 }
 
-/// Far above any product mesh (image-to-3D tops out near 2M), low enough that a hostile file
-/// cannot exhaust memory by instancing.
-const MAX_TRIANGLES: usize = 20_000_000;
+/// Triangles, and vertices, of a mesh: far above any product (image-to-3D tops out near 2M
+/// triangles), low enough that a hostile file cannot exhaust memory by instancing.
+const MAX_ELEMENTS: usize = 20_000_000;
 
 fn data_uri(uri: &str) -> io::Result<Vec<u8>> {
     let data = uri
         .strip_prefix("data:")
         .and_then(|rest| rest.split_once(";base64,"))
-        .ok_or_else(|| invalid(format!("buffer `{uri}` is not embedded; pinned files must be self-contained")))?
+        .ok_or_else(|| invalid(format!("`{uri}` is not embedded; pinned files must be self-contained")))?
         .1;
     base64::engine::general_purpose::STANDARD.decode(data).map_err(invalid)
 }
@@ -436,6 +649,10 @@ impl Glb {
         });
         let position = self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some((lo, hi)), Some(34962));
         let normal = self.accessor(mesh.normals.as_flattened(), 5126, "VEC3", None, Some(34962));
+        let mut attributes = json!({"POSITION": position, "NORMAL": normal});
+        if !mesh.uvs.is_empty() {
+            attributes["TEXCOORD_0"] = json!(self.accessor(mesh.uvs.as_flattened(), 5126, "VEC2", None, Some(34962)));
+        }
         let parts = mesh.parts.iter().max().map_or(0, |p| p + 1);
         let primitives: Vec<Value> = (0..parts)
             .filter_map(|part| {
@@ -443,7 +660,7 @@ impl Glb {
                     mesh.triangles.iter().zip(&mesh.parts).filter(|(_, p)| **p == part).flat_map(|(t, _)| *t).collect();
                 (!idx.is_empty()).then(|| {
                     let indices = self.accessor(&idx, 5125, "SCALAR", None, Some(34963));
-                    let mut prim = json!({"attributes": {"POSITION": position, "NORMAL": normal}, "indices": indices});
+                    let mut prim = json!({"attributes": attributes, "indices": indices});
                     if let Some(m) = materials {
                         prim["material"] = json!(m[part as usize]);
                     }

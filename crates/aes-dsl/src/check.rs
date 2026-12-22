@@ -1036,6 +1036,25 @@ impl<'a> Checker<'a> {
                         t => Ty::TupleOf(Box::new(self.element(&t).unwrap_or(Ty::Any))),
                     },
                     Builtin::Sorted => Ty::List(Box::new(self.element(&arg(0)).unwrap_or(Ty::Any))),
+                    Builtin::Range => Ty::Seq(Box::new(Ty::Int)),
+                    Builtin::Min | Builtin::Max => match args {
+                        [one] if !matches!(one.kind, ExprKind::Starred(_)) => self.element_of(&arg(0), one.span),
+                        _ => self.types.join_all(types[0].clone()),
+                    },
+                    Builtin::Abs => {
+                        if arg(0) == Ty::Int {
+                            Ty::Int
+                        } else {
+                            Ty::Float
+                        }
+                    }
+                    Builtin::Round => {
+                        if arg(0) == Ty::Int || types[1].is_empty() {
+                            Ty::Int
+                        } else {
+                            Ty::Float
+                        }
+                    }
                     Builtin::IsInstance => {
                         let classes = arg(1);
                         if classes != Ty::Any && self.classes(&classes).is_none() {
@@ -1352,6 +1371,13 @@ fn builtin_params(b: Builtin) -> Vec<P> {
         Builtin::All | Builtin::Tuple | Builtin::Sorted => {
             vec![positional("x", union([sized, vec![Ty::Gen(any())]].concat()))]
         }
+        Builtin::Range => {
+            let bound = |name| P { default: true, ..positional(name, Ty::Int) };
+            vec![positional("start", Ty::Int), bound("stop"), bound("step")]
+        }
+        Builtin::Min | Builtin::Max => vec![P { kind: ParamKind::VarArgs, ..positional("values", Ty::Any) }],
+        Builtin::Abs => vec![positional("x", Ty::Float)],
+        Builtin::Round => vec![positional("x", Ty::Float), P { default: true, ..positional("ndigits", Ty::Int) }],
         Builtin::IsInstance => vec![positional("x", Ty::Any), positional("classes", Ty::Any)],
         Builtin::Error(_) => vec![P { default: true, ..positional("message", Ty::Str) }],
     }

@@ -8,6 +8,7 @@ use aes_assets::Registry;
 use aes_render::Gpu;
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 /// Replies in order, each 100 tokens in and 10 out; records what it was sent.
 struct Scripted {
@@ -55,9 +56,14 @@ scene = ae.scene(
 
 const GOOD: &str = "(cm(8), cm(8), cm(8))";
 
+fn gpu() -> &'static Gpu {
+    static GPU: OnceLock<Gpu> = OnceLock::new();
+    GPU.get_or_init(|| Gpu::new().unwrap())
+}
+
 fn engine() -> Engine {
     let root = std::env::temp_dir().join(format!("aes-agent-direct-{}", std::process::id()));
-    Engine { gpu: Gpu::new().unwrap(), assets: Registry::open(&root).unwrap() }
+    Engine { gpu: gpu().clone(), assets: Registry::open(&root).unwrap() }
 }
 
 fn brief() -> Brief {

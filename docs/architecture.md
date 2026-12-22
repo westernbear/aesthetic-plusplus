@@ -25,10 +25,10 @@ aes-assets       hash-pinned registry (meshes, HDRIs, fonts, images), Imported, 
 aes-geom         node meshes: analytic primitives, CSG (manifold3d 3.5), voids, bevel, solidify
 aes-media        Image; text layout (parley, keep-all), overlay drawing (vello_cpu), ffmpeg Encoder
 aes-scene        resolve: references, shapes, placement, constraint + camera solve, S(t)
-aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade (AgX)
+aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade and view transform
 aes-check        physics, composition, motion and text checkers
 aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics, goal distance
-aes              CLI: compile validate render diff export agent eval
+aes              CLI: compile validate check inspect render asset export diff agent eval
 xtask            cargo xtask gen: docs/errors.md; cargo xtask assets: the example registry
 ```
 
@@ -74,6 +74,17 @@ the scope and any change to a locked node.
 | 2: production (parallel to 1) | path tracer, OpenPBR, OIDN, motion blur, AgX grade, text, ffmpeg | Final-quality video |
 | 3: Layer 0 / H2 | intent → craft UX, reference extraction, take picker, axis sliders | Non-experts direct a shot |
 
+Beside the hypothesis, `aes` becomes the renderer of a web video editor (Keepframe), which starts
+it as a process ([cli.md](cli.md)):
+
+| Stage | Scope | Done when |
+|---|---|---|
+| 1: 3D elements | Textured GLBs, alpha, orthographic camera, keyed camera, lights and materials, frame ranges, JSON | A `kind: "3d"` element matches its Three.js drawing |
+| 2: 2D scenes | `aes-comp`: a separate document for layered 2D scenes, in which a 3D scene is one layer | The editor's scenes land within 2 px of Chromium's |
+| 3: launch videos | A storyboard's templates and transitions | Every template of one pinned commit renders |
+
+2D layers stay out of `Scene`: it is what the LLM writes and what H1 measures.
+
 After H1:
 - **H1b**: helper-library learning;
 - **H1c**: fine-tuning with checker scores as the RL reward, and Phase 3 widgets;
@@ -100,8 +111,8 @@ After H1:
 - Image-to-3D: Tripo H3.1 is primary (version pinned, seed passed). Meshy 7.5 is the backup,
   with training on user data turned off.
 - Only shape and base color are requested. The base color helps a person name the
-  connected components on a turntable at ingest; scenes never render it, because each
-  part gets an OpenPBR material.
+  connected components on a turntable at ingest. A part's OpenPBR material covers it; a file's
+  own materials and textures draw only under `file_materials`.
 - Library: Poly Haven (HDRIs), ambientCG (materials) and Objaverse, filtered to CC0 and
   CC-BY, with attribution recorded.
 
@@ -210,10 +221,16 @@ follows.
 | Soft constraints by one optimizer | Nelder–Mead from fixed defaults (azimuth 0, elevation 10°, the distance where the target fills half the frame height, offsets 0, yaw 0) for 100 steps per variable, restarted 4 times from its best point; penalties are dimensionless (misses over 1 cm, 2 % of the frame, 5 % of a size), with a weak pull to the defaults | Same input, same result, with no seed. One local search can miss a feasible but distant arrangement; SLV004 then names the constraints. |
 | Depth bands | Fore is at least 10 % nearer than the camera target's center, back 10 % farther, mid between | At 20 %, the shipped `headphones_orbit` (a floor-standing orb at bottom left in front of a framed subject) had no solution: at 12° elevation such a node is at most about 16 % nearer. |
 | What a group is seen and seated as | Its members placed with `at` (or not placed), merged in the group's frame | A group has no geometry of its own; members seated on something else move with that support, not the group. |
+| Keys move nodes only | `camera_keys`, `light_keys`, `material_keys` and `sky_keys`, with a list of typed keys a parameter; keys that nothing reads (a lens under an orthographic camera) are an error | A product shot also zooms, dims and tints; each unit keeps its type. |
+| Named curves only | A key may carry `bezier`, CSS's `cubic-bezier` handles into it; without one the clip's `curve` holds | Motion written for the web carries over exactly. |
+| Renderers read `scene.look` | `Frame` holds the instant's lights, environment and keyed materials; `Resolved::materials` gives any node's | One place knows what is animated, and a long shot does not copy still materials every frame. |
 | Pivot for `turn`, `pop` and `keys` scale | Where the node touches its support (the middle of its extreme against the surface), else its origin | A popping or turning product stays on its pedestal. |
 | `grade(image, grade)` | `grade(image, grade, frame)` | Grain must change every frame, and nothing else in the call does. |
 | A baked AgX LUT | AgX evaluated per pixel: ACEScg to linear Rec.709, Sobotka's inset and outset matrices, bwrensch's polynomial fit of the sigmoid (Punchy: power 1.35, saturation 1.4); the result is display-encoded, as AgX's sigmoid targets a 2.2 display | No LUT file to ship, version or interpolate; the fit's error is far below 8-bit steps. |
 | White balance | Bradford adaptation from the blackbody chromaticity at `white_balance` (Kim et al.'s fit) to ACEScg's white; lights emit `aes_render::blackbody(kelvin)` | One definition of a kelvin value for lights and the grade, so a light at the white balance renders white. |
+| `Image` alpha unstated | Premultiplied everywhere; the grade works on the color divided by alpha; PNG and ProRes 4444 are written straight, H.264 over black | A half-covered edge pixel went through AgX's curve at half its color, so cut-outs had a dark rim. |
+| AgX is the only view transform | `Tonemap::Srgb`, no view transform; the presets keep AgX | AgX softens saturated colors, and a brand color or a web page has to match. Colors are exact under light at the white balance; a flat white surround is D65, which the 6500 K balance renders a little warm. |
+| Perspective only | `Camera.projection`: perspective, or orthographic with the frame's height in meters. `CameraPose::half` is the one place that knows the frame's extent, for the solver, the checkers, both renderers and the glTF export | 2D compositions place 3D elements by pixels, which a lens cannot give at every depth. |
 | Draft shading | Base color times a two-sided headlight; textures, transparency and emission left to production; a node is drawn once its opacity reaches one half; an HDRI surround reads as 18 % gray. The front, side and top views are orthographic and fit every node but cycloramas | The draft is for ids, depth and layout at loop speed (10–20 ms a view on lavapipe). |
 | `draft(gpu, scene, t, ...)` | `draft(gpu, scene, frame, ...)`, with `Resolved::rest_frame` beside `Resolved::at` | Composition is checked on the solved rest pose: frame constraints describe it, and an orbit would otherwise move every subject off its slot. |
 | Where composition and text are judged | Composition at rest; text at the last frame, where reveals have ended and the camera has settled. Subjects for the action-safe and merge checks are the camera target and framed nodes | A pedestal or backdrop may fill the frame; the subject may not. |
@@ -222,18 +239,22 @@ follows.
 | Motion thresholds | Overshoot over 15 %; a jerk is a velocity change over 90 % of the peak between two frames, velocities taken over 0.1 ms from one frame before the shot; the camera may sweep 3 % of the frame (or change distance 3 %) a frame; collisions sampled at 10 fps at most | Linear keys start, stop and turn at full speed in one frame; even a quick spring takes several. |
 | Text thresholds | Cap height at least 2.5 % of the frame; WCAG contrast 4.5:1, or 3:1 from a cap height of 4 %, against the 10th or 90th percentile of the graded background, whichever is nearer the text; text may cover 2 % of the hero | A busy background is judged by its part closest to the text's lightness. |
 | Depth band in the solver only | `aes_ir::DEPTH_BAND`, read by the solver and by CMP003 | The two must agree on what fore and back mean. |
-| `production(gpu, scene, t, spp) -> Image` | `production(gpu, scene, assets, t, spp) -> Result<Image, String>` | The HDRI and textures live in the registry, and a missing or unreadable one is an error, not a panic. |
+| `production(gpu, scene, t, spp) -> Image` | `Tracer::new(gpu, scene, assets)` loads meshes, textures and the sky once; `Tracer::frame(t, spp)` brings poses, materials, lights and the camera. Both return `Result<_, String>` | Loading is the same work for every frame. The HDRI and textures live in the registry, and one that is missing, unreadable or larger than the GPU binds is an error, not a panic. |
 | Light units unstated | UsdLux with `normalize` on: an area light's radiance is `2^exposure` over its area in m², a sun gives `2^exposure` of irradiance, both tinted by `blackbody(kelvin)`; azimuth turns from the rest camera's direction about the target's center at that frame | At 1.2 m an exposure-0 softbox lights white diffuse to about mid gray, so the presets' stops read as photographers mean them. |
 | Shutter placement unstated | Centered on the frame's time | Keyframes land mid-smear, as Blender's default does. |
-| One BVH over the scene | An SAH BVH (16 bins) a shape; rays test every instance, whose 3×4 matrix is interpolated between shutter open and close | Product shots hold tens of nodes; motion blur needs no refit. Past a few hundred instances a top-level BVH pays. |
+| One BVH over the scene | An SAH BVH (16 bins) a shape, built once, and one a frame over the instances, each bounded where its shutter-open and close poses put it; an instance's 3×4 matrix is interpolated between the two | Motion blur needs no refit, and a ray meets only the instances near it: 100 balls trace 8 times faster, three nodes as fast as a loop over them. |
 | "the full OpenPBR model" | Stochastic layering: fuzz (Charlie, albedo taken as 0.25 when dimming the layers below), coat, F82-tint metal, dielectric GGX with exact Fresnel, Fujii Oren–Nayar, thin film (Airy, at 630/532/465 nm, metal IOR from F0), glass with Beer absorption and hero-channel dispersion (Cauchy through the Abbe number). Subsurface is a Lambert lobe of its color; `transmission_scatter`, `coat_darkening` and the coat's effect on the specular IOR are ignored | Each lobe is the spec's shape; the layering, subsurface and volumes are where the cost was. |
-| Texture lookup unstated | PNG only, box-projected in object space at `scale` repeats a meter, nearest texel; base color is sRGB Rec.709, other parameters raw | Meshes carry no UVs; `scale` was already per meter. |
+| Texture lookup unstated | An image multiplies its parameter's constant, as in glTF; it lies on the mesh's own UVs or is projected along the node's axes at `scale` repeats a meter; bilinear, repeating, no mips; base color and emission are sRGB Rec.709, other parameters raw, a one-number parameter reads the `channel` it names | GLBs come textured, with roughness and metalness in two channels of one image. `ae.mat.textured` sets the constant to 1, so a program's texture still stands for the whole value. |
+| `read_glb` drops materials | `Registry::mesh` returns the file's materials and each triangle's; `file_materials` (default false) draws with them where neither `parts` nor the node's material does. An image inside a GLB is the image key `<mesh>#<number>` | Products arrive as textured GLBs. The default keeps the H1 conditions as they were. |
 | Environment mapping unstated | Blender's equirect convention (glTF axes), halved until at most 2048 px wide, importance-sampled by luminance × solid angle | A bpy scene and ours light the same way from the same file. |
 | Softboxes seen by the camera | Hidden from camera rays, seen in reflections | Studio softboxes sit off frame; a white card on screen is never wanted. |
 | Default device limits | `Gpu::new` asks for the adapter's own limits | The tracer binds eleven storage buffers; the portable default is eight. |
-| OIDN always on | The `oidn` feature, color only, no albedo or normal guides | OIDN is a native library; the default build must not need it. |
+| OIDN always on | The `oidn` feature, guided by the first hit's albedo (white through glass) and shading normal, which the tracer accumulates only with the feature | OIDN is a native library; the default build must not need it or pay for its guides. |
 | `aes render` output unstated | Without `--spp`, `camera.png`, `front.png`, `side.png` and `top.png` of the rest pose into the `--out` directory, 960 px wide at the output's aspect, graded, the camera view with its overlays; with `--spp`, one traced frame every frame interval of the duration, graded and overlaid, encoded by extension (`.mp4` H.264, `.mov` ProRes 4444) | The rest pose is what the checks judge and the loop shows the model. |
-| Commands find assets themselves | `--assets`, `assets/` by default, on every command that resolves | `cargo xtask assets` fills `assets/`; tests point elsewhere. |
+| Commands find assets themselves | `--assets`, `assets/` by default, on every command that resolves; given more than once, the first registry with a key wins and ingest writes to the first | A project keeps its own files beside a shared set of fonts and HDRIs. |
+| Ingest stores what it is given | `Registry::ingest` decodes the file the way the engine will, embedded images and part names included, and refuses what fails | A user's upload fails at upload, with its reason, not in the middle of a render. |
+| One video, whole, from `aes render` | `--frame`, `--time` and `--frames` pick frames; the `--out` name picks a video, one PNG or a folder of them; `--json` reports each frame on stdout | A caller splits a shot over processes and follows them; `docs/cli.md` is the contract. |
+| Cancelling a render unstated | Kill the process: a file has its own name only once it is whole, `.part` until then | No protocol to keep, and no cut-off video passes for a finished one. |
 | `aes export` contents unstated | The rest pose: each node a glTF node with its world transform and mesh, materials through `Glb::material` (metallic-roughness and KHR extensions), and the camera; no lights, motion or text | KHR_lights_punctual has no area lights, and the bpy baseline exports its own scenes. |
 | Each crate converting ACEScg itself | `aes_ir::AP1_TO_REC709` and `Rgb::to_rec709`/`from_rec709`, used by the grade, the tracer's HDRI and textures and glTF export | glTF, Blender, Poly Haven and PNG all hold linear Rec.709. |
 | Claude client through the Rust SDK | The `anthropic` crate (0.3, in beta); each `Anthropic` blocks on a one-thread tokio runtime of its own. `OpenAiCompatible` stays on `ureq` | The SDK is async-only and `LlmClient` is synchronous. The SDK finds an `ant auth login` sign-in and tries 408, 409, 429 and 5xx twice more after `retry-after`. |
@@ -264,3 +285,10 @@ follows.
 | `aes eval` report unstated | One JSON line per task and condition (best take's counts, clean takes, turns, tokens, goal distance), or one `skipped` line with what Blender gave back when a start or goal scene does not import | Lines stream while the eval runs; sums are a `jq` away. |
 | `Gpu::new` takes what wgpu offers | The preferred adapter, else any other, that renders to the draft's float targets; else an error listing them all | A GL adapter without float color buffers (a machine with no Vulkan driver) failed in pipeline creation, a panic, not an error. |
 | Blender's environment and scratch folder | Blender starts with an empty environment plus `PATH`, `HOME`, the temp and locale variables; it writes into a new 0700 folder with a random name, removed on drop. BlenderGym's zip is pinned to a dataset commit and its SHA-256 | LLM programs run there: they must not read the API keys, nor write through a folder or link another user planted in the temp folder, nor come from a changed zip. A sandbox (container, VM, `bwrap` behind `--blender`) is still the user's to set up. |
+| Images inside a mesh file, in a scene | `<mesh key>#<n>` passes the asset check when the file has that image | A scene may put its own material on a product and keep the file's label. |
+| Who may add to a registry | Any number of processes: `ingest` holds a lock on `registry.lock` from its read of `registry.json` to the rename, and files get their names whole | A web service starts one `aes` per upload; without the lock entries were lost without a word. |
+| Meshes from anyone | `import` checks every accessor's type, count, stride and bounds before the gltf crate reads it | The crate panics on some malformed files and quietly leaves the data of others out. |
+| A render that stops early | Only the thread that traced every frame gives the video its name; an `Encoder` dropped before `finish` kills ffmpeg and removes its `.part` | A lost GPU device panics inside wgpu. The closed channel looked like the end, and a cut-off video got its final name. |
+| Frames in a duration | `Resolved::frames`: a duration less than a hundredth of a frame past a whole number of frames takes that number | N / fps is rarely exact in binary, and callers round it: 31/30 s made 32 frames. |
+| Grading speed | Rows on every core, the blur three times along rows and three along columns turned into rows, PNGs at `Compression::Fast` | At 1080p on four cores the grade and PNG took 0.7 to 1.4 s a frame, more than a GPU needs to trace one; now 0.2 to 0.5 s, the pixels the same bit for bit. |
+| Windows and macOS in CI | The same steps on all three systems, on the software or paravirtual adapter each runner has; text files are LF everywhere | Editors run on Windows GPUs. The goldens, the generated docs and the 32 KiB limit count bytes. |

@@ -1,5 +1,6 @@
 //! The `aes` binary end to end, on a scene of primitives so no registry asset is needed.
 
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -84,6 +85,16 @@ fn export_writes_every_triangle_with_its_materials_and_the_camera() {
     let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
     assert_eq!(json["cameras"][0]["type"], "perspective");
     assert!(json["extensionsUsed"].as_array().unwrap().iter().any(|e| e == "KHR_materials_transmission"));
+    let mut flat = scene;
+    flat.camera.projection = aes_ir::Projection::Orthographic { height: aes_ir::Length(0.5) };
+    std::fs::write(&path, aes_ir::canonical_json(&flat)).unwrap();
+    aes(&[Path::new("export"), &path, Path::new("--out"), &glb, Path::new("--assets"), &d.join("reg")]);
+    let bytes = std::fs::read(&glb).unwrap();
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+    let camera = &json["cameras"][0];
+    assert_eq!(camera["type"], "orthographic");
+    assert_eq!(camera["orthographic"]["ymag"], 0.25);
 }
 
 #[test]
@@ -117,6 +128,133 @@ fn render_with_spp_encodes_one_traced_frame_per_frame_interval() {
         .unwrap();
     // 0.1 s at 30 fps.
     assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), "64,3");
+}
+
+/// The `aes` command with `args`, its registry inside `at`.
+fn command(at: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_aes"));
+    c.args(args).arg("--assets").arg(at.join("reg"));
+    c
+}
+
+fn json_lines(stdout: &[u8]) -> Vec<Value> {
+    let text = String::from_utf8_lossy(stdout);
+    text.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}"))).collect()
+}
+
+#[test]
+fn a_render_split_by_frames_equals_the_whole_and_reports_itself_as_json_lines() {
+    let d = dir("split");
+    let ir = ir(&d, (64, 36));
+    let render = |out: &str, more: &[&str]| {
+        let out = d.join(out);
+        let args = [&["render", ir.to_str().unwrap(), "--spp", "2", "--json", "--out", out.to_str().unwrap()], more];
+        let ran = command(&d, &args.concat()).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+        json_lines(&ran.stdout)
+    };
+    let said = render("whole", &[]);
+    let frames: Vec<&Value> = said.iter().filter(|e| e["event"] == "frame").collect();
+    assert_eq!(frames.iter().map(|e| e["frame"].as_u64().unwrap()).collect::<Vec<_>>(), [0, 1, 2]);
+    assert!(frames.iter().all(|e| e["total"] == 3 && e["ms"].as_f64().unwrap() > 0.0), "{said:?}");
+    assert_eq!(said.last().unwrap()["event"], "done");
+    render("parts", &["--frames", "0..1"]);
+    render("parts", &["--frames", "1..3"]);
+    render("one.png", &["--frame", "1"]);
+    let file = |at: &str| std::fs::read(d.join(at)).unwrap();
+    for f in ["f_00000.png", "f_00001.png", "f_00002.png"] {
+        assert!(file(&format!("whole/{f}")) == file(&format!("parts/{f}")), "{f}");
+    }
+    assert!(file("one.png") == file("whole/f_00001.png"));
+    assert!(file("whole/f_00000.png") != file("whole/f_00002.png"), "the ball rises");
+}
+
+#[test]
+fn a_killed_render_leaves_no_video_under_its_name() {
+    let d = dir("killed");
+    let mut scene: Value = serde_json::from_slice(&std::fs::read(ir(&d, (320, 180))).unwrap()).unwrap();
+    scene["output"]["duration"] = json!(60.0);
+    let long = d.join("long.json");
+    std::fs::write(&long, scene.to_string()).unwrap();
+    let out = d.join("shot.mp4");
+    let args = ["render", long.to_str().unwrap(), "--spp", "1", "--json", "--out", out.to_str().unwrap()];
+    let mut child = command(&d, &args).stdout(std::process::Stdio::piped()).spawn().unwrap();
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stdout.take().unwrap()));
+    assert!(lines.any(|l| l.unwrap().contains("\"frame\"")));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(!out.exists());
+}
+
+#[test]
+fn inspect_boxes_a_node_where_the_render_has_it() {
+    let d = dir("inspect");
+    let mut scene: Value = serde_json::from_slice(&std::fs::read(ir(&d, (320, 180))).unwrap()).unwrap();
+    scene["camera"]["projection"] = json!({"kind": "orthographic", "height": 0.6});
+    let ortho = d.join("ortho.json");
+    std::fs::write(&ortho, scene.to_string()).unwrap();
+    let (ir, png) = (ortho.to_str().unwrap(), d.join("still.png"));
+    let ran = command(&d, &["inspect", ir, "--time", "0"]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let seen: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    assert_eq!((&seen["frames"], &seen["clips"]["up"]), (&json!(3), &json!([0.0, 0.1])));
+    let args = ["render", ir, "--time", "0", "--spp", "16", "--out", png.to_str().unwrap()];
+    assert!(command(&d, &args).output().unwrap().status.success());
+
+    let mut reader =
+        png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png).unwrap())).read_info().unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    let hit = |i: &usize| pixels[4 * i + 3] > 0;
+    let (xs, ys): (Vec<f64>, Vec<f64>) =
+        (0..320 * 180).filter(hit).map(|i| ((i % 320) as f64, (i / 320) as f64)).unzip();
+    let least = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+    let most = |v: &[f64]| v.iter().copied().fold(0.0, f64::max) + 1.0;
+    let drawn = [least(&xs), least(&ys), most(&xs), most(&ys)];
+    let nodes = &seen["at"][0]["nodes"];
+    let side = |node: &str, k: usize| nodes[node]["bbox"][k].as_f64().unwrap();
+    for (k, drawn) in drawn.into_iter().enumerate() {
+        let pick = if k < 2 { f64::min } else { f64::max };
+        let told = pick(side("ped", k), side("ball", k));
+        assert!((told - drawn).abs() <= 1.0, "side {k}: {told} told, {drawn} drawn; {nodes}");
+    }
+}
+
+#[test]
+fn check_fails_on_an_error_and_names_it() {
+    let d = dir("check");
+    let good = ir(&d, (320, 180));
+    let mut scene: Value = serde_json::from_slice(&std::fs::read(&good).unwrap()).unwrap();
+    let check = |ir: &Path| {
+        let ran = command(&d, &["check", ir.to_str().unwrap()]).output().unwrap();
+        let found: Vec<Value> = serde_json::from_slice(&ran.stdout).unwrap();
+        (
+            ran.status.code(),
+            found.iter().filter(|f| f["severity"] == "error").map(|f| f["code"].clone()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(check(&good), (Some(0), vec![]));
+    // Without its support the ball hangs in the air.
+    scene["nodes"][1]["placement"] = json!({"kind": "at", "position": [0.0, 1.0, 0.0], "rotation": [0.0, 0.0, 0.0]});
+    let bad = d.join("bad.json");
+    std::fs::write(&bad, scene.to_string()).unwrap();
+    let (code, errors) = check(&bad);
+    assert!(code == Some(1) && errors.contains(&json!("PHY002")), "{code:?} {errors:?}");
+}
+
+#[test]
+fn an_asset_is_listed_once_its_file_decodes() {
+    let d = dir("asset");
+    let broken = d.join("broken.glb");
+    std::fs::write(&broken, "junk").unwrap();
+    let ingest = |file: &Path| {
+        let args = ["asset", "ingest", "quads", file.to_str().unwrap(), "--license", "owned"];
+        command(&d, &args).output().unwrap().status.code()
+    };
+    assert_eq!(ingest(&broken), Some(2));
+    assert_eq!(ingest(Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/meshes/quads.glb"))), Some(0));
+    let listed: Value = serde_json::from_slice(&command(&d, &["asset", "list"]).output().unwrap().stdout).unwrap();
+    assert_eq!((&listed["quads"]["kind"], &listed["quads"]["license"]["kind"]), (&json!("mesh"), &json!("owned")));
 }
 
 /// A Messages API that answers each message request, one per connection, with the next text in
@@ -261,4 +399,31 @@ fn eval_runs_a_task_from_its_start_under_both_conditions_and_measures_them_again
     // Floor and box: the DSL take stays at the start, the box 1 m from its goal.
     let nodes = |r: &serde_json::Value| r["goal"]["nodes"].as_f64().unwrap();
     assert!((nodes(&rows[0]) - 0.5).abs() < 1e-6 && nodes(&rows[1]).abs() < 1e-6, "{rows:#?}");
+}
+
+#[test]
+fn the_scene_in_the_cli_guide_is_valid() {
+    let guide = include_str!("../../../docs/cli.md");
+    let scene = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+    let ir = dir("guide").join("element.json");
+    std::fs::write(&ir, scene).unwrap();
+    aes(&["validate".as_ref(), &ir]);
+}
+
+#[test]
+fn a_render_no_one_can_use_fails_with_a_reason() {
+    let d = dir("useless");
+    let ir = ir(&d, (64, 36));
+    let video = d.join("a.mp4");
+    let render = |spp: &str| {
+        let args = ["render", ir.to_str().unwrap(), "--json", "--spp", spp, "--out", video.to_str().unwrap()];
+        let pipe = std::process::Stdio::piped;
+        command(&d, &args).stdout(pipe()).stderr(pipe()).spawn().unwrap()
+    };
+    assert_eq!(render("0").wait().unwrap().code(), Some(2));
+    let mut unheard = render("1");
+    drop(unheard.stdout.take());
+    let out = unheard.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!video.exists());
 }

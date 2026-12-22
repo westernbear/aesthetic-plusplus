@@ -4,6 +4,10 @@
   "distance": 1.0,
   "elevation": 0.08726646259971647,
   "id": "cam",
+  "projection": {
+   "height": 0.6,
+   "kind": "orthographic"
+  },
   "target": "base"
  },
  "constraints": [
@@ -54,7 +58,7 @@
   }
  ],
  "id": "main",
- "ir": 1,
+ "ir": 2,
  "look": {
   "environment": {
    "exposure": 0.0,
@@ -320,12 +324,14 @@
     "kind": "keys",
     "opacity": [
      {
+      "bezier": null,
       "t": 1.0,
       "value": 0.5
      }
     ],
     "position": [
      {
+      "bezier": null,
       "t": 0.0,
       "value": [
        0.0,
@@ -334,6 +340,7 @@
       ]
      },
      {
+      "bezier": null,
       "t": 1.0,
       "value": [
        0.01,
@@ -344,6 +351,7 @@
     ],
     "rotation": [
      {
+      "bezier": null,
       "t": 0.0,
       "value": [
        0.0,
@@ -354,11 +362,175 @@
     ],
     "scale": [
      {
+      "bezier": null,
       "t": 0.0,
       "value": 1.0
      }
     ],
     "target": "grp"
+   },
+   {
+    "aim": [
+     {
+      "bezier": [
+       0.4,
+       0.0,
+       0.2,
+       1.0
+      ],
+      "t": 0.0,
+      "value": [
+       0.0,
+       0.0,
+       0.0
+      ]
+     }
+    ],
+    "curve": "cubic_in_out",
+    "fstop": [
+     {
+      "bezier": [
+       0.4,
+       0.0,
+       0.2,
+       1.0
+      ],
+      "t": 0.0,
+      "value": 2.8
+     }
+    ],
+    "height": [
+     {
+      "bezier": [
+       0.4,
+       0.0,
+       0.2,
+       1.0
+      ],
+      "t": 0.0,
+      "value": 0.6
+     },
+     {
+      "bezier": [
+       0.4,
+       0.0,
+       0.2,
+       1.0
+      ],
+      "t": 1.0,
+      "value": 0.5
+     }
+    ],
+    "id": "ck",
+    "kind": "camera_keys",
+    "lens": [
+     {
+      "bezier": [
+       0.4,
+       0.0,
+       0.2,
+       1.0
+      ],
+      "t": 0.0,
+      "value": 0.05
+     }
+    ],
+    "target": "cam"
+   },
+   {
+    "azimuth": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 0.08726646259971647
+     }
+    ],
+    "curve": "cubic_in_out",
+    "elevation": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 0.08726646259971647
+     }
+    ],
+    "exposure": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 1.0
+     }
+    ],
+    "id": "lk",
+    "kelvin": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 5000.0
+     }
+    ],
+    "kind": "light_keys",
+    "target": "logo_light"
+   },
+   {
+    "base_color": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": [
+       0.6966880130478245,
+       0.2958015705340319,
+       0.04759227936737753
+      ]
+     }
+    ],
+    "curve": "cubic_in_out",
+    "emission_luminance": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 0.0
+     }
+    ],
+    "id": "mk",
+    "kind": "material_keys",
+    "specular_roughness": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 0.5
+     }
+    ],
+    "target": "grp"
+   },
+   {
+    "color": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": [
+       0.014443843596092546,
+       0.014443843596092546,
+       0.014443843596092545
+      ]
+     }
+    ],
+    "curve": "cubic_in_out",
+    "exposure": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 0.0
+     }
+    ],
+    "id": "sk",
+    "kind": "sky_keys",
+    "rotation": [
+     {
+      "bezier": null,
+      "t": 0.0,
+      "value": 0.0
+     }
+    ]
    },
    {
     "driver": null,
@@ -484,7 +656,7 @@
      1.0
     ],
     "specular_ior": 1.5,
-    "specular_roughness": 0.75,
+    "specular_roughness": 1.0,
     "specular_roughness_anisotropy": 0.0,
     "specular_weight": 1.0,
     "subsurface_color": [
@@ -502,9 +674,21 @@
     "subsurface_weight": 0.0,
     "textures": [
      {
+      "channel": "r",
       "image": "fabric_01",
-      "param": "normal",
-      "scale": 4.0
+      "mapping": {
+       "kind": "projected",
+       "scale": 4.0
+      },
+      "param": "normal"
+     },
+     {
+      "channel": "g",
+      "image": "fabric_02",
+      "mapping": {
+       "kind": "uv"
+      },
+      "param": "specular_roughness"
      }
     ],
     "thin_film_ior": 1.4,
@@ -739,6 +923,7 @@
    "bevel": null,
    "id": "bottle",
    "kind": {
+    "file_materials": true,
     "height": 0.12,
     "key": "serum_bottle",
     "kind": "asset",
