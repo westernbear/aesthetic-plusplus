@@ -1,7 +1,7 @@
 [package]
 name = "aesthetic_plusplus"
 description = "The aes command: compile, check, render and export 3D product shots written in aesthetic++, a typed subset of Python for LLMs"
-version.workspace = true
+version = "0.0.2"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
