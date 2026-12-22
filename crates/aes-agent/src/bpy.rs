@@ -76,10 +76,11 @@ impl BlenderBpy {
         // writes through a folder or a link someone else made.
         let name = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), child.id());
         let dir = std::env::temp_dir().join(format!("aes-bpy-{name:016x}"));
-        let mut folder = std::fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut folder, 0o700);
-        folder.create(&dir)?;
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+        // Windows keeps each user's temporary folder to that user.
+        #[cfg(not(unix))]
+        std::fs::create_dir(&dir)?;
         Ok(Self { child, stdin, replies, blender: blender.to_owned(), dir, names: BTreeMap::new() })
     }
 
