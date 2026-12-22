@@ -4,13 +4,14 @@
 use aes_agent::{Anthropic, BlenderBpy, Brief, Budget, DslEngine, Engine, SceneBackend, direct, distance, metrics};
 use aes_assets::{Glb, Registry};
 use aes_ir::{Diagnostic, Projection, Scene, Severity, canonical_json};
-use aes_media::{Codec, Encoder};
-use aes_render::{Gpu, grade, production};
+use aes_media::{Codec, Encoder, Image};
+use aes_render::{Gpu, Tracer, grade};
 use aes_scene::Resolved;
 use clap::{Parser, Subcommand};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, sync_channel};
 
 #[derive(Parser)]
 #[command(about = "AI-first 3D motion graphics: DSL program -> IR -> pixels")]
@@ -157,16 +158,41 @@ fn render(scene: &Resolved, registry: &Registry, out: &Path, spp: Option<u32>) -
     };
     let output = &scene.scene.output;
     let frames = ((scene.duration * f64::from(output.fps)).ceil() as u64).max(1);
+    let tracer = Tracer::new(&gpu, scene, registry).map_err(Fail::Io)?;
     let mut encoder = io(Encoder::start(out, codec, output.fps, output.resolution), out)?;
-    for i in 0..frames {
-        let t = i as f64 / f64::from(output.fps);
-        let mut image =
-            grade(&production(&gpu, scene, registry, t, spp).map_err(Fail::Io)?, &scene.scene.look.grade, i);
-        io(aes_render::overlay(&mut image, scene, &scene.at(t), registry), out)?;
-        io(encoder.push(&image), out)?;
-        eprintln!("frame {}/{frames}", i + 1);
-    }
-    io(encoder.finish(), out)
+    let time = |i: u64| i as f64 / f64::from(output.fps);
+    let finish = |traced: Receiver<(u64, Image)>| {
+        for (i, image) in traced {
+            let mut image = grade(&image, &scene.scene.look.grade, i);
+            io(aes_render::overlay(&mut image, scene, &scene.at(time(i)), registry), out)?;
+            io(encoder.push(&image), out)?;
+            eprintln!("frame {}/{frames}", i + 1);
+        }
+        io(encoder.finish(), out)
+    };
+    // The GPU traces a frame while a second thread finishes the one before.
+    std::thread::scope(|scope| {
+        let (send, traced) = sync_channel(1);
+        let finisher = scope.spawn(move || finish(traced));
+        let mut failed = None;
+        for i in 0..frames {
+            match tracer.frame(time(i), spp) {
+                // A closed channel: the finisher failed, and says why below.
+                Ok(image) => {
+                    if send.send((i, image)).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    failed = Some(Fail::Io(e));
+                    break;
+                }
+            }
+        }
+        drop(send);
+        let finished = finisher.join().expect("the finishing thread does not panic");
+        failed.map_or(finished, Err)
+    })
 }
 
 /// The rest pose: a node a mesh with its materials, and the camera (looking down its -Z).

@@ -81,12 +81,16 @@ struct Params {
     size: [u32; 2],
     pass: u32,
     seed: u32,
-    orthographic: u32,
-    pad: [u32; 3],
+    /// What the sky's texels are times.
+    sky: [f32; 4],
     env_size: [u32; 2],
     env_rotation: f32,
     env_visible: u32,
     counts: [u32; 4],
+    top: u32,
+    orthographic: u32,
+    layers: u32,
+    pad: u32,
 }
 
 /// Bounces after the first hit.
@@ -118,134 +122,275 @@ fn pack(c: [f32; 4]) -> [u32; 2] {
     [h[0] | h[1] << 16, h[2] | h[3] << 16]
 }
 
-/// The frame at `t`, exposed over `output.shutter` centered on it, `spp` samples a pixel,
-/// denoised by OIDN with the `oidn` feature. Random numbers come from `aes_ir::seed` of the
-/// camera and the frame number.
-pub fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u32) -> Result<Image, String> {
-    let output = &scene.scene.output;
-    let fps = f64::from(output.fps);
-    let half_open = output.shutter.0 / (2.0 * PI) / fps / 2.0;
-    let (f0, f1, mid) = (scene.at(t - half_open), scene.at(t + half_open), scene.at(t));
-
-    let mut nodes: Vec<bvh::Node> = vec![];
-    let mut tris: Vec<[u32; 4]> = vec![];
-    let mut verts: Vec<Vert> = vec![];
-    let mut instances: Vec<Instance> = vec![];
-    let mut table = Table::default();
-    for (id, (pose, op0)) in &f0.nodes {
-        let shape = &scene.shapes[id];
-        let m = &shape.mesh;
-        if m.triangles.is_empty() {
-            continue;
-        }
-        let (pose1, op1) = &f1.nodes[id];
-        let (local, order) = bvh::build(&m.positions, &m.triangles);
-        let (root, first_tri, first_vert) = (nodes.len() as u32, tris.len() as u32, verts.len() as u32);
-        nodes.extend(
-            local.iter().map(|n| bvh::Node { first: n.first + if n.count == 0 { root } else { first_tri }, ..*n }),
-        );
-        let materials: Vec<u32> =
-            scene.materials(&mid, id).iter().map(|mat| table.material(mat, assets)).collect::<Result<_, _>>()?;
-        tris.extend(order.iter().map(|&i| {
-            let [a, b, c] = m.triangles[i as usize].map(|v| v + first_vert);
-            [a, b, c, materials[m.parts[i as usize] as usize]]
-        }));
-        verts.extend(m.positions.iter().zip(&m.normals).enumerate().map(|(i, (p, n))| {
-            let [u, v] = m.uvs.get(i).copied().unwrap_or_default();
-            Vert { p: [p[0], p[1], p[2], u], n: [n[0], n[1], n[2], v] }
-        }));
-        instances.push(Instance {
-            open: rows(pose),
-            close: rows(pose1),
-            root,
-            op0: *op0 as f32,
-            op1: *op1 as f32,
-            pad: 0,
-        });
-    }
-    let lights = lights(scene, &mid);
-    let environment = &mid.environment;
-    let gain = environment.exposure.exp2();
-    let (env_size, mut env) = match &environment.sky {
-        Sky::Hdri { key, .. } => {
-            let bytes = assets.file(&key.0, Kind::Hdri).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
-            let image = hdr::decode(&bytes).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
-            let (size, pixels) = shrink(image.size, image.pixels);
-            (size, pixels.iter().map(|p| Rgb::from_rec709(p.map(f64::from)).0).collect::<Vec<_>>())
-        }
-        Sky::Flat { color } => ([64, 32], vec![color.0; 64 * 32]),
-    };
-    env.iter_mut().for_each(|c| *c = scale(*c, gain));
-    let cdf = env_cdf(env_size, &env);
-    let lit = cdf.last().is_some_and(|w| *w > 0.0) && env.iter().any(|c| grade::luma(*c) > 0.0);
-    let rotation = match environment.sky {
-        Sky::Hdri { rotation, .. } => rotation.0,
-        Sky::Flat { .. } => 0.0,
-    };
-
-    let size = output.resolution;
-    let params = |pass: u32| Params {
-        cam: [camera(&f0.camera, size), camera(&f1.camera, size)],
-        size,
-        pass,
-        seed: (aes_ir::seed(&scene.scene.camera.id, "production") ^ (t * fps).round() as u64) as u32,
-        orthographic: u32::from(mid.camera.projection != Projection::Perspective),
-        pad: [0; 3],
-        env_size: env_size.map(|s| s as u32),
-        env_rotation: rotation as f32,
-        env_visible: u32::from(environment.visible),
-        counts: [instances.len() as u32, lights.len() as u32, BOUNCES, u32::from(lit)],
-    };
-    // Empty storage bindings are not allowed; a zeroed element stands in.
-    fn bytes<T: bytemuck::Pod + bytemuck::Zeroable>(v: &[T]) -> Vec<u8> {
-        if v.is_empty() { bytemuck::bytes_of(&T::zeroed()).to_vec() } else { bytemuck::cast_slice(v).to_vec() }
-    }
-    let env_packed: Vec<[u32; 2]> = env.iter().map(|c| pack([c[0] as f32, c[1] as f32, c[2] as f32, 1.0])).collect();
-    let inputs = [
-        bytes(&nodes),
-        bytes(&tris),
-        bytes(&verts),
-        bytes(&instances),
-        bytes(&table.materials),
-        bytes(&table.textures),
-        bytes(&table.texels),
-        bytes(&lights),
-        bytes(&env_packed),
-        bytes(&cdf),
-    ];
-    #[allow(unused_mut)]
-    let mut pixels = gpu.trace(&inputs, size, spp, params);
-    #[cfg(feature = "oidn")]
-    denoise(size, &mut pixels)?;
-    Ok(Image { size, pixels })
+/// A scene on the GPU, to trace at any time. Its meshes, textures and sky are loaded once; a
+/// frame brings the poses, materials, lights and camera of its instant.
+pub struct Tracer<'a> {
+    gpu: &'a Gpu,
+    scene: &'a Resolved,
+    pipeline: wgpu::ComputePipeline,
+    meshes: Vec<Mesh>,
+    /// Each material's textures, the meshes' materials one after another.
+    textures: Vec<[[i32; 4]; 2]>,
+    env_size: [u32; 2],
+    /// False for a sky without light.
+    env_lit: bool,
+    /// The meshes' hierarchies, then from `top` on the frame's, whose leaves are instances.
+    nodes: wgpu::Buffer,
+    top: u32,
+    /// By binding, for the inputs that stay.
+    fixed: Vec<(u32, wgpu::Buffer)>,
+    params: wgpu::Buffer,
+    accum: wgpu::Buffer,
+    readback: wgpu::Buffer,
 }
 
-/// OIDN's ray-tracing filter over the color; alpha is kept.
-// ponytail: no albedo or normal guides; write them from the first hit when detail smears.
+/// A node's mesh: its hierarchy's root and its bounds.
+struct Mesh {
+    id: NodeId,
+    root: u32,
+    bounds: bvh::Bounds,
+}
+
+/// Images a pixel accumulates: color, and for OIDN the albedo and normal of what it shows.
+const LAYERS: usize = if cfg!(feature = "oidn") { 3 } else { 1 };
+
+impl<'a> Tracer<'a> {
+    pub fn new(gpu: &'a Gpu, scene: &'a Resolved, assets: &Registry) -> Result<Self, String> {
+        let limits = gpu.device.limits();
+        let room = u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size);
+        let mut nodes: Vec<bvh::Node> = vec![];
+        let mut tris: Vec<[u32; 4]> = vec![];
+        let mut verts: Vec<Vert> = vec![];
+        let mut meshes = vec![];
+        let mut table = Table { room: (room / 8) as usize, ..Default::default() };
+        let mut textures = vec![];
+        for (id, shape) in &scene.shapes {
+            let m = &shape.mesh;
+            if m.triangles.is_empty() || !scene.rest.contains_key(id) {
+                continue;
+            }
+            let corners = |t: &[u32; 3]| bvh::bounds(t.iter().map(|i| m.positions[*i as usize]));
+            let (local, order) = bvh::build(&m.triangles.iter().map(corners).collect::<Vec<_>>(), 4);
+            let (root, first_tri, first_vert) = (nodes.len() as u32, tris.len() as u32, verts.len() as u32);
+            nodes.extend(
+                local.iter().map(|n| bvh::Node { first: n.first + if n.count == 0 { root } else { first_tri }, ..*n }),
+            );
+            let first_material = textures.len() as u32;
+            for material in &shape.materials {
+                textures.push(table.textures_of(material, assets)?);
+            }
+            tris.extend(order.iter().map(|&i| {
+                let [a, b, c] = m.triangles[i as usize].map(|v| v + first_vert);
+                [a, b, c, first_material + m.parts[i as usize]]
+            }));
+            verts.extend(m.positions.iter().zip(&m.normals).enumerate().map(|(i, (p, n))| {
+                let [u, v] = m.uvs.get(i).copied().unwrap_or_default();
+                Vert { p: [p[0], p[1], p[2], u], n: [n[0], n[1], n[2], v] }
+            }));
+            meshes.push(Mesh { id: id.clone(), root, bounds: (local[0].lo, local[0].hi) });
+        }
+        let (env_size, env) = match &scene.scene.look.environment.sky {
+            Sky::Hdri { key, .. } => {
+                let bytes = assets.file(&key.0, Kind::Hdri).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
+                let image = hdr::decode(&bytes).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
+                let (size, pixels) = shrink(image.size, image.pixels);
+                (size, pixels.iter().map(|p| Rgb::from_rec709(p.map(f64::from)).0).collect::<Vec<_>>())
+            }
+            // White: the color comes with the frame.
+            Sky::Flat { .. } => ([64, 32], vec![[1.0; 3]; 64 * 32]),
+        };
+        let cdf = env_cdf(env_size, &env);
+        let env_packed: Vec<[u32; 2]> =
+            env.iter().map(|c| pack([c[0] as f32, c[1] as f32, c[2] as f32, 1.0])).collect();
+
+        let top = nodes.len() as u32;
+        // A binary tree with an instance a leaf has fewer nodes than twice its leaves.
+        nodes.extend(vec![bvh::Node::default(); 2 * meshes.len()]);
+        let storage = wgpu::BufferUsages::STORAGE;
+        let load = |what: &str, bytes: Vec<u8>, usage| {
+            let (size, most) = (bytes.len() as u64, room >> 20);
+            if size > room {
+                return Err(format!("the {what} take {} MiB, more than the {most} MiB this GPU binds", size >> 20));
+            }
+            Ok(gpu.buffer(&bytes, usage))
+        };
+        let pixels = scene.scene.output.resolution.iter().map(|s| u64::from(*s)).product::<u64>();
+        let frame = pixels * 16 * LAYERS as u64;
+        if frame > room {
+            return Err(format!("a frame takes {} MiB, more than the {} MiB this GPU binds", frame >> 20, room >> 20));
+        }
+        let empty = |size, usage| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false })
+        };
+        Ok(Tracer {
+            gpu,
+            scene,
+            pipeline: gpu.tracer(),
+            meshes,
+            textures,
+            env_size: env_size.map(|s| s as u32),
+            env_lit: cdf.last().is_some_and(|w| *w > 0.0),
+            nodes: load("meshes", bytes(&nodes), storage | wgpu::BufferUsages::COPY_DST)?,
+            top,
+            fixed: vec![
+                (2, load("meshes", bytes(&tris), storage)?),
+                (3, load("meshes", bytes(&verts), storage)?),
+                (6, load("textures", bytes(&table.textures), storage)?),
+                (7, load("textures", bytes(&table.texels), storage)?),
+                (9, load("HDRI", bytes(&env_packed), storage)?),
+                (10, load("HDRI", bytes(&cdf), storage)?),
+            ],
+            params: empty(size_of::<Params>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
+            accum: empty(frame, storage | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST),
+            readback: empty(frame, wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
+        })
+    }
+
+    /// The frame at `t`, exposed over `output.shutter` centered on it, `spp` samples a pixel,
+    /// denoised by OIDN with the `oidn` feature. Random numbers come from `aes_ir::seed` of the
+    /// camera and the frame number.
+    pub fn frame(&self, t: f64, spp: u32) -> Result<Image, String> {
+        let scene = self.scene;
+        let output = &scene.scene.output;
+        let size = output.resolution;
+        let fps = f64::from(output.fps);
+        let half_open = output.shutter.0 / (2.0 * PI) / fps / 2.0;
+        let (f0, f1, mid) = (scene.at(t - half_open), scene.at(t + half_open), scene.at(t));
+
+        let mut instances = vec![];
+        let mut boxes = vec![];
+        let mut materials = vec![];
+        for mesh in &self.meshes {
+            let ((open, op0), (close, op1)) = (&f0.nodes[&mesh.id], &f1.nodes[&mesh.id]);
+            let (open, close) = (rows(open), rows(close));
+            boxes.push(swept(&mesh.bounds, &[open, close]));
+            instances.push(Instance { open, close, root: mesh.root, op0: *op0 as f32, op1: *op1 as f32, pad: 0 });
+            for m in scene.materials(&mid, &mesh.id) {
+                materials.push(GpuMaterial { v: constants(m), tex: self.textures[materials.len()] });
+            }
+        }
+        let (tree, order) = bvh::build(&boxes, 1);
+        let tree: Vec<bvh::Node> =
+            tree.iter().map(|n| bvh::Node { first: n.first + if n.count == 0 { self.top } else { 0 }, ..*n }).collect();
+        let instances: Vec<Instance> = order.iter().map(|i| instances[*i as usize]).collect();
+        let lights = lights(scene, &mid);
+        let (color, rotation) = match &mid.environment.sky {
+            Sky::Hdri { rotation, .. } => ([1.0; 3], rotation.0),
+            Sky::Flat { color } => (color.0, 0.0),
+        };
+        let sky = scale(color, mid.environment.exposure.exp2());
+        let params = |pass: u32| Params {
+            cam: [camera(&f0.camera, size), camera(&f1.camera, size)],
+            size,
+            pass,
+            seed: (aes_ir::seed(&scene.scene.camera.id, "production") ^ (t * fps).round() as u64) as u32,
+            sky: v4(sky, 0.0),
+            env_size: self.env_size,
+            env_rotation: rotation as f32,
+            env_visible: u32::from(mid.environment.visible),
+            counts: [
+                instances.len() as u32,
+                lights.len() as u32,
+                BOUNCES,
+                u32::from(self.env_lit && grade::luma(sky) > 0.0),
+            ],
+            top: self.top,
+            orthographic: u32::from(mid.camera.projection != Projection::Perspective),
+            layers: LAYERS as u32,
+            pad: 0,
+        };
+
+        let Gpu { device, queue, .. } = self.gpu;
+        queue.write_buffer(&self.nodes, u64::from(self.top) * size_of::<bvh::Node>() as u64, &bytes(&tree));
+        let moving = [(4, bytes(&instances)), (5, bytes(&materials)), (8, bytes(&lights))]
+            .map(|(binding, b)| (binding, self.gpu.buffer(&b, wgpu::BufferUsages::STORAGE)));
+        let own = [(0, &self.params), (1, &self.nodes), (11, &self.accum)];
+        let entries: Vec<wgpu::BindGroupEntry> = own
+            .into_iter()
+            .chain(self.fixed.iter().chain(&moving).map(|(binding, b)| (*binding, b)))
+            .map(|(binding, b)| wgpu::BindGroupEntry { binding, resource: b.as_entire_binding() })
+            .collect();
+        let layout = &self.pipeline.get_bind_group_layout(0);
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+        // One pass a submission keeps each dispatch short enough for a watchdog.
+        for pass in 0..spp {
+            queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&params(pass)));
+            let mut encoder = device.create_command_encoder(&Default::default());
+            if pass == 0 {
+                encoder.clear_buffer(&self.accum, 0, None);
+            }
+            {
+                let mut cpass = encoder.begin_compute_pass(&Default::default());
+                cpass.set_pipeline(&self.pipeline);
+                cpass.set_bind_group(0, &bind, &[]);
+                cpass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            }
+            if pass + 1 == spp {
+                encoder.copy_buffer_to_buffer(&self.accum, 0, &self.readback, 0, self.accum.size());
+            }
+            queue.submit([encoder.finish()]);
+        }
+        self.readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map the accumulated frame"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the frame");
+        let sums: Vec<[f32; 4]> = {
+            let data = self.readback.slice(..).get_mapped_range().expect("mapped above");
+            let n = spp.max(1) as f32;
+            bytemuck::cast_slice::<_, [f32; 4]>(&data).iter().map(|s| s.map(|c| c / n)).collect()
+        };
+        self.readback.unmap();
+        #[cfg(feature = "oidn")]
+        let sums = denoise(size, sums)?;
+        Ok(Image { size, pixels: sums })
+    }
+}
+
+/// `v` as bytes. Empty storage bindings are not allowed; a zeroed element stands in.
+fn bytes<T: bytemuck::Pod>(v: &[T]) -> Vec<u8> {
+    if v.is_empty() { bytemuck::bytes_of(&T::zeroed()).to_vec() } else { bytemuck::cast_slice(v).to_vec() }
+}
+
+/// The world bounds of the box `b` under each of `poses`, and so of every pose mixed from
+/// them, with room for the rounding of rays taken into the object's frame.
+fn swept(b: &bvh::Bounds, poses: &[[[f32; 4]; 3]]) -> bvh::Bounds {
+    let corners = (0..8).map(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { b.0[k] } else { b.1[k] }));
+    let at = |m: &[[f32; 4]; 3], p: [f32; 3]| m.map(|r| r[0] * p[0] + r[1] * p[1] + r[2] * p[2] + r[3]);
+    let (lo, hi) = bvh::bounds(corners.flat_map(|p| poses.iter().map(move |m| at(m, p))));
+    let far = lo.iter().chain(&hi).fold(0.0f32, |a, c| a.max(c.abs()));
+    (lo.map(|c| c - far * 1e-5), hi.map(|c| c + far * 1e-5))
+}
+
+/// OIDN's ray-tracing filter over the color layer, guided by the albedo and normal layers;
+/// alpha is kept.
 #[cfg(feature = "oidn")]
-fn denoise(size: [u32; 2], pixels: &mut [[f32; 4]]) -> Result<(), String> {
+fn denoise(size: [u32; 2], mut layers: Vec<[f32; 4]>) -> Result<Vec<[f32; 4]>, String> {
     let fail = |e: oidn::Error| format!("OIDN: {e:?}");
     let device = oidn::Device::new().map_err(fail)?;
-    let mut rgb: Vec<f32> = pixels.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let count = size[0] as usize * size[1] as usize;
+    let [mut rgb, albedo, normal] = [0, 1, 2]
+        .map(|k| layers[k * count..(k + 1) * count].iter().flat_map(|p| [p[0], p[1], p[2]]).collect::<Vec<f32>>());
     oidn::RayTracing::new(&device)
         .hdr(true)
         .image_dimensions(size[0] as usize, size[1] as usize)
+        .albedo_normal(&albedo, &normal)
         .filter_in_place(&mut rgb)
         .map_err(fail)?;
     device.get_error().map_err(fail)?;
-    for (p, c) in pixels.iter_mut().zip(rgb.as_chunks::<3>().0) {
+    layers.truncate(count);
+    for (p, c) in layers.iter_mut().zip(rgb.as_chunks::<3>().0) {
         p[..3].copy_from_slice(c);
     }
-    Ok(())
+    Ok(layers)
 }
 
 impl Gpu {
-    /// Runs `spp` passes of `trace.wgsl` and averages them.
-    fn trace(&self, inputs: &[Vec<u8>; 10], size: [u32; 2], spp: u32, params: impl Fn(u32) -> Params) -> Vec<[f32; 4]> {
-        let device = &self.device;
-        let pipeline = self.tracer.get_or_init(|| {
-            let module = device.create_shader_module(wgpu::include_wgsl!("trace.wgsl"));
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    fn buffer(&self, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
+    }
+
+    fn tracer(&self) -> wgpu::ComputePipeline {
+        let compile = || {
+            let module = self.device.create_shader_module(wgpu::include_wgsl!("trace.wgsl"));
+            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("trace"),
                 layout: None,
                 module: &module,
@@ -253,68 +398,8 @@ impl Gpu {
                 compilation_options: Default::default(),
                 cache: None,
             })
-        });
-        let storage = |b: &[u8]| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: b,
-                usage: wgpu::BufferUsages::STORAGE,
-            })
         };
-        let buffers: Vec<wgpu::Buffer> = inputs.iter().map(|b| storage(b)).collect();
-        let pixels = u64::from(size[0]) * u64::from(size[1]);
-        let accum = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: pixels * 16,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let readback = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: pixels * 16,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: size_of::<Params>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }];
-        entries.extend(
-            buffers
-                .iter()
-                .enumerate()
-                .map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32 + 1, resource: b.as_entire_binding() }),
-        );
-        entries.push(wgpu::BindGroupEntry { binding: 11, resource: accum.as_entire_binding() });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &entries,
-        });
-        // One pass a submission keeps each dispatch short enough for a watchdog.
-        for pass in 0..spp {
-            self.queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&params(pass)));
-            let mut encoder = device.create_command_encoder(&Default::default());
-            {
-                let mut cpass = encoder.begin_compute_pass(&Default::default());
-                cpass.set_pipeline(pipeline);
-                cpass.set_bind_group(0, &bind, &[]);
-                cpass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-            }
-            if pass + 1 == spp {
-                encoder.copy_buffer_to_buffer(&accum, 0, &readback, 0, pixels * 16);
-            }
-            self.queue.submit([encoder.finish()]);
-        }
-        readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map the accumulated frame"));
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the frame");
-        let data = readback.slice(..).get_mapped_range().expect("mapped above");
-        let sums: &[[f32; 4]] = bytemuck::cast_slice(&data);
-        let n = spp.max(1) as f32;
-        sums.iter().map(|s| s.map(|c| c / n)).collect()
+        self.tracer.get_or_init(compile).clone()
     }
 }
 
@@ -415,17 +500,49 @@ fn lights(scene: &Resolved, frame: &Frame) -> Vec<Light> {
         .collect()
 }
 
-/// Materials and textures in the shader's layout, each image loaded once.
+/// A material's constants in the shader's order.
+fn constants(m: &Material) -> [[f32; 4]; 12] {
+    let c = |c: Rgb, w: f64| v4(c.0, w);
+    let emission = scale(m.emission_color.0, m.emission_luminance);
+    [
+        c(m.base_color, m.base_weight),
+        c(m.specular_color, m.specular_weight),
+        v4([m.base_metalness, m.base_diffuse_roughness, m.specular_roughness], m.specular_roughness_anisotropy),
+        c(m.transmission_color, m.transmission_weight),
+        [
+            m.specular_ior as f32,
+            m.transmission_depth.0 as f32,
+            m.transmission_dispersion_scale as f32,
+            m.transmission_dispersion_abbe_number as f32,
+        ],
+        c(m.subsurface_color, m.subsurface_weight),
+        c(m.fuzz_color, m.fuzz_weight),
+        c(m.coat_color, m.coat_weight),
+        [m.coat_roughness, m.coat_roughness_anisotropy, m.coat_ior, m.coat_darkening].map(|x| x as f32),
+        v4(emission, m.geometry_opacity),
+        [
+            m.thin_film_weight as f32,
+            (m.thin_film_thickness.0 * 1e9) as f32,
+            m.thin_film_ior as f32,
+            if m.geometry_thin_walled { 1.0 } else { 0.0 },
+        ],
+        [m.fuzz_roughness as f32, 0.0, 0.0, 0.0],
+    ]
+}
+
+/// Textures in the shader's layout, each image loaded once.
 #[derive(Default)]
 struct Table {
-    materials: Vec<GpuMaterial>,
     textures: Vec<Texture>,
     texels: Vec<[u32; 2]>,
+    /// Most texels the GPU binds.
+    room: usize,
     images: BTreeMap<(String, bool), (u32, u32, u32)>,
 }
 
 impl Table {
-    fn material(&mut self, m: &Material, assets: &Registry) -> Result<u32, String> {
+    /// Loads `m`'s textures: which one each parameter reads, or -1.
+    fn textures_of(&mut self, m: &Material, assets: &Registry) -> Result<[[i32; 4]; 2], String> {
         let mut tex = [[-1i32; 4]; 2];
         for t in &m.textures {
             let slot = match t.param {
@@ -446,36 +563,7 @@ impl Table {
             };
             self.textures.push(Texture { offset, w, h, scale, uv, channel: t.channel as u32, pad: [0; 2] });
         }
-        let c = |c: Rgb, w: f64| v4(c.0, w);
-        let emission = scale(m.emission_color.0, m.emission_luminance);
-        self.materials.push(GpuMaterial {
-            v: [
-                c(m.base_color, m.base_weight),
-                c(m.specular_color, m.specular_weight),
-                v4([m.base_metalness, m.base_diffuse_roughness, m.specular_roughness], m.specular_roughness_anisotropy),
-                c(m.transmission_color, m.transmission_weight),
-                [
-                    m.specular_ior as f32,
-                    m.transmission_depth.0 as f32,
-                    m.transmission_dispersion_scale as f32,
-                    m.transmission_dispersion_abbe_number as f32,
-                ],
-                c(m.subsurface_color, m.subsurface_weight),
-                c(m.fuzz_color, m.fuzz_weight),
-                c(m.coat_color, m.coat_weight),
-                [m.coat_roughness, m.coat_roughness_anisotropy, m.coat_ior, m.coat_darkening].map(|x| x as f32),
-                v4(emission, m.geometry_opacity),
-                [
-                    m.thin_film_weight as f32,
-                    (m.thin_film_thickness.0 * 1e9) as f32,
-                    m.thin_film_ior as f32,
-                    if m.geometry_thin_walled { 1.0 } else { 0.0 },
-                ],
-                [m.fuzz_roughness as f32, 0.0, 0.0, 0.0],
-            ],
-            tex,
-        });
-        Ok(self.materials.len() as u32 - 1)
+        Ok(tex)
     }
 
     /// A registry image: sRGB Rec.709 to linear ACEScg for colors, raw otherwise.
@@ -486,6 +574,12 @@ impl Table {
         }
         let image = assets.image(key).map_err(|e| format!("image `{key}`: {e}"))?;
         let (w, h) = image.dimensions();
+        if self.texels.len() + w as usize * h as usize > self.room {
+            return Err(format!(
+                "image `{key}`: the textures take more than the {} MiB this GPU binds",
+                self.room >> 17
+            ));
+        }
         let decode = |c: f32| {
             let c = f64::from(c);
             if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -503,5 +597,29 @@ impl Table {
         let found = (offset, w, h);
         self.images.insert((key.to_string(), color), found);
         Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn textures_the_gpu_cannot_bind_are_an_error() {
+        let dir = std::env::temp_dir().join(format!("aes-texels-{}", std::process::id()));
+        let mut assets = Registry::open(&dir).unwrap();
+        let png = crate::png(&Image { size: [2, 2], pixels: vec![[1.0; 4]; 4] });
+        let asset = aes_assets::Asset {
+            kind: Kind::Image,
+            license: aes_assets::License::Cc0,
+            source: "test".into(),
+            parts: vec![],
+        };
+        assets.ingest("white", &png, asset).unwrap();
+        for (room, loads) in [(3, false), (4, true)] {
+            let mut table = Table { room, ..Default::default() };
+            assert_eq!(table.image("white", true, &assets).is_ok(), loads, "{room}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

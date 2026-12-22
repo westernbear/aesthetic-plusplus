@@ -13,7 +13,7 @@ mod hdr;
 mod trace;
 
 pub use grade::{blackbody, grade};
-pub use trace::production;
+pub use trace::Tracer;
 
 use aes_assets::Registry;
 use aes_geom::{add, scale, sub};

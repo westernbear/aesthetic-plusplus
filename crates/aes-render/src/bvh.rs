@@ -1,10 +1,14 @@
-//! Bounding volume hierarchy over a shape's triangles, built by binned SAH.
+//! Bounding volume hierarchies, over a shape's triangles or a frame's instances, built by
+//! binned SAH.
+
+/// The low and high corner of a box.
+pub type Bounds = ([f32; 3], [f32; 3]);
 
 /// A node: bounds, and either two children at `first` and `first + 1` (`count` 0) or the
-/// triangles `first..first + count` of the reordered list.
+/// items `first..first + count` of the reordered list.
 /// Laid out as the shader reads it.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Debug, Default, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Node {
     pub lo: [f32; 3],
     pub first: u32,
@@ -13,35 +17,35 @@ pub struct Node {
 }
 
 const BINS: usize = 16;
-const LEAF: usize = 4;
 
-fn grow(b: &mut ([f32; 3], [f32; 3]), p: [f32; 3]) {
+fn grow(b: &mut Bounds, p: [f32; 3]) {
     b.0 = [0, 1, 2].map(|k| b.0[k].min(p[k]));
     b.1 = [0, 1, 2].map(|k| b.1[k].max(p[k]));
 }
 
-fn empty() -> ([f32; 3], [f32; 3]) {
+fn empty() -> Bounds {
     ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3])
 }
 
-fn area(b: &([f32; 3], [f32; 3])) -> f32 {
+fn area(b: &Bounds) -> f32 {
     let d = [0, 1, 2].map(|k| (b.1[k] - b.0[k]).max(0.0));
     d[0] * d[1] + d[1] * d[2] + d[2] * d[0]
 }
 
-/// The nodes, root first, and the triangle order the leaves index.
-pub fn build(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> (Vec<Node>, Vec<u32>) {
-    let boxes: Vec<([f32; 3], [f32; 3])> = triangles
-        .iter()
-        .map(|t| {
-            let mut b = empty();
-            t.iter().for_each(|i| grow(&mut b, positions[*i as usize]));
-            b
-        })
-        .collect();
+/// The smallest box around `points`.
+pub fn bounds(points: impl Iterator<Item = [f32; 3]>) -> Bounds {
+    points.fold(empty(), |mut b, p| {
+        grow(&mut b, p);
+        b
+    })
+}
+
+/// The nodes over items with these `boxes`, root first, and the item order the leaves index.
+/// `leaf` items or fewer are not split further.
+pub fn build(boxes: &[Bounds], leaf: usize) -> (Vec<Node>, Vec<u32>) {
     let centers: Vec<[f32; 3]> = boxes.iter().map(|b| [0, 1, 2].map(|k| (b.0[k] + b.1[k]) / 2.0)).collect();
-    let mut order: Vec<u32> = (0..triangles.len() as u32).collect();
-    let mut nodes = vec![Node { lo: [0.0; 3], first: 0, hi: [0.0; 3], count: triangles.len() as u32 }];
+    let mut order: Vec<u32> = (0..boxes.len() as u32).collect();
+    let mut nodes = vec![Node { lo: [0.0; 3], first: 0, hi: [0.0; 3], count: boxes.len() as u32 }];
     let mut todo = vec![0usize];
     while let Some(n) = todo.pop() {
         let (first, count) = (nodes[n].first as usize, nodes[n].count as usize);
@@ -54,7 +58,7 @@ pub fn build(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> (Vec<Node>, Vec<
             grow(&mut c, centers[t as usize]);
         }
         (nodes[n].lo, nodes[n].hi) = b;
-        if count <= LEAF {
+        if count <= leaf {
             continue;
         }
         // The cheapest of BINS - 1 planes on each axis, by surface area times count.
@@ -127,10 +131,12 @@ mod tests {
             positions.extend([[x, 0.0, z], [x + 0.5, 0.0, z], [x, 0.5, z + 0.5]]);
             triangles.push([3 * i, 3 * i + 1, 3 * i + 2]);
         }
-        let (nodes, order) = super::build(&positions, &triangles);
+        let boxes: Vec<_> =
+            triangles.iter().map(|t| super::bounds(t.iter().map(|i: &u32| positions[*i as usize]))).collect();
+        let (nodes, order) = super::build(&boxes, 4);
         let mut seen = vec![0; triangles.len()];
         for n in nodes.iter().filter(|n| n.count > 0) {
-            assert!(n.count as usize <= super::LEAF);
+            assert!(n.count <= 4);
             for &t in &order[n.first as usize..(n.first + n.count) as usize] {
                 seen[t as usize] += 1;
                 for p in triangles[t as usize].map(|i| positions[i as usize]) {

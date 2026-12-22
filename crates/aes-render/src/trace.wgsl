@@ -24,10 +24,14 @@ struct Camera { eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f }
 struct Params {
     cam: array<Camera, 2>,
     size: vec2u, pass_: u32, seed: u32,
-    orthographic: u32,
-    @align(16) env_size: vec2u, env_rotation: f32, env_visible: u32,
+    // What the sky's texels are times.
+    sky: vec4f,
+    env_size: vec2u, env_rotation: f32, env_visible: u32,
     // instances, lights, bounces, 1 when the environment gives light
     counts: vec4u,
+    // where the instances' hierarchy starts in nodes; whether rays run parallel; the images
+    // accumulated: color, then for a denoiser albedo and normal
+    top: u32, orthographic: u32, layers: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -101,56 +105,86 @@ fn safe_inv(d: vec3f) -> vec3f {
     return 1.0 / select(d, s * 1e-20, abs(d) < vec3f(1e-20));
 }
 
-fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
-    var best = Hit(tmax, NONE, 0u, 0.0, 0.0);
-    for (var k = 0u; k < params.counts.x; k++) {
-        let xf = xf_at(k, tau);
-        let im = inv3(xf.m);
-        let oo = im * (o - xf.t);
-        let od = im * d;
-        let inv = safe_inv(od);
-        var stack: array<u32, 64>;
-        stack[0] = instances[k].root;
-        var sp = 1u;
-        while sp > 0u {
-            sp -= 1u;
-            let n = nodes[stack[sp]];
-            if n.count == 0u {
-                let ta = box_t(nodes[n.first], oo, inv, best.t);
-                let tb = box_t(nodes[n.first + 1u], oo, inv, best.t);
-                // Push the far child first so the near one is visited next.
-                let near = select(n.first + 1u, n.first, ta <= tb);
-                let far = select(n.first, n.first + 1u, ta <= tb);
-                if max(ta, tb) < INF && sp < 63u {
-                    stack[sp] = far;
-                    sp += 1u;
-                }
-                if min(ta, tb) < INF && sp < 63u {
-                    stack[sp] = near;
-                    sp += 1u;
-                }
+// The nearest hit on instance `k` before `hit`, or `hit`.
+fn trace_in(k: u32, o: vec3f, d: vec3f, tau: f32, hit: Hit) -> Hit {
+    var best = hit;
+    let xf = xf_at(k, tau);
+    let im = inv3(xf.m);
+    let oo = im * (o - xf.t);
+    let od = im * d;
+    let inv = safe_inv(od);
+    var stack: array<u32, 64>;
+    stack[0] = instances[k].root;
+    var sp = 1u;
+    while sp > 0u {
+        sp -= 1u;
+        let n = nodes[stack[sp]];
+        if n.count == 0u {
+            let ta = box_t(nodes[n.first], oo, inv, best.t);
+            let tb = box_t(nodes[n.first + 1u], oo, inv, best.t);
+            // Push the far child first so the near one is visited next.
+            let near = select(n.first + 1u, n.first, ta <= tb);
+            let far = select(n.first, n.first + 1u, ta <= tb);
+            if max(ta, tb) < INF && sp < 63u {
+                stack[sp] = far;
+                sp += 1u;
+            }
+            if min(ta, tb) < INF && sp < 63u {
+                stack[sp] = near;
+                sp += 1u;
+            }
+            continue;
+        }
+        for (var i = n.first; i < n.first + n.count; i++) {
+            let tri = tris[i].i;
+            let p0 = verts[tri.x].p.xyz;
+            let e1 = verts[tri.y].p.xyz - p0;
+            let e2 = verts[tri.z].p.xyz - p0;
+            let pv = cross(od, e2);
+            let det = dot(e1, pv);
+            if abs(det) < 1e-20 {
                 continue;
             }
-            for (var i = n.first; i < n.first + n.count; i++) {
-                let tri = tris[i].i;
-                let p0 = verts[tri.x].p.xyz;
-                let e1 = verts[tri.y].p.xyz - p0;
-                let e2 = verts[tri.z].p.xyz - p0;
-                let pv = cross(od, e2);
-                let det = dot(e1, pv);
-                if abs(det) < 1e-20 {
-                    continue;
-                }
-                let id = 1.0 / det;
-                let tv = oo - p0;
-                let u = dot(tv, pv) * id;
-                let qv = cross(tv, e1);
-                let v = dot(od, qv) * id;
-                let t = dot(e2, qv) * id;
-                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > EPS && t < best.t {
-                    best = Hit(t, k, i, u, v);
-                }
+            let id = 1.0 / det;
+            let tv = oo - p0;
+            let u = dot(tv, pv) * id;
+            let qv = cross(tv, e1);
+            let v = dot(od, qv) * id;
+            let t = dot(e2, qv) * id;
+            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > EPS && t < best.t {
+                best = Hit(t, k, i, u, v);
             }
+        }
+    }
+    return best;
+}
+
+fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
+    var best = Hit(tmax, NONE, 0u, 0.0, 0.0);
+    if params.counts.x == 0u {
+        return best;
+    }
+    let inv = safe_inv(d);
+    var stack: array<u32, 64>;
+    stack[0] = params.top;
+    var sp = 1u;
+    while sp > 0u {
+        sp -= 1u;
+        let n = nodes[stack[sp]];
+        if box_t(n, o, inv, best.t) == INF {
+            continue;
+        }
+        if n.count == 0u {
+            let near = box_t(nodes[n.first], o, inv, best.t) <= box_t(nodes[n.first + 1u], o, inv, best.t);
+            if sp < 63u {
+                stack[sp] = select(n.first, n.first + 1u, near);
+                stack[sp + 1u] = select(n.first + 1u, n.first, near);
+                sp += 2u;
+            }
+            continue;
+        }
+        for (var k = n.first; k < n.first + n.count; k++) {
+            best = trace_in(k, o, d, tau, best);
         }
     }
     return best;
@@ -551,7 +585,7 @@ fn env_cell(uv: vec2f) -> vec2u {
 fn env_radiance(d: vec3f) -> vec3f {
     let c = env_cell(env_uv(d));
     let q = env[c.y * params.env_size.x + c.x];
-    return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)).xyz;
+    return vec4f(unpack2x16float(q.x), unpack2x16float(q.y)).xyz * params.sky.xyz;
 }
 
 fn cdf_step(i: u32, start: u32) -> f32 {
@@ -785,6 +819,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             if dot(mapped, -d) > 0.0 {
                 n = mapped;
             }
+        }
+        if params.layers > 1u && bounces == 1u {
+            let layer = size.x * size.y;
+            accum[layer + pix] += vec4f(mix(m.base, vec3f(1.0), m.trans_w), 0.0);
+            accum[2u * layer + pix] += vec4f(n, 0.0);
         }
         let tt = normalize(s.t - n * dot(n, s.t));
         let frame = mat3x3f(tt, cross(n, tt), n);

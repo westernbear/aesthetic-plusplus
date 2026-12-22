@@ -1,12 +1,17 @@
 use aes_assets::{Asset, Kind, License, Registry};
 use aes_ir::{Channel, ImageKey, Mapping, Material, NodeId, Rgb, TexParam, Texture};
-use aes_render::{Gpu, blackbody, production};
+use aes_media::Image;
+use aes_render::{Gpu, Tracer, blackbody};
 use aes_scene::Resolved;
 
 const SIZE: usize = 48;
 
 fn registry() -> Registry {
     Registry::open(&std::env::temp_dir().join(format!("aes-production-{}", std::process::id()))).unwrap()
+}
+
+fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u32) -> Result<Image, String> {
+    Tracer::new(gpu, scene, assets)?.frame(t, spp)
 }
 
 /// `nodes` and `extra` scene arguments, at 48 px square.
@@ -291,4 +296,41 @@ fn keyed_materials_and_sky_show_in_both_renderers() {
     let drawn = aes_render::draft(&gpu, &scene, &scene.at(1.1), aes_render::View::Camera, size).color;
     let drawn = rec709(drawn.pixels[middle]);
     assert!(drawn[1] > 5.0 * drawn[0], "{drawn:?}");
+}
+
+#[test]
+fn a_tracer_repeats_a_frame_whatever_it_traced_before() {
+    let gpu = Gpu::new().unwrap();
+    let nodes = r##"box = ae.at(ae.geo.round_box("box", (cm(6), cm(6), cm(6))), (cm(8), cm(0), cm(0)))
+ball = ae.geo.group("ball", ae.geo.sphere("orb", cm(5)), box)"##;
+    let motion = r##"ae.par(
+        ae.motion.spin("spin", box, by=deg(180), driver=ae.motion.ease(s(1))),
+        ae.motion.material_keys("tint", ball, color=[(s(0), ae.color.linear("#ff0000")), (s(1), ae.color.linear("#00ff00"))]),
+        ae.motion.sky_keys("dawn", exposure=[(s(0), 0.0), (s(1), 1.0)]))"##;
+    let scene = resolve(nodes, &format!("{}, motion={motion}", look(r##"ae.light.flat("#ffffff")"##)));
+    let tracer = Tracer::new(&gpu, &scene, &registry()).unwrap();
+    for t in [0.0, 0.9, 0.4] {
+        assert_eq!(tracer.frame(t, 2), production(&gpu, &scene, &registry(), t, 2), "at {t} s");
+    }
+}
+
+#[test]
+fn every_instance_of_many_is_hit() {
+    let gpu = Gpu::new().unwrap();
+    // A wall of 25 balls, each with a smaller one inside it: their boxes share a center, so no
+    // plane parts them.
+    let balls: Vec<String> = (0..50)
+        .map(|i| {
+            let (x, y, r) = (i / 2 % 5 * 5 - 10, i / 10 * 5 - 10, 2 - i % 2);
+            format!("ae.at(ae.geo.sphere(\"b{i}\", cm({r})), (cm({x}), cm({y}), cm(0)))")
+        })
+        .collect();
+    let nodes = format!("ball = ae.geo.group(\"ball\", {})", balls.join(", "));
+    let scene = resolve(&nodes, &look(r##"ae.light.flat("#ffffff")"##));
+    let traced = production(&gpu, &scene, &registry(), 0.0, 8).unwrap();
+    let drawn = aes_render::draft(&gpu, &scene, &scene.at(0.0), aes_render::View::Camera, [SIZE as u32; 2]).color;
+    let on = |image: &Image, i: usize| image.pixels[i][3] > 0.5;
+    let covered = (0..SIZE * SIZE).filter(|i| on(&drawn, *i)).count();
+    let differ = (0..SIZE * SIZE).filter(|i| on(&traced, *i) != on(&drawn, *i)).count();
+    assert!(covered > 200 && differ * 10 < covered, "{differ} of {covered} pixels differ");
 }
