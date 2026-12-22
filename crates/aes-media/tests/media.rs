@@ -120,3 +120,23 @@ fn encoded_frames_decode_to_the_same_count_and_color() {
     let mean = out.stdout.iter().map(|&v| f64::from(v)).sum::<f64>() / out.stdout.len() as f64;
     assert!((mean - 127.5).abs() < 3.0, "{mean}");
 }
+
+#[test]
+fn prores_holds_straight_alpha_and_h264_lies_over_black() {
+    // Half-covered light gray, premultiplied.
+    let half = Image { size: [64, 48], pixels: vec![[0.4, 0.4, 0.4, 0.5]; 64 * 48] };
+    for (codec, name, want) in [(Codec::ProRes4444, "mov", [204, 128]), (Codec::H264, "mp4", [102, 255])] {
+        let path = std::env::temp_dir().join(format!("aes-media-alpha-{}.{name}", std::process::id()));
+        let mut enc = Encoder::start(&path, codec, 30, half.size).unwrap();
+        enc.push(&half).unwrap();
+        enc.finish().unwrap();
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-i"])
+            .arg(&path)
+            .args(["-f", "rawvideo", "-pix_fmt", "ya8", "-"])
+            .output()
+            .unwrap();
+        let got = [out.stdout[0], out.stdout[1]];
+        assert!(got.iter().zip(want).all(|(a, b): (&u8, i32)| (i32::from(*a) - b).abs() <= 3), "{name}: {got:?}");
+    }
+}

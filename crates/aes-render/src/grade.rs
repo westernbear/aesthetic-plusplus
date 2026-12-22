@@ -1,7 +1,7 @@
-//! The look's grade, in ACEScg, then AgX to display.
+//! The look's grade, in ACEScg, then the view transform to display.
 
 use aes_ir::{Grade, Tonemap};
-use aes_media::Image;
+use aes_media::{Image, straight};
 
 type M3 = [[f64; 3]; 3];
 
@@ -81,7 +81,10 @@ fn adapt(from: [f64; 2]) -> M3 {
 }
 
 /// Exposure, white balance, contrast and saturation, bloom and halation, vignette and
-/// grain, then the AgX view transform; alpha passes through. `frame` reseeds the grain.
+/// grain, then the view transform. Each step sees a pixel's color undimmed by its alpha, which
+/// passes through. `frame` reseeds the grain.
+// ponytail: glow past a silhouette on a transparent ground has no alpha to show with and is
+// lost; raise alpha by the glow's share if a transparent shot needs its halo.
 pub fn grade(image: &Image, grade: &Grade, frame: u64) -> Image {
     let [w, h] = image.size.map(|s| s as usize);
     let balance = adapt(planck(grade.white_balance)).map(|r| r.map(|c| c * grade.exposure.exp2()));
@@ -89,10 +92,11 @@ pub fn grade(image: &Image, grade: &Grade, frame: u64) -> Image {
         .pixels
         .iter()
         .map(|p| {
-            let c = mul(&balance, [p[0], p[1], p[2]].map(f64::from));
+            let [r, g, b, a] = straight(*p).map(f64::from);
+            let c = mul(&balance, [r, g, b]);
             let c = c.map(|v| MID_GRAY * (v.max(0.0) / MID_GRAY).powf(grade.contrast));
             let l = luma(c);
-            c.map(|v| l + (v - l) * grade.saturation)
+            c.map(|v| (l + (v - l) * grade.saturation) * a)
         })
         .collect();
     let width = w as f64;
@@ -123,8 +127,9 @@ pub fn grade(image: &Image, grade: &Grade, frame: u64) -> Image {
             if grade.grain > 0.0 {
                 gain *= 1.0 + 2.0 * grade.grain * noise(frame, i as u64);
             }
-            let out = agx(c.map(|v| v * gain), grade.tonemap);
-            [out[0] as f32, out[1] as f32, out[2] as f32, p[3]]
+            let a = f64::from(p[3]);
+            let out = if a > 0.0 { view(c.map(|v| v * gain / a), grade.tonemap) } else { [0.0; 3] };
+            [(out[0] * a) as f32, (out[1] * a) as f32, (out[2] * a) as f32, p[3]]
         })
         .collect();
     Image { size: image.size, pixels }
@@ -135,19 +140,23 @@ pub(crate) fn luma(c: [f64; 3]) -> f64 {
 }
 
 /// Display-encoded Rec.709 from ACEScg.
-fn agx(c: [f64; 3], look: Tonemap) -> [f64; 3] {
-    let c = mul(&AGX_INSET, mul(&aes_ir::AP1_TO_REC709, c));
+fn view(c: [f64; 3], tonemap: Tonemap) -> [f64; 3] {
+    let c = mul(&aes_ir::AP1_TO_REC709, c);
+    if tonemap == Tonemap::Srgb {
+        let encode = |v: f64| if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        return c.map(|v| encode(v.clamp(0.0, 1.0)));
+    }
+    let c = mul(&AGX_INSET, c);
     let c = c.map(|v| {
         let x = (v.max(1e-10).log2().clamp(AGX_EV[0], AGX_EV[1]) - AGX_EV[0]) / (AGX_EV[1] - AGX_EV[0]);
         let (x2, x4) = (x * x, x * x * x * x);
         15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
     });
-    let c = match look {
-        Tonemap::Agx => c,
-        Tonemap::AgxPunchy => {
-            let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-            c.map(|v| l + 1.4 * (v.max(0.0).powf(1.35) - l))
-        }
+    let c = if tonemap == Tonemap::AgxPunchy {
+        let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        c.map(|v| l + 1.4 * (v.max(0.0).powf(1.35) - l))
+    } else {
+        c
     };
     mul(&AGX_OUTSET, c).map(|v| v.clamp(0.0, 1.0))
 }

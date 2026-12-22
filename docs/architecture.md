@@ -25,7 +25,7 @@ aes-assets       hash-pinned registry (meshes, HDRIs, fonts, images), Imported, 
 aes-geom         node meshes: analytic primitives, CSG (manifold3d 3.5), voids, bevel, solidify
 aes-media        Image; text layout (parley, keep-all), overlay drawing (vello_cpu), ffmpeg Encoder
 aes-scene        resolve: references, shapes, placement, constraint + camera solve, S(t)
-aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade (AgX)
+aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade and view transform
 aes-check        physics, composition, motion and text checkers
 aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics, goal distance
 aes              CLI: compile validate render diff export agent eval
@@ -100,8 +100,8 @@ After H1:
 - Image-to-3D: Tripo H3.1 is primary (version pinned, seed passed). Meshy 7.5 is the backup,
   with training on user data turned off.
 - Only shape and base color are requested. The base color helps a person name the
-  connected components on a turntable at ingest; scenes never render it, because each
-  part gets an OpenPBR material.
+  connected components on a turntable at ingest. A part's OpenPBR material covers it; a file's
+  own materials and textures draw only under `file_materials`.
 - Library: Poly Haven (HDRIs), ambientCG (materials) and Objaverse, filtered to CC0 and
   CC-BY, with attribution recorded.
 
@@ -214,6 +214,8 @@ follows.
 | `grade(image, grade)` | `grade(image, grade, frame)` | Grain must change every frame, and nothing else in the call does. |
 | A baked AgX LUT | AgX evaluated per pixel: ACEScg to linear Rec.709, Sobotka's inset and outset matrices, bwrensch's polynomial fit of the sigmoid (Punchy: power 1.35, saturation 1.4); the result is display-encoded, as AgX's sigmoid targets a 2.2 display | No LUT file to ship, version or interpolate; the fit's error is far below 8-bit steps. |
 | White balance | Bradford adaptation from the blackbody chromaticity at `white_balance` (Kim et al.'s fit) to ACEScg's white; lights emit `aes_render::blackbody(kelvin)` | One definition of a kelvin value for lights and the grade, so a light at the white balance renders white. |
+| `Image` alpha unstated | Premultiplied everywhere; the grade works on the color divided by alpha; PNG and ProRes 4444 are written straight, H.264 over black | A half-covered edge pixel went through AgX's curve at half its color, so cut-outs had a dark rim. |
+| AgX is the only view transform | `Tonemap::Srgb`, no view transform; the presets keep AgX | AgX softens saturated colors, and a brand color or a web page has to match. Colors are exact under light at the white balance; a flat white surround is D65, which the 6500 K balance renders a little warm. |
 | Draft shading | Base color times a two-sided headlight; textures, transparency and emission left to production; a node is drawn once its opacity reaches one half; an HDRI surround reads as 18 % gray. The front, side and top views are orthographic and fit every node but cycloramas | The draft is for ids, depth and layout at loop speed (10–20 ms a view on lavapipe). |
 | `draft(gpu, scene, t, ...)` | `draft(gpu, scene, frame, ...)`, with `Resolved::rest_frame` beside `Resolved::at` | Composition is checked on the solved rest pose: frame constraints describe it, and an orbit would otherwise move every subject off its slot. |
 | Where composition and text are judged | Composition at rest; text at the last frame, where reveals have ended and the camera has settled. Subjects for the action-safe and merge checks are the camera target and framed nodes | A pedestal or backdrop may fill the frame; the subject may not. |
@@ -227,7 +229,8 @@ follows.
 | Shutter placement unstated | Centered on the frame's time | Keyframes land mid-smear, as Blender's default does. |
 | One BVH over the scene | An SAH BVH (16 bins) a shape; rays test every instance, whose 3×4 matrix is interpolated between shutter open and close | Product shots hold tens of nodes; motion blur needs no refit. Past a few hundred instances a top-level BVH pays. |
 | "the full OpenPBR model" | Stochastic layering: fuzz (Charlie, albedo taken as 0.25 when dimming the layers below), coat, F82-tint metal, dielectric GGX with exact Fresnel, Fujii Oren–Nayar, thin film (Airy, at 630/532/465 nm, metal IOR from F0), glass with Beer absorption and hero-channel dispersion (Cauchy through the Abbe number). Subsurface is a Lambert lobe of its color; `transmission_scatter`, `coat_darkening` and the coat's effect on the specular IOR are ignored | Each lobe is the spec's shape; the layering, subsurface and volumes are where the cost was. |
-| Texture lookup unstated | PNG only, box-projected in object space at `scale` repeats a meter, nearest texel; base color is sRGB Rec.709, other parameters raw | Meshes carry no UVs; `scale` was already per meter. |
+| Texture lookup unstated | An image multiplies its parameter's constant, as in glTF; it lies on the mesh's own UVs or is projected along the node's axes at `scale` repeats a meter; bilinear, repeating, no mips; base color and emission are sRGB Rec.709, other parameters raw, a one-number parameter reads the `channel` it names | GLBs come textured, with roughness and metalness in two channels of one image. `ae.mat.textured` sets the constant to 1, so a program's texture still stands for the whole value. |
+| `read_glb` drops materials | `Registry::mesh` returns the file's materials and each triangle's; `file_materials` (default false) draws with them where neither `parts` nor the node's material does. An image inside a GLB is the image key `<mesh>#<number>` | Products arrive as textured GLBs. The default keeps the H1 conditions as they were. |
 | Environment mapping unstated | Blender's equirect convention (glTF axes), halved until at most 2048 px wide, importance-sampled by luminance × solid angle | A bpy scene and ours light the same way from the same file. |
 | Softboxes seen by the camera | Hidden from camera rays, seen in reflections | Studio softboxes sit off frame; a white card on screen is never wanted. |
 | Default device limits | `Gpu::new` asks for the adapter's own limits | The tracer binds eleven storage buffers; the portable default is eight. |

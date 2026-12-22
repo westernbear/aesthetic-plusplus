@@ -18,11 +18,17 @@ use vello_cpu::kurbo::{Affine, Rect};
 use vello_cpu::peniko::color::{AlphaColor, Srgb};
 use vello_cpu::{Glyph, Pixmap, RenderContext, Resources};
 
-/// RGBA f32, row-major. Scene-linear ACEScg before `grade`, display sRGB after it.
+/// RGBA f32, row-major, premultiplied: what a pixel's samples average to where only some hit
+/// anything. Scene-linear ACEScg before `grade`, display sRGB after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Image {
     pub size: [u32; 2],
     pub pixels: Vec<[f32; 4]>,
+}
+
+/// A premultiplied pixel with its color undimmed by alpha, as image files hold it.
+pub fn straight([r, g, b, a]: [f32; 4]) -> [f32; 4] {
+    if a > 0.0 { [r / a, g / a, b / a, a] } else { [0.0; 4] }
 }
 
 /// An overlay laid out on a frame of `size`, in pixels.
@@ -210,9 +216,9 @@ pub fn draw(image: &mut Image, overlays: &[(&TextOverlay, &OverlayState)], asset
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Codec {
-    /// `-c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le`
+    /// With alpha. `-c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le`
     ProRes4444,
-    /// `-c:v libx264 -pix_fmt yuv420p`
+    /// No alpha: what is transparent lies over black. `-c:v libx264 -pix_fmt yuv420p`
     H264,
 }
 
@@ -220,6 +226,7 @@ pub enum Codec {
 // ponytail: the ffmpeg CLI keeps codec licensing out of the binary; review it before shipping a product.
 pub struct Encoder {
     child: Child,
+    codec: Codec,
 }
 
 impl Encoder {
@@ -241,14 +248,18 @@ impl Encoder {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| io::Error::new(e.kind(), format!("ffmpeg: {e}")))?;
-        Ok(Encoder { child })
+        Ok(Encoder { child, codec })
     }
 
     pub fn push(&mut self, frame: &Image) -> io::Result<()> {
         // gbrapf32le is planar: every G, then every B, R and A.
         let mut planes = Vec::with_capacity(frame.pixels.len() * 16);
+        let pixels: Vec<[f32; 4]> = match self.codec {
+            Codec::ProRes4444 => frame.pixels.iter().map(|p| straight(*p)).collect(),
+            Codec::H264 => frame.pixels.clone(),
+        };
         for channel in [1, 2, 0, 3] {
-            for p in &frame.pixels {
+            for p in &pixels {
                 planes.extend_from_slice(&p[channel].to_le_bytes());
             }
         }

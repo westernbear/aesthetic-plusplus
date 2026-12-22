@@ -5,11 +5,15 @@ use crate::{Driver, Environment, Length, Light, dsl};
 #[dsl]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tonemap {
+    /// A film-like shoulder: highlights roll off, and saturated colors soften toward white.
     Agx,
     AgxPunchy,
+    /// None: a surface lit to 1 at the white balance shows its color as written, and anything
+    /// brighter clips. For matching a brand color or a web page.
+    Srgb,
 }
 
-/// Compositor grade, applied in ACEScg before the AgX view transform.
+/// Compositor grade, applied in ACEScg before the view transform `tonemap`.
 #[dsl]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grade {

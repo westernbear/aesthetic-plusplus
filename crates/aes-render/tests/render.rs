@@ -1,7 +1,7 @@
 use aes_assets::Registry;
 use aes_ir::{Grade, Tonemap};
 use aes_media::Image;
-use aes_render::{Gpu, View, blackbody, draft, grade};
+use aes_render::{Gpu, View, blackbody, draft, grade, png};
 use aes_scene::Resolved;
 
 /// A box on a pedestal before a flat blue surround, the camera on the box.
@@ -122,4 +122,37 @@ fn bloom_spreads_a_highlight() {
     spot.pixels[32 * 64 + 32] = [500.0, 500.0, 500.0, 1.0];
     let near = |b: f64| grade(&spot, &Grade { bloom: b, ..neutral() }, 0).pixels[32 * 64 + 34][1];
     assert!(near(0.05) > near(0.0) + 0.01, "{} {}", near(0.05), near(0.0));
+}
+
+#[test]
+fn a_half_covered_pixel_keeps_the_color_of_the_solid_beside_it() {
+    // Premultiplied, as the tracer averages it: half the samples saw the surface.
+    let [r, g, b] = [0.6f32, 0.2, 0.05];
+    let edge = Image { size: [2, 1], pixels: vec![[r, g, b, 1.0], [r / 2.0, g / 2.0, b / 2.0, 0.5]] };
+    let look = Grade { exposure: 0.7, contrast: 1.2, saturation: 1.1, ..neutral() };
+    let out = grade(&edge, &look, 0).pixels;
+    assert_eq!(out[1][3], 0.5);
+    assert!((0..3).all(|k| (out[1][k] / 0.5 - out[0][k]).abs() < 1e-5), "{out:?}");
+}
+
+#[test]
+fn a_png_holds_straight_alpha() {
+    let bytes = png(&Image { size: [2, 1], pixels: vec![[0.25, 0.5, 0.0, 0.5], [0.0; 4]] });
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().unwrap();
+    let mut px = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut px).unwrap();
+    assert_eq!(px, [128, 255, 0, 128, 0, 0, 0, 0]);
+}
+
+#[test]
+fn the_srgb_tonemap_returns_a_surface_color_as_it_was_written() {
+    // White and #3366cc, decoded as `ae.color.linear` does, under a light at the white balance.
+    let light = blackbody(aes_ir::NEUTRAL_KELVIN);
+    for hex in [[1.0; 3], [0x33, 0x66, 0xcc].map(|v| f64::from(v) / 255.0)] {
+        let c = aes_ir::Rgb::from_rec709(hex.map(|c| ((c + 0.055) / 1.055).powf(2.4))).0;
+        let [r, g, b] = [0, 1, 2].map(|k| (c[k] * light[k]) as f32);
+        let image = Image { size: [1, 1], pixels: vec![[r, g, b, 1.0]] };
+        let out = grade(&image, &Grade { tonemap: Tonemap::Srgb, ..neutral() }, 0).pixels[0];
+        assert!((0..3).all(|k| (f64::from(out[k]) - hex[k]).abs() < 0.01), "{out:?}, not {hex:?}");
+    }
 }
