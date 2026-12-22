@@ -119,35 +119,25 @@ fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
     // The instance the ray is in, and the stack's height outside it.
     var k = NONE;
     var outside = 0u;
+    // What to visit after `at`. Direct3D's FXC drops one of several writes to it in this loop, so
+    // there is only one.
     var stack: array<u32, 64>;
-    stack[0] = params.top;
-    var sp = 1u;
-    while sp > 0u {
-        if k != NONE && sp == outside {
-            k = NONE;
-            oo = o;
-            od = d;
-            inv = world_inv;
-        }
-        sp -= 1u;
-        let n = nodes[stack[sp]];
+    var sp = 0u;
+    var at = params.top;
+    loop {
+        let n = nodes[at];
         if n.count == 0u {
             let ta = box_t(nodes[n.first], oo, inv, best.t);
             let tb = box_t(nodes[n.first + 1u], oo, inv, best.t);
-            // Push the far child first so the near one is visited next.
-            let near = select(n.first + 1u, n.first, ta <= tb);
-            let far = select(n.first, n.first + 1u, ta <= tb);
-            if max(ta, tb) < INF && sp < 63u {
-                stack[sp] = far;
+            if max(ta, tb) < INF && sp < 64u {
+                stack[sp] = select(n.first, n.first + 1u, ta <= tb);
                 sp += 1u;
             }
-            if min(ta, tb) < INF && sp < 63u {
-                stack[sp] = near;
-                sp += 1u;
+            if min(ta, tb) < INF {
+                at = select(n.first + 1u, n.first, ta <= tb);
+                continue;
             }
-            continue;
-        }
-        if k == NONE {
+        } else if k == NONE {
             k = n.first;
             outside = sp;
             let xf = xf_at(k, tau);
@@ -155,30 +145,41 @@ fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
             oo = im * (o - xf.t);
             od = im * d;
             inv = safe_inv(od);
-            stack[sp] = instances[k].root;
-            sp += 1u;
+            at = instances[k].root;
             continue;
-        }
-        for (var i = n.first; i < n.first + n.count; i++) {
-            let tri = tris[i].i;
-            let p0 = verts[tri.x].p.xyz;
-            let e1 = verts[tri.y].p.xyz - p0;
-            let e2 = verts[tri.z].p.xyz - p0;
-            let pv = cross(od, e2);
-            let det = dot(e1, pv);
-            if abs(det) < 1e-20 {
-                continue;
+        } else {
+            for (var i = n.first; i < n.first + n.count; i++) {
+                let tri = tris[i].i;
+                let p0 = verts[tri.x].p.xyz;
+                let e1 = verts[tri.y].p.xyz - p0;
+                let e2 = verts[tri.z].p.xyz - p0;
+                let pv = cross(od, e2);
+                let det = dot(e1, pv);
+                if abs(det) < 1e-20 {
+                    continue;
+                }
+                let id = 1.0 / det;
+                let tv = oo - p0;
+                let u = dot(tv, pv) * id;
+                let qv = cross(tv, e1);
+                let v = dot(od, qv) * id;
+                let t = dot(e2, qv) * id;
+                if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > EPS && t < best.t {
+                    best = Hit(t, k, i, u, v);
+                }
             }
-            let id = 1.0 / det;
-            let tv = oo - p0;
-            let u = dot(tv, pv) * id;
-            let qv = cross(tv, e1);
-            let v = dot(od, qv) * id;
-            let t = dot(e2, qv) * id;
-            if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > EPS && t < best.t {
-                best = Hit(t, k, i, u, v);
-            }
         }
+        if sp == 0u {
+            break;
+        }
+        if k != NONE && sp == outside {
+            k = NONE;
+            oo = o;
+            od = d;
+            inv = world_inv;
+        }
+        sp -= 1u;
+        at = stack[sp];
     }
     return best;
 }
