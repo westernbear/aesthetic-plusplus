@@ -4,10 +4,15 @@ import json, shutil, subprocess, sys, tempfile
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from playwright.sync_api import BrowserType
 from keepframe.compose.composer import compose
 from keepframe.fonts.registry import FontRegistry
 from keepframe.ir.schema import Scene, dump
 from keepframe.render.renderer import render
+
+# Hinting moves the labels of `ui` elements, and how far depends on the machine's font settings.
+launch = BrowserType.launch
+BrowserType.launch = lambda self, args=(), **more: launch(self, args=[*args, "--font-render-hinting=none"], **more)
 
 HERE = Path(__file__).resolve().parent
 W, H, FPS, LAST = 320, 180, 30, 29

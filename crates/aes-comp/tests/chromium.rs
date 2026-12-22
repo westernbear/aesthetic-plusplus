@@ -9,6 +9,8 @@ use std::path::PathBuf;
 const BOX: f64 = 1.5;
 /// How far, on average over an element's own area, a color channel of 0 to 1 may be off.
 const L1: f64 = 0.03;
+/// The share of a text's ink that has to be Chromium's too. The rest is how dark edges come out.
+const LETTERS: f64 = 0.85;
 
 fn dir(scene: &str) -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/comp")).join(scene)
@@ -107,20 +109,21 @@ fn l1(a: &Picture, b: &Picture, [x0, y0, x1, y1]: [usize; 4]) -> f64 {
     sum as f64 / n.max(1) as f64 / 255.0
 }
 
-/// Where `text` was drawn: the pixels nearer to its color than to what is behind it.
-fn ink(p: &Picture, [x0, y0, x1, y1]: [usize; 4], text: [u8; 3], behind: [u8; 3]) -> Vec<[usize; 2]> {
-    let far = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(a, b)| u32::from(a.abs_diff(b)).pow(2)).sum::<u32>();
-    let all = (y0..y1).flat_map(|y| (x0..x1).map(move |x| [x, y]));
-    let near = |[x, y]: &[usize; 2]| far(p.rgb[y * p.size[0] + x], text) < far(p.rgb[y * p.size[0] + x], behind);
-    all.filter(near).collect()
+/// How dark each pixel of an area is, from 0 for white to 1 for black.
+fn ink(p: &Picture, [x0, y0, x1, y1]: [usize; 4]) -> Vec<([usize; 2], f64)> {
+    let dark = |x: usize, y: usize| 1.0 - p.rgb[y * p.size[0] + x].iter().map(|c| f64::from(*c)).sum::<f64>() / 765.0;
+    (y0..y1).flat_map(|y| (x0..x1).map(move |x| ([x, y], dark(x, y)))).collect()
 }
 
-/// How much of two sets of pixels is in both, and how far their middles are apart.
-fn alike(a: &[[usize; 2]], b: &[[usize; 2]]) -> (f64, f64) {
-    let (a_, b_) = (a.iter().collect::<BTreeSet<_>>(), b.iter().collect::<BTreeSet<_>>());
-    let both = a_.intersection(&b_).count() as f64 / a_.union(&b_).count().max(1) as f64;
-    let middle = |p: &[[usize; 2]], i: usize| p.iter().map(|p| p[i] as f64).sum::<f64>() / p.len() as f64;
-    (both, (middle(a, 0) - middle(b, 0)).hypot(middle(a, 1) - middle(b, 1)))
+/// How much of the ink of two pictures of an area is in both, and how far their middles are apart.
+/// Edges count by their shade: strokes thinner than a pixel have little else.
+fn alike(a: &[([usize; 2], f64)], b: &[([usize; 2], f64)]) -> (f64, f64) {
+    let sum = |of: fn(f64, f64) -> f64| a.iter().zip(b).map(|((_, a), (_, b))| of(*a, *b)).sum::<f64>();
+    let middle = |ink: &[([usize; 2], f64)], i: usize| {
+        ink.iter().map(|(at, v)| at[i] as f64 * v).sum::<f64>() / ink.iter().map(|(_, v)| v).sum::<f64>()
+    };
+    let off = (middle(a, 0) - middle(b, 0)).hypot(middle(a, 1) - middle(b, 1));
+    (sum(f64::min) / sum(f64::max), off)
 }
 
 /// Every text of a scene of black text on white: the share of ink that is Chromium's too, and
@@ -130,8 +133,8 @@ fn letters(name: &str, stage: &Stage) -> Vec<(String, f64, f64)> {
     for (frame, boxes) in boxes(name) {
         let (a, b) = (ours(stage, frame), theirs(name, frame));
         for (id, at) in boxes {
-            let ink = |p| ink(p, area(a.size, at, 0.0), [0; 3], [255; 3]);
-            let (both, off) = alike(&ink(&a), &ink(&b));
+            let area = area(a.size, at, 0.0);
+            let (both, off) = alike(&ink(&a, area), &ink(&b, area));
             all.push((format!("{name} frame {frame} {id}"), both, off));
         }
     }
@@ -182,10 +185,10 @@ fn sprites_move_as_in_chromium() {
 
 #[test]
 fn letters_are_chromiums() {
-    for (name, line) in [("text_latin", 0.90), ("text_turned", 0.90), ("text_hangul", 0.85)] {
+    for name in ["text_latin", "text_turned", "text_hangul"] {
         for (at, both, off) in letters(name, &open(name)) {
             println!("{at}: {both:.3} alike, {off:.2} px off");
-            assert!(both >= line && off <= BOX, "{at}: {both:.3} alike, {off:.2} px off");
+            assert!(both >= LETTERS && off <= BOX, "{at}: {both:.3} alike, {off:.2} px off");
         }
     }
 }
@@ -196,6 +199,32 @@ fn text_effects_are_chromiums() {
     let (off, at) = worst("text_effects", &open("text_effects"), 21.0);
     println!("{at}: {off:.4}");
     assert!(off <= L1, "{at} is off by {off:.4}");
+}
+
+/// The next weight, a pixel of size or place, a little less room: each is told from the right text.
+#[test]
+fn letters_set_wrong_are_not_chromiums() {
+    for (name, id, part, value) in [
+        ("text_latin", "thin", "font/weight", json!(200)),
+        ("text_latin", "regular", "font/weight", json!(500)),
+        ("text_latin", "bold", "font/weight", json!(600)),
+        ("text_latin", "regular", "font/size_px", json!(27.0)),
+        ("text_latin", "regular", "style/dx", json!(1.0)),
+        ("text_latin", "lines", "style/dy", json!(1.0)),
+        ("text_latin", "wide", "style/tracking_em", json!(0.1)),
+        ("text_latin", "tight", "style/tracking_em", json!(0.0)),
+        ("text_latin", "slant", "style/shear_deg", json!(8.0)),
+        ("text_hangul", "mixed", "font/fallback_scale", json!(0.9)),
+        ("text_hangul", "spaced", "style/tracking_em", json!(0.0)),
+    ] {
+        let stage = open_with(name, |file| {
+            let elements = file["elements"].as_array_mut().unwrap();
+            let e = elements.iter_mut().find(|e| e["id"] == id).unwrap();
+            *e["canonical"].pointer_mut(&format!("/{part}")).unwrap() = value.clone();
+        });
+        let (_, both, off) = letters(name, &stage).into_iter().find(|(at, ..)| at.ends_with(id)).unwrap();
+        assert!(both < LETTERS, "{id} {part} = {value}: {both:.3} alike, {off:.2} px off");
+    }
 }
 
 /// An average hides a small part, so `change` takes one away or alters it. Where that shows, the
@@ -238,9 +267,11 @@ fn every_part_of_a_text_effect_counts() {
 
 #[test]
 fn every_part_of_an_interface_counts() {
-    for child in [2, 3] {
-        counts("ui", &format!("{child} with sharp corners"), |file| {
-            file["ui"]["components"][0]["children"][child]["props"]["radius"] = json!(0);
+    for (child, part, value) in [(0, "text", Value::Null), (2, "props/radius", json!(0)), (3, "props/radius", json!(0))]
+    {
+        counts("ui", &format!("{child} {part} = {value}"), |file| {
+            let child = &mut file["ui"]["components"][0]["children"][child];
+            *child.pointer_mut(&format!("/{part}")).unwrap() = value;
         });
     }
 }
