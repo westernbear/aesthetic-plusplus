@@ -1,8 +1,8 @@
 use aes_assets::{Asset, Kind, License, Registry};
 use aes_ir::{Channel, ImageKey, Mapping, Material, NodeId, Rgb, TexParam, Texture};
 use aes_media::Image;
-use aes_render::{Gpu, Tracer, blackbody};
 use aes_scene::Resolved;
+use aesthetic_plusplus_render::{Gpu, Tracer, blackbody};
 use std::sync::OnceLock;
 
 const SIZE: usize = 48;
@@ -305,7 +305,13 @@ fn an_orthographic_box_is_half_its_frame_from_any_distance_in_both_renderers() {
         let scene = aes_scene::resolve(&scene, &registry(), &mut vec![]).unwrap();
         let traced = production(gpu, &scene, &registry(), 0.0, 16).unwrap();
         let size = [SIZE as u32; 2];
-        let drawn = aes_render::draft(gpu, &scene, &scene.at(0.0), aes_render::View::Camera, size);
+        let drawn = aesthetic_plusplus_render::draft(
+            gpu,
+            &scene,
+            &scene.at(0.0),
+            aesthetic_plusplus_render::View::Camera,
+            size,
+        );
         for (name, image) in [("traced", &traced), ("drafted", &drawn.color)] {
             let on: Vec<usize> = (0..SIZE * SIZE).filter(|i| image.pixels[*i][3] > 0.5).collect();
             let (x, y) = (on.iter().map(|i| i % SIZE), on.iter().map(|i| i / SIZE));
@@ -330,7 +336,9 @@ fn keyed_materials_and_sky_show_in_both_renderers() {
     assert!(red[0] > 5.0 * red[1] && green[1] > 5.0 * green[0], "{red:?} then {green:?}");
     assert!((green[1] / red[0] - 2.0).abs() < 0.3, "one stop: {red:?} then {green:?}");
     let size = [SIZE as u32; 2];
-    let drawn = aes_render::draft(gpu, &scene, &scene.at(1.1), aes_render::View::Camera, size).color;
+    let drawn =
+        aesthetic_plusplus_render::draft(gpu, &scene, &scene.at(1.1), aesthetic_plusplus_render::View::Camera, size)
+            .color;
     let drawn = rec709(drawn.pixels[middle]);
     assert!(drawn[1] > 5.0 * drawn[0], "{drawn:?}");
 }
@@ -365,7 +373,14 @@ fn every_instance_of_many_is_hit() {
     let nodes = format!("ball = ae.geo.group(\"ball\", {})", balls.join(", "));
     let scene = resolve(&nodes, &look(r##"ae.light.flat("#ffffff")"##));
     let traced = production(gpu, &scene, &registry(), 0.0, 8).unwrap();
-    let drawn = aes_render::draft(gpu, &scene, &scene.at(0.0), aes_render::View::Camera, [SIZE as u32; 2]).color;
+    let drawn = aesthetic_plusplus_render::draft(
+        gpu,
+        &scene,
+        &scene.at(0.0),
+        aesthetic_plusplus_render::View::Camera,
+        [SIZE as u32; 2],
+    )
+    .color;
     let on = |image: &Image, i: usize| image.pixels[i][3] > 0.5;
     let covered = (0..SIZE * SIZE).filter(|i| on(&drawn, *i)).count();
     let differ = (0..SIZE * SIZE).filter(|i| on(&traced, *i) != on(&drawn, *i)).count();

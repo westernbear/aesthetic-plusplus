@@ -1,7 +1,7 @@
 //! One row per rule the goldens in `front_end.rs` do not reach, stage by stage.
-use aes_dsl::native::{Kind, native};
-use aes_dsl::prelude::{MODULES, Prelude};
-use aes_dsl::{check::check, compile, lex::lex, parse::parse};
+use aesthetic_plusplus_dsl::native::{Kind, native};
+use aesthetic_plusplus_dsl::prelude::{MODULES, Prelude};
+use aesthetic_plusplus_dsl::{check::check, compile, lex::lex, parse::parse};
 use std::path::Path;
 
 /// Line and message of every finding of lexing and parsing `source`; all are `DSL007`.

@@ -1,7 +1,7 @@
 //! The front end's contracts. Golden IR was produced by the reference implementation this
 //! front end replaces; a program must still compile to exactly that scene.
-use aes_dsl::compile;
 use aes_ir::{Scene, canonical_json};
+use aesthetic_plusplus_dsl::compile;
 use std::path::{Path, PathBuf};
 
 fn root() -> PathBuf {
@@ -73,7 +73,7 @@ fn every_builder_calls_every_public_function() {
             .any(|(i, _)| !program[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
     };
     let mut missing = vec![];
-    for (_, source) in aes_dsl::prelude::MODULES {
+    for (_, source) in aesthetic_plusplus_dsl::prelude::MODULES {
         for line in source.lines() {
             let Some(rest) = line.strip_prefix("def ") else { continue };
             let name = &rest[..rest.find(['(', '[']).unwrap()];
@@ -91,7 +91,7 @@ fn every_prelude_file_is_loaded() {
     let mut on_disk: Vec<String> =
         std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
     on_disk.sort();
-    let mut loaded: Vec<String> = aes_dsl::prelude::MODULES
+    let mut loaded: Vec<String> = aesthetic_plusplus_dsl::prelude::MODULES
         .iter()
         .map(|(name, _)| name.strip_prefix("aesthetic.").map_or("__init__.py".into(), |m| format!("{m}.py")))
         .collect();

@@ -1,11 +1,11 @@
 //! The directing loop end to end on the DSL, with scripted replies standing in for the LLMs.
 
-use aes_agent::{
+use aes_assets::Registry;
+use aes_render::Gpu;
+use aesthetic_plusplus_agent::{
     Brief, Budget, CANDIDATES, DslEngine, Engine, LlmClient, Message, Part, Reply, Role, SceneBackend, direct,
     distance, metrics,
 };
-use aes_assets::Registry;
-use aes_render::Gpu;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::OnceLock;

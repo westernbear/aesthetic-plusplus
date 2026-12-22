@@ -1,6 +1,6 @@
 use aes_assets::{Asset, Kind, License, Registry};
 use aes_ir::{Clip, Diagnostic, NodeId, Scene};
-use aes_scene::{Resolved, resolve};
+use aesthetic_plusplus_scene::{Resolved, resolve};
 
 /// A registry with what the presets name: the font fixture and a stand-in HDRI file.
 fn registry() -> Registry {

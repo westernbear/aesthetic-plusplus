@@ -1,4 +1,4 @@
-use aes_ir::{NodeId, Scene, canonical_json, ir_hash, seed};
+use aesthetic_plusplus_ir::{NodeId, Scene, canonical_json, ir_hash, seed};
 use serde_json::{Value, json};
 
 mod common;
@@ -8,7 +8,7 @@ fn parse(v: Value) -> Scene {
     Scene::from_value(v).expect("valid IR")
 }
 
-fn codes(r: Result<Scene, Vec<aes_ir::Diagnostic>>) -> Vec<String> {
+fn codes(r: Result<Scene, Vec<aesthetic_plusplus_ir::Diagnostic>>) -> Vec<String> {
     r.err().unwrap_or_default().into_iter().map(|d| d.code).collect()
 }
 

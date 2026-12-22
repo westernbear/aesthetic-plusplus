@@ -59,11 +59,13 @@ scene = ae.scene(
 You need a stable Rust toolchain that supports edition 2024 (`rustup update stable`), cmake
 (it builds manifold), a Vulkan driver (Mesa's lavapipe will do), and ffmpeg for video.
 
+`cargo install aesthetic_plusplus` installs the command, `aes`. The examples are in this repository:
+
 ```sh
 git clone https://github.com/westernbear/aesthetic-plusplus.git
 cd aesthetic-plusplus
 cargo build
-cargo run -q -p aes -- compile examples/serum_reveal.py
+cargo run -q --bin aes -- compile examples/serum_reveal.py
 ```
 
 `compile` prints the scene's IR as JSON. A program with errors prints a JSON array of
@@ -81,11 +83,11 @@ To render, first fill the asset registry, `assets/`, with the example meshes, fo
 
 ```sh
 cargo xtask assets
-cargo run -q -p aes -- compile examples/serum_reveal.py > serum.json
-cargo run -q -p aes -- render serum.json --out views/            # four draft views as PNG
-cargo run -q -p aes -- render serum.json --out serum.mp4 --spp 64  # path-traced video
-cargo run -q -p aes -- render serum.json --out frames/ --spp 64  # PNGs with alpha
-cargo run -q -p aes -- export serum.json --out serum.glb
+cargo run -q --bin aes -- compile examples/serum_reveal.py > serum.json
+cargo run -q --bin aes -- render serum.json --out views/            # four draft views as PNG
+cargo run -q --bin aes -- render serum.json --out serum.mp4 --spp 64  # path-traced video
+cargo run -q --bin aes -- render serum.json --out frames/ --spp 64  # PNGs with alpha
+cargo run -q --bin aes -- export serum.json --out serum.glb
 ```
 
 `aes agent <brief.txt> --out takes/` directs a brief with Claude. Sign in with `ant auth login`,

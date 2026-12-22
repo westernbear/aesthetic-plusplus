@@ -1,8 +1,8 @@
 use aes_assets::Registry;
 use aes_ir::{Grade, Tonemap};
 use aes_media::Image;
-use aes_render::{Gpu, View, blackbody, draft, grade, png};
 use aes_scene::Resolved;
+use aesthetic_plusplus_render::{Gpu, View, blackbody, draft, grade, png};
 use std::sync::OnceLock;
 
 fn gpu() -> &'static Gpu {
@@ -31,7 +31,7 @@ scene = ae.scene(
     aes_scene::resolve(&scene, &Registry::open(&root).unwrap(), &mut out).unwrap_or_else(|| panic!("{out:?}"))
 }
 
-fn at(d: &aes_render::Draft, x: u32, y: u32) -> Option<&str> {
+fn at(d: &aesthetic_plusplus_render::Draft, x: u32, y: u32) -> Option<&str> {
     let id = d.ids[(y * d.color.size[0] + x) as usize];
     (id > 0).then(|| d.legend[id as usize - 1].0.as_str())
 }
@@ -57,7 +57,7 @@ fn the_camera_draft_names_and_measures_what_it_sees() {
 #[test]
 fn the_side_views_frame_every_node_along_their_axis() {
     let (gpu, scene) = (gpu(), scene());
-    let rows = |d: &aes_render::Draft, name: &str| -> Vec<u32> {
+    let rows = |d: &aesthetic_plusplus_render::Draft, name: &str| -> Vec<u32> {
         let w = d.color.size[0];
         (0..d.ids.len() as u32).filter(|i| at(d, i % w, i / w) == Some(name)).map(|i| i / w).collect()
     };

@@ -9,19 +9,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
-name = "aes"
+name = "aesthetic_plusplus"
 version = "0.0.1"
 dependencies = [
- "aes-agent",
- "aes-assets",
- "aes-check",
- "aes-comp",
- "aes-dsl",
- "aes-geom",
- "aes-ir",
- "aes-media",
- "aes-render",
- "aes-scene",
+ "aesthetic_plusplus_agent",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_check",
+ "aesthetic_plusplus_comp",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_geom",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_media",
+ "aesthetic_plusplus_render",
+ "aesthetic_plusplus_scene",
  "clap",
  "png",
  "serde",
@@ -29,16 +29,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-agent"
+name = "aesthetic_plusplus_agent"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-check",
- "aes-dsl",
- "aes-geom",
- "aes-ir",
- "aes-render",
- "aes-scene",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_check",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_geom",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_render",
+ "aesthetic_plusplus_scene",
  "anthropic",
  "base64 0.22.1",
  "blake3",
@@ -50,10 +50,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-assets"
+name = "aesthetic_plusplus_assets"
 version = "0.0.1"
 dependencies = [
- "aes-ir",
+ "aesthetic_plusplus_ir",
  "base64 0.22.1",
  "blake3",
  "gltf",
@@ -65,27 +65,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-check"
+name = "aesthetic_plusplus_check"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-dsl",
- "aes-geom",
- "aes-ir",
- "aes-media",
- "aes-render",
- "aes-scene",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_geom",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_media",
+ "aesthetic_plusplus_render",
+ "aesthetic_plusplus_scene",
  "serde",
 ]
 
 [[package]]
-name = "aes-comp"
+name = "aesthetic_plusplus_comp"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-ir",
- "aes-render",
- "aes-scene",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_render",
+ "aesthetic_plusplus_scene",
  "harfrust",
  "image",
  "serde",
@@ -96,10 +96,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-dsl"
+name = "aesthetic_plusplus_dsl"
 version = "0.0.1"
 dependencies = [
- "aes-ir",
+ "aesthetic_plusplus_ir",
  "lalrpop",
  "lalrpop-util",
  "logos",
@@ -107,7 +107,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-dsl-derive"
+name = "aesthetic_plusplus_dsl_derive"
 version = "0.0.1"
 dependencies = [
  "proc-macro2",
@@ -116,47 +116,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-geom"
+name = "aesthetic_plusplus_geom"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-dsl",
- "aes-ir",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_ir",
  "manifold3d",
  "skrifa 0.50.0",
 ]
 
 [[package]]
-name = "aes-ir"
+name = "aesthetic_plusplus_ir"
 version = "0.0.1"
 dependencies = [
- "aes-dsl-derive",
+ "aesthetic_plusplus_dsl_derive",
  "blake3",
  "serde",
  "serde_json",
 ]
 
 [[package]]
-name = "aes-media"
+name = "aesthetic_plusplus_media"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-ir",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_ir",
  "parley",
  "skrifa 0.50.0",
  "vello_cpu",
 ]
 
 [[package]]
-name = "aes-render"
+name = "aesthetic_plusplus_render"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-dsl",
- "aes-geom",
- "aes-ir",
- "aes-media",
- "aes-scene",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_geom",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_media",
+ "aesthetic_plusplus_scene",
  "bytemuck",
  "half",
  "naga",
@@ -167,14 +167,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes-scene"
+name = "aesthetic_plusplus_scene"
 version = "0.0.1"
 dependencies = [
- "aes-assets",
- "aes-dsl",
- "aes-geom",
- "aes-ir",
- "aes-media",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_geom",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_media",
  "parry3d-f64",
 ]
 
@@ -4162,14 +4162,14 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 name = "xtask"
 version = "0.0.1"
 dependencies = [
- "aes-agent",
- "aes-assets",
- "aes-check",
- "aes-comp",
- "aes-dsl",
- "aes-geom",
- "aes-ir",
- "aes-scene",
+ "aesthetic_plusplus_agent",
+ "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_check",
+ "aesthetic_plusplus_comp",
+ "aesthetic_plusplus_dsl",
+ "aesthetic_plusplus_geom",
+ "aesthetic_plusplus_ir",
+ "aesthetic_plusplus_scene",
  "blake3",
 ]
 

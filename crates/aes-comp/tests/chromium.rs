@@ -1,6 +1,6 @@
 //! Every scene of `fixtures/comp` against what Chromium draws of it through Keepframe's page.
 
-use aes_comp::{Fonts, Pen, Reel, Scene, Stage};
+use aesthetic_plusplus_comp::{Fonts, Pen, Reel, Scene, Stage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;

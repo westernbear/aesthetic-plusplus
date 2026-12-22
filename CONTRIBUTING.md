@@ -28,8 +28,8 @@ cargo test --workspace
   the new scene by hand before committing it:
 
   ```sh
-  cargo run -q -p aes -- compile examples/serum_reveal.py > examples/golden/serum_reveal.json
-  cargo run -q -p aes -- compile crates/aes-dsl/tests/every_builder.py > crates/aes-dsl/tests/every_builder.json
+  cargo run -q --bin aes -- compile examples/serum_reveal.py > examples/golden/serum_reveal.json
+  cargo run -q --bin aes -- compile crates/aes-dsl/tests/every_builder.py > crates/aes-dsl/tests/every_builder.json
   ```
 
   The test compares canonical JSON, so the file's formatting does not matter.

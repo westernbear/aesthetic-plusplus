@@ -1,9 +1,9 @@
 //! One broken scene per finding, each built so that finding is the point of it.
 
 use aes_assets::{Asset, Kind, License, Registry, TriMesh, write_glb};
-use aes_check::{Predicate, check};
 use aes_ir::NodeId;
 use aes_render::Gpu;
+use aesthetic_plusplus_check::{Predicate, check};
 use std::sync::OnceLock;
 
 /// A 10 cm cube, its triangles wound outward unless `flip` turns one inward.

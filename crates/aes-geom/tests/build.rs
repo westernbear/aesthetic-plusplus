@@ -1,6 +1,6 @@
 use aes_assets::{Asset, Kind, License, Registry, TriMesh, write_glb};
-use aes_geom::{Collider, Shape, build, seat};
 use aes_ir::{Diagnostic, Face, Material, Node, NodeId};
+use aesthetic_plusplus_geom::{Collider, Shape, build, seat};
 
 /// The top-level nodes of a program whose builders are `builders`.
 fn nodes(builders: &str, nodes: &str) -> Vec<Node> {
@@ -212,9 +212,10 @@ fn hangul_with_counters_extrudes_into_one_closed_solid() {
 fn a_rotation_comes_back_from_the_axes_it_turns_onto() {
     // Turns whose matrices have each diagonal entry largest, and a positive trace.
     for xyz in [[0.3, -0.2, 0.1], [3.0, 0.1, 0.2], [0.1, 3.0, 0.2], [0.2, 0.1, 3.0], [2.5, -1.0, 2.0]] {
-        let q = aes_geom::euler(xyz);
-        let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| aes_geom::rotate(q, e));
-        let back = aes_geom::from_axes(x, y, z);
+        let q = aesthetic_plusplus_geom::euler(xyz);
+        let [x, y, z] =
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| aesthetic_plusplus_geom::rotate(q, e));
+        let back = aesthetic_plusplus_geom::from_axes(x, y, z);
         let same = (0..4).all(|k| (back[k] - q[k]).abs() < 1e-9) || (0..4).all(|k| (back[k] + q[k]).abs() < 1e-9);
         assert!(same, "{xyz:?}: {q:?} vs {back:?}");
     }
@@ -223,13 +224,13 @@ fn a_rotation_comes_back_from_the_axes_it_turns_onto() {
 #[test]
 fn euler_angles_come_back_from_their_rotation() {
     for xyz in [[0.3, -0.2, 0.1], [3.0, 0.1, 0.2], [-2.0, 1.4, -3.0], [0.0, 0.0, 0.0], [1.0, -1.5, 2.0]] {
-        let back = aes_geom::to_euler(aes_geom::euler(xyz));
+        let back = aesthetic_plusplus_geom::to_euler(aesthetic_plusplus_geom::euler(xyz));
         assert!((0..3).all(|k| (back[k] - xyz[k]).abs() < 1e-9), "{xyz:?} came back as {back:?}");
     }
     // At Y = ±90° only the sum or difference of X and Z is defined; the rotation still is.
     for xyz in [[0.4, std::f64::consts::FRAC_PI_2, 0.3], [0.4, -std::f64::consts::FRAC_PI_2, -0.2]] {
-        let q = aes_geom::euler(xyz);
-        let back = aes_geom::euler(aes_geom::to_euler(q));
+        let q = aesthetic_plusplus_geom::euler(xyz);
+        let back = aesthetic_plusplus_geom::euler(aesthetic_plusplus_geom::to_euler(q));
         let same = (0..4).all(|k| (back[k] - q[k]).abs() < 1e-9) || (0..4).all(|k| (back[k] + q[k]).abs() < 1e-9);
         assert!(same, "{xyz:?}: {q:?} vs {back:?}");
     }

@@ -1,9 +1,10 @@
 [package]
-name = "aes-scene"
+name = "aesthetic_plusplus_scene"
+description = "Scene resolution of aesthetic++: placement, constraints, the camera and motion over time"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-ir.workspace = true

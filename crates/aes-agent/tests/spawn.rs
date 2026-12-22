@@ -1,7 +1,7 @@
 //! What `BlenderBpy` hands Blender: none of this process's secrets, and a private folder.
 #![cfg(unix)]
 
-use aes_agent::{BlenderBpy, SceneBackend};
+use aesthetic_plusplus_agent::{BlenderBpy, SceneBackend};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 

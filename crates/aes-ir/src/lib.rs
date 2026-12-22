@@ -44,7 +44,7 @@ pub struct Code {
 /// Declares a stage's codes as constants plus `CODES`, the list of all of them.
 ///
 /// ```
-/// aes_ir::codes! {
+/// aesthetic_plusplus_ir::codes! {
 ///     PENETRATION = "PHY001" Error "Solids intersect" "Place one on the other, or add clearance(...).";
 /// }
 /// assert_eq!(CODES, [PENETRATION]);
