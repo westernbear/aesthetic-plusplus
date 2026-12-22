@@ -830,9 +830,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         if m.trans_w > 0.0 && m.disp > 0.0 && !m.thin {
             if hero < 0 {
                 hero = i32(min(u32(rand() * 3.0), 2u));
-                var one = vec3f(0.0);
-                one[hero] = 3.0;
-                through *= one;
+                // Not `one[hero] = 3.0`: Direct3D's FXC writes no vector at a runtime index in a loop.
+                through *= select(vec3f(0.0), vec3f(3.0), vec3i(0, 1, 2) == vec3i(hero));
             }
             var um = array<f32, 3>(0.630, 0.532, 0.465);
             ior = cauchy(m.ior, m.abbe / m.disp, um[hero]);
