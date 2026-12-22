@@ -106,6 +106,8 @@ pub struct Imported {
     pub materials: Vec<Material>,
     /// Per triangle: index into `materials`.
     pub faces: Vec<u32>,
+    /// Whether the file shows the back of any of them. Those of the others are to be hidden.
+    pub double_sided: bool,
 }
 
 /// `registry.json` plus the files it names, or several of them as one.
@@ -511,10 +513,12 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
                 mesh.uvs.resize(base as usize, [0.0; 2]);
                 mesh.uvs.extend(uvs.into_f32());
             }
-            let cof = cofactor(&m);
+            let (cof, mirrors) = cofactor(&m);
             mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
             mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
-            mesh.triangles.extend(triangles.iter().map(|t| t.map(|i| i + base)));
+            // A mirror turns the corners' order around, and with it which side is the front.
+            let order = if mirrors { [0, 2, 1] } else { [0, 1, 2] };
+            mesh.triangles.extend(triangles.iter().map(|t| order.map(|i| t[i] + base)));
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
@@ -525,7 +529,8 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
         mesh.uvs.resize(mesh.positions.len(), [0.0; 2]);
     }
     mesh.parts = components(&mesh);
-    Ok(Imported { mesh, parts: vec![], materials, faces })
+    let double_sided = g.materials().any(|m| m.double_sided());
+    Ok(Imported { mesh, parts: vec![], materials, faces, double_sided })
 }
 
 /// Triangles, and vertices, of a mesh: far above any product (image-to-3D tops out near 2M
@@ -603,13 +608,13 @@ fn linear(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 }
 
 /// The cofactor matrix of `m`'s linear part: the inverse transpose up to a positive scale
-/// for any transform that does not mirror, which is all normals need.
-fn cofactor(m: &[[f32; 4]; 4]) -> [[f32; 3]; 3] {
+/// that keeps normals on their side, and whether `m` mirrors.
+fn cofactor(m: &[[f32; 4]; 4]) -> ([[f32; 3]; 3], bool) {
     let col = |c: usize| [m[c][0], m[c][1], m[c][2]];
     let (x, y, z) = (col(0), col(1), col(2));
-    let det = dot(x, cross(y, z));
-    let s = if det < 0.0 { -1.0 } else { 1.0 };
-    [cross(y, z), cross(z, x), cross(x, y)].map(|c| c.map(|v| v * s))
+    let mirrors = dot(x, cross(y, z)) < 0.0;
+    let s = if mirrors { -1.0 } else { 1.0 };
+    ([cross(y, z), cross(z, x), cross(x, y)].map(|c| c.map(|v| v * s)), mirrors)
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

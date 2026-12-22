@@ -3,7 +3,7 @@
 
 use crate::picture::{Picture, inside};
 use crate::scene::{Element, Prop};
-use aes_assets::{Kind, Registry};
+use aes_assets::{Imported, Kind, Registry};
 use aes_render::{Gpu, Tracer, grade};
 use aes_scene::{Resolved, resolve};
 use serde_json::{Value, json};
@@ -22,6 +22,7 @@ pub(crate) struct Model {
     assets: Registry,
     /// The first frame it shows on.
     start: f64,
+    double_sided: bool,
 }
 
 /// What a frame of the scene lasts in the model's own, in seconds: any number of frames a scene
@@ -62,7 +63,7 @@ impl Model {
         let wrong = |e: &dyn std::fmt::Display| format!("{path}: {e}");
         let file = std::fs::read(inside(dir, path)?).map_err(|e| wrong(&e))?;
         let assets = Registry::held([("model", Kind::Mesh, file), ("sky", Kind::Hdri, sky())]);
-        let mesh = assets.mesh("model").map_err(|e| wrong(&e))?.mesh;
+        let Imported { mesh, double_sided, .. } = assets.mesh("model").map_err(|e| wrong(&e))?;
         // ponytail: Three.js boxes each part before it turns it, so a model with parts at odd
         // angles is a little smaller there; read the nodes' own boxes if one looks it.
         let side = |k: usize| {
@@ -123,12 +124,15 @@ impl Model {
         let mut scene = resolve(&ir, &assets, &mut found).ok_or_else(|| wrong(&told(&found)))?;
         let shrink = (LARGEST / w.max(h)).min(1.0);
         scene.scene.output.resolution = [w, h].map(|s| (s * shrink).round().max(1.0) as u32);
-        Ok(Model { layer, scene, assets, start: first as f64 })
+        Ok(Model { layer, scene, assets, start: first as f64, double_sided })
     }
 
     pub fn tracer<'a>(&'a self, gpu: &'a Gpu) -> io::Result<Tracer<'a>> {
         let mut tracer = Tracer::new(gpu, &self.scene, &self.assets).map_err(io::Error::other)?;
         tracer.matte_sky = true;
+        // ponytail: a file with materials of both kinds shows all its backs; tell the tracer which
+        // is which if one ever has an open part that should hide its own.
+        tracer.hide_backs = !self.double_sided;
         Ok(tracer)
     }
 

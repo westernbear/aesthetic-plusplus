@@ -130,6 +130,37 @@ fn a_gltf_whose_nodes_loop_is_refused() {
 }
 
 #[test]
+fn a_mirrored_part_keeps_its_front() {
+    use base64::Engine;
+    let floats = [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let bytes: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let mut reg = Registry::open(&temp("mirrored")).unwrap();
+    let mut read = |scale: &str, material: &str| {
+        let gltf = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"scale":{scale}}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1}},"material":0}}]}}],
+            "materials":[{material}],
+            "buffers":[{{"byteLength":72,"uri":"data:application/octet-stream;base64,{data}"}}],
+            "bufferViews":[{{"buffer":0,"byteLength":72}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+                {{"bufferView":0,"byteOffset":36,"componentType":5126,"count":3,"type":"VEC3"}}]}}"#
+        );
+        let key = format!("{scale}{material}");
+        reg.ingest(&key, gltf.as_bytes(), mesh_asset(&[])).unwrap();
+        reg.mesh(&key).unwrap()
+    };
+    for scale in ["[1,1,1]", "[-1,1,1]", "[-1,-1,1]"] {
+        let mesh = read(scale, "{}").mesh;
+        let [a, b, c] = mesh.triangles[0].map(|i| mesh.positions[i as usize]);
+        // Both the corners' order and the normals say that it faces +z.
+        let z = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        assert!(z > 0.0 && mesh.normals[0][2] > 0.0, "{scale}: {z}, {:?}", mesh.normals[0]);
+    }
+    assert!(!read("[1,1,1]", "{}").double_sided && read("[1,1,1]", r#"{"doubleSided":true}"#).double_sided);
+}
+
+#[test]
 fn a_glb_brings_its_materials_uvs_and_images() {
     let mut reg = Registry::open(&temp("quads")).unwrap();
     reg.ingest("quads", include_bytes!("../../../fixtures/meshes/quads.glb"), mesh_asset(&[])).unwrap();

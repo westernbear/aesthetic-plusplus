@@ -235,6 +235,21 @@ fn a_glb_is_drawn_in_its_own_textures_the_right_way_up() {
 }
 
 #[test]
+fn a_back_is_seen_through_only_when_hidden_and_only_by_the_camera() {
+    let gpu = gpu();
+    let assets = with_image("backs", [1, 1], &[255; 4]);
+    for (azimuth, hide, want) in [(0, true, 1.0), (180, true, 0.0), (180, false, 1.0)] {
+        let look = quads("", r##"ae.light.flat("#ffffff")"##).replace("deg(0), elev", &format!("deg({azimuth}), elev"));
+        let scene = resolve_with(&assets, QUADS, &look);
+        let mut tracer = Tracer::new(gpu, &scene, &assets).unwrap();
+        tracer.hide_backs = hide;
+        let image = tracer.frame(0.0, 16).unwrap();
+        let alpha = at(&image.pixels, -0.5, 0.25)[3].min(at(&image.pixels, 0.5, 0.25)[3]);
+        assert!((alpha - want).abs() < 0.01, "from {azimuth} degrees, hidden {hide}: {alpha}");
+    }
+}
+
+#[test]
 fn a_texture_blends_between_texels_and_scales_the_constant() {
     let gpu = gpu();
     let assets = with_image("blend", [2, 1], &[255, 255, 255, 0, 255, 255, 255, 255]);

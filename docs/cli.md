@@ -128,10 +128,12 @@ feature (`fixtures/comp`), but for this:
 - Text in a font no folder has, `sans-serif` included, is set in the stand-in Keepframe's styled
   text already uses (Inter for most) with the warning `COMP004`. Chromium takes one of the
   machine's own fonts, so there the same scene looks different from machine to machine.
-- An enlarged layer is drawn at its final size, where Chromium may enlarge its pixels. A 3D
+- An enlarged or turned layer is drawn sharp, where Chromium may enlarge or turn its pixels. A 3D
   element is not: it is traced at the size of its box and stretched, as on the page.
 - The labels of `ui` elements lie at fractions of a pixel, unhinted, like all other text.
 - A tilted element that reaches behind the camera is not drawn.
+- The back of a model's surface is hidden unless a material of its file is `doubleSided`. A file
+  with materials of both kinds shows all backs.
 
 ## License boundary
 

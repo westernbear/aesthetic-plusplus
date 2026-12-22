@@ -33,6 +33,8 @@ struct Params {
     // accumulated: color, then for a denoiser albedo and normal; whether the environment lights
     // matte surfaces only
     top: u32, orthographic: u32, layers: u32, env_matte: u32,
+    // whether the camera sees through the backs of surfaces, then nothing
+    hide_backs: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -800,7 +802,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         through *= exp(-medium * h.t);
         let s = surface(h, o, d, tau);
         let m = material(s);
-        if rand() >= s.opacity * m.opacity {
+        let hidden = bounces == 0u && params.hide_backs.x == 1u && !s.front;
+        if hidden || rand() >= s.opacity * m.opacity {
             o = s.p - s.ng * EPS;
             continue;
         }
