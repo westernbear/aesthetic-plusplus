@@ -1,0 +1,775 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [],
+    "kind": "color",
+    "poster": null,
+    "synthetic": null,
+    "value": "#5a6a7a"
+  },
+  "constraints": [],
+  "elements": [
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 4.0,
+          "dy": 0.0,
+          "effects": [
+            {
+              "blur": 0.0,
+              "color": "#ff3000",
+              "dx": 0.0,
+              "dy": 0.0,
+              "kind": "stroke",
+              "opacity": 1.0,
+              "width": 2.0
+            }
+          ],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Stroke",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 140.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "stroke",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 10.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 4.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 4.0,
+          "dy": 0.0,
+          "effects": [
+            {
+              "blur": 6.0,
+              "color": "#000000",
+              "dx": 4.0,
+              "dy": 5.0,
+              "kind": "shadow",
+              "opacity": 0.7,
+              "width": 0.0
+            }
+          ],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Shadow",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 140.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "shadow",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 165.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 4.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 6.0,
+          "dy": 0.0,
+          "effects": [
+            {
+              "blur": 10.0,
+              "color": "#40c0ff",
+              "dx": 0.0,
+              "dy": 0.0,
+              "kind": "glow",
+              "opacity": 0.9,
+              "width": 0.0
+            },
+            {
+              "blur": 0.0,
+              "color": "#102080",
+              "dx": 0.0,
+              "dy": 0.0,
+              "kind": "stroke",
+              "opacity": 1.0,
+              "width": 1.5
+            }
+          ],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Glow",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 100.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "glow",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 10.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 50.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 4.0,
+          "dy": 0.0,
+          "effects": [],
+          "fade": null,
+          "fill": {
+            "angle": 100.0,
+            "center": [
+              0.5,
+              0.5
+            ],
+            "kind": "linear",
+            "radius": 1.0,
+            "stops": [
+              {
+                "color": "#20e0ff",
+                "offset": 0.1
+              },
+              {
+                "color": "#ffffff",
+                "offset": 0.6
+              },
+              {
+                "color": "#ff40c0",
+                "offset": 0.9
+              }
+            ]
+          },
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Gradient",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 180.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "linear",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 125.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 50.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 4.0,
+          "dy": 0.0,
+          "effects": [],
+          "fade": null,
+          "fill": {
+            "angle": 180.0,
+            "center": [
+              0.3,
+              0.6
+            ],
+            "kind": "radial",
+            "radius": 0.7,
+            "stops": [
+              {
+                "color": "#ffffff",
+                "offset": 0.0
+              },
+              {
+                "color": "#3050ff",
+                "offset": 1.0
+              }
+            ]
+          },
+          "shear_deg": 10.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Radial",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 130.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "radial",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 10.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 96.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 4.0,
+          "dy": 0.0,
+          "effects": [
+            {
+              "blur": 6.0,
+              "color": "#000000",
+              "dx": 4.0,
+              "dy": 5.0,
+              "kind": "shadow",
+              "opacity": 0.7,
+              "width": 0.0
+            }
+          ],
+          "fade": {
+            "angle": 90.0,
+            "stops": [
+              {
+                "alpha": 1.0,
+                "offset": 0.2
+              },
+              {
+                "alpha": 0.2,
+                "offset": 1.0
+              }
+            ]
+          },
+          "fill": {
+            "angle": 180.0,
+            "center": [
+              0.5,
+              0.5
+            ],
+            "kind": "linear",
+            "radius": 1.0,
+            "stops": [
+              {
+                "color": "#ffffff",
+                "offset": 0.0
+              },
+              {
+                "color": "#ffb000",
+                "offset": 1.0
+              }
+            ]
+          },
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Fading out",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 170.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "fade",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 145.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 96.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.0,
+          0.0
+        ],
+        "color": "#f0f0f0",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 32.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "glyphs": {
+          "delays": [
+            0.0,
+            2.0,
+            4.0,
+            6.0,
+            8.0,
+            10.0,
+            12.0,
+            14.0
+          ],
+          "ramp": 4.0,
+          "x": [
+            0.06,
+            0.15,
+            0.24,
+            0.4,
+            0.5,
+            0.63,
+            0.72,
+            0.82
+          ]
+        },
+        "height": 38.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 4.0,
+          "dy": 0.0,
+          "effects": [],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "One by one",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 190.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "glyphs",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 10.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 138.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "text_effects",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

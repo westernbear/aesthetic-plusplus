@@ -1,0 +1,18 @@
+{
+ "fonts": [
+  {
+   "family": "Noto Sans KR Subset",
+   "file": "ac6428f632e97e3ced22a68341f8ac35840c09237649a3262b97c00725c511d0.ttf",
+   "sha256": "ac6428f632e97e3ced22a68341f8ac35840c09237649a3262b97c00725c511d0",
+   "weight_range": [
+    700,
+    700
+   ],
+   "style": "normal",
+   "category": "neo_grotesque",
+   "postscript": null,
+   "latin": true,
+   "hangul": true
+  }
+ ]
+}

@@ -1,0 +1,68 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [
+      {
+        "gradient": {
+          "angle": 20.0,
+          "center": [
+            0.5,
+            0.5
+          ],
+          "kind": "linear",
+          "radius": 1.0,
+          "stops": [
+            {
+              "color": "#102040",
+              "offset": 0.0
+            },
+            {
+              "color": "#f04060",
+              "offset": 1.0
+            }
+          ]
+        },
+        "t": 4
+      },
+      {
+        "gradient": {
+          "angle": 200.0,
+          "center": [
+            0.5,
+            0.5
+          ],
+          "kind": "linear",
+          "radius": 1.0,
+          "stops": [
+            {
+              "color": "#40c080",
+              "offset": 0.2
+            },
+            {
+              "color": "#ffffff",
+              "offset": 0.8
+            }
+          ]
+        },
+        "t": 20
+      }
+    ],
+    "kind": "gradient",
+    "poster": null,
+    "synthetic": null,
+    "value": "#000000"
+  },
+  "constraints": [],
+  "elements": [],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "bg_keys",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

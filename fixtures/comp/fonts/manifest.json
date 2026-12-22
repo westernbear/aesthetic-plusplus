@@ -1,0 +1,29 @@
+{
+ "families": [
+  {
+   "family": "Josefin Slab",
+   "category": "slab",
+   "files": [
+    {
+     "file": "JosefinSlab.woff2",
+     "sha256": "460ce982b2c1e68e784a65ed5b7dd7f4bb5d1ad1bf1f27fca77d876ede9bc489",
+     "axes": {
+      "wght": [
+       100,
+       700
+      ]
+     },
+     "italic": false,
+     "postscript": "JosefinSlab-Thin",
+     "source_file": "JosefinSlab[wght].ttf"
+    }
+   ],
+   "scripts": [
+    "latin"
+   ],
+   "license": "OFL-1.1",
+   "license_file": "JosefinSlab-OFL.txt",
+   "source": "google/fonts@2eb0b48d5f760f62e286216f0859a8c540dbc1bd:ofl/josefinslab"
+  }
+ ]
+}
