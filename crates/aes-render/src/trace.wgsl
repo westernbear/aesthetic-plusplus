@@ -30,8 +30,11 @@ struct Params {
     // instances, lights, bounces, 1 when the environment gives light
     counts: vec4u,
     // where the instances' hierarchy starts in nodes; whether rays run parallel; the images
-    // accumulated: color, then for a denoiser albedo and normal
-    top: u32, orthographic: u32, layers: u32,
+    // accumulated: color, then for a denoiser albedo and normal; whether the environment lights
+    // matte surfaces only
+    top: u32, orthographic: u32, layers: u32, env_matte: u32,
+    // whether the camera sees through the backs of surfaces, then nothing
+    hide_backs: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -629,7 +632,7 @@ fn sun_pdf(k: u32) -> f32 {
     return 1.0 / (2.0 * PI * (1.0 - lights[k].d.w)) / strategies();
 }
 
-struct LightSample { dir: vec3f, dist: f32, radiance: vec3f, pdf: f32 }
+struct LightSample { dir: vec3f, dist: f32, radiance: vec3f, pdf: f32, env: bool }
 
 fn frame_of(n: vec3f) -> mat3x3f {
     let a = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.9);
@@ -640,12 +643,12 @@ fn frame_of(n: vec3f) -> mat3x3f {
 fn sample_light(p: vec3f) -> LightSample {
     let n = params.counts.y + params.counts.w;
     if n == 0u {
-        return LightSample(vec3f(0.0), INF, vec3f(0.0), 0.0);
+        return LightSample(vec3f(0.0), INF, vec3f(0.0), 0.0, false);
     }
     let k = min(u32(rand() * f32(n)), n - 1u);
     if k == params.counts.y {
         let d = env_sample();
-        return LightSample(d, INF, env_radiance(d), env_pdf(d) / strategies());
+        return LightSample(d, INF, env_radiance(d), env_pdf(d) / strategies(), true);
     }
     let li = lights[k];
     if li.a.w > 0.5 {
@@ -654,7 +657,7 @@ fn sample_light(p: vec3f) -> LightSample {
         let s = sqrt(max(1.0 - c * c, 0.0));
         let phi = 2.0 * PI * rand();
         let d = frame_of(li.d.xyz) * vec3f(s * cos(phi), s * sin(phi), c);
-        return LightSample(d, INF, li.radiance.xyz, sun_pdf(k));
+        return LightSample(d, INF, li.radiance.xyz, sun_pdf(k), false);
     }
     let q = li.a.xyz + (rand() - 0.5) * li.b.xyz + (rand() - 0.5) * li.c.xyz;
     let to = q - p;
@@ -662,9 +665,9 @@ fn sample_light(p: vec3f) -> LightSample {
     let d = to / dist;
     let cl = dot(-d, li.d.xyz);
     if cl <= 0.0 {
-        return LightSample(d, dist, vec3f(0.0), 0.0);
+        return LightSample(d, dist, vec3f(0.0), 0.0, false);
     }
-    return LightSample(d, dist, li.radiance.xyz, dist * dist / (li.d.w * cl) / strategies());
+    return LightSample(d, dist, li.radiance.xyz, dist * dist / (li.d.w * cl) / strategies(), false);
 }
 
 struct AreaHit { k: u32, t: f32, pdf: f32 }
@@ -761,6 +764,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     // The pdf the last bounce sampled with; 0 after a camera ray or a glass bounce, whose
     // light is counted whole.
     var last_pdf = 0.0;
+    // Whether the environment lights the lobe that bounced last.
+    var env_lit = true;
     var medium = vec3f(0.0);
     var hero = -1;
     for (var event = 0u; event < MAX_EVENTS; event++) {
@@ -781,7 +786,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
                 }
                 break;
             }
-            if params.counts.w == 1u {
+            if params.counts.w == 1u && env_lit {
                 let w = select(mis(last_pdf, env_pdf(d) / strategies()), 1.0, last_pdf == 0.0);
                 radiance += through * env_radiance(d) * w;
             }
@@ -797,7 +802,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         through *= exp(-medium * h.t);
         let s = surface(h, o, d, tau);
         let m = material(s);
-        if rand() >= s.opacity * m.opacity {
+        let hidden = bounces == 0u && params.hide_backs.x == 1u && !s.front;
+        if hidden || rand() >= s.opacity * m.opacity {
             o = s.p - s.ng * EPS;
             continue;
         }
@@ -850,6 +856,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         if pk <= 0.0 {
             break;
         }
+        env_lit = params.env_matte == 0u || k == DIFFUSE || k == SSS || k == FUZZ;
 
         if k == GLASS {
             let hn = ggx_sample(v, m.alpha);
@@ -884,7 +891,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
         } else {
             let p = s.p + s.ng * EPS;
             let ls = sample_light(p);
-            if ls.pdf > 0.0 && dot(ls.dir, s.ng) > 0.0 {
+            if ls.pdf > 0.0 && dot(ls.dir, s.ng) > 0.0 && (env_lit || !ls.env) {
                 let e = eval_lobe(k, m, ly, v, to_local * ls.dir, eta);
                 let cl = dot(ls.dir, n);
                 if e.pdf > 0.0 && cl > 0.0 && visible(p, ls.dir, ls.dist, tau) {

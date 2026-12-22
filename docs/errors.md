@@ -70,6 +70,17 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `SLV008` | error | Keys on something this camera or sky does not have | Key the height of an orthographic camera and the lens and f-stop of a perspective one; the color of a flat sky and the rotation of an HDRI. |
 | `SLV009` | error | A bezier that runs back in time | Keep x1 and x2 within 0 and 1, as CSS cubic-bezier does; y1 and y2 may overshoot. |
 
+## Keepframe scenes (`aes-comp`)
+
+| Code | Severity | Meaning | Repair hint |
+|---|---|---|---|
+| `COMP001` | error | Scene does not match keepframe.scene/1 | Save the scene again with Keepframe; this engine reads the schema named in docs/cli.md. |
+| `COMP002` | error | File of the scene cannot be read | Put it back beside the scene: paths in a scene are relative to its folder and stay inside it. |
+| `COMP003` | error | No font to draw a text with | Name the folders that hold the scene's fonts with --fonts: the project's own first, then Keepframe's. |
+| `COMP004` | warning | Text is drawn with another font | The scene names a font no folder has. Give the element one of the fonts listed there to choose its looks. |
+| `COMP005` | warning | Characters are missing from the font | Give the element a font, or a fallback font, that has them. |
+| `COMP006` | warning | Clip cannot be played; its poster stays on | Clips are read by the ffmpeg on PATH, WebM ones with libvpx. Check that `ffmpeg -i` plays the file. |
+
 ## Checkers: physics, composition, motion, text (`aes-check`)
 
 | Code | Severity | Meaning | Repair hint |

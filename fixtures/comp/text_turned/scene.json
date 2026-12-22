@@ -1,0 +1,115 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [],
+    "kind": "color",
+    "poster": null,
+    "synthetic": null,
+    "value": "#ffffff"
+  },
+  "constraints": [],
+  "elements": [
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": "#000000",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 44.0,
+          "source": "bundled",
+          "weight": 700
+        },
+        "height": 40.0,
+        "model": null,
+        "style": null,
+        "text": "Turned",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 160.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "turned",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "rot": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": -12.0
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 20.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 160.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 90.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "text_turned",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

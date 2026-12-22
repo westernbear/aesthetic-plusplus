@@ -218,7 +218,7 @@ pub fn draw(image: &mut Image, overlays: &[(&TextOverlay, &OverlayState)], asset
 pub enum Codec {
     /// With alpha. `-c:v prores_ks -profile:v 4444 -pix_fmt yuva444p10le`
     ProRes4444,
-    /// No alpha: what is transparent lies over black. `-c:v libx264 -pix_fmt yuv420p`
+    /// No alpha: what is transparent lies over black. `-c:v libx264 -pix_fmt yuv420p -crf 18`
     H264,
     /// The same on an NVIDIA GPU, where `nvenc` finds one. `-c:v h264_nvenc`
     H264Nvenc,
@@ -234,7 +234,7 @@ pub fn nvenc() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Raw RGBA f32 frames on ffmpeg's stdin. The video is `<name>.part.<extension>` until
+/// Raw frames on ffmpeg's stdin. The video is `<name>.part.<extension>` until
 /// `finish`, so a file under its own name is whole.
 // ponytail: the ffmpeg CLI keeps codec licensing out of the binary; review it before shipping a product.
 pub struct Encoder {
@@ -245,17 +245,27 @@ pub struct Encoder {
 }
 
 impl Encoder {
-    pub fn start(path: &Path, codec: Codec, fps: u32, size: [u32; 2]) -> io::Result<Self> {
+    /// Of frames that `push` takes.
+    pub fn start(path: &Path, codec: Codec, fps: f64, size: [u32; 2]) -> io::Result<Self> {
+        Self::open(path, codec, fps, size, "gbrapf32le")
+    }
+
+    /// Of frames that `push_bytes` takes.
+    pub fn start_bytes(path: &Path, codec: Codec, fps: f64, size: [u32; 2]) -> io::Result<Self> {
+        Self::open(path, codec, fps, size, "rgb0")
+    }
+
+    fn open(path: &Path, codec: Codec, fps: f64, size: [u32; 2], pixels: &str) -> io::Result<Self> {
         let codec_args: &[&str] = match codec {
             Codec::ProRes4444 => &["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"],
-            Codec::H264 => &["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+            Codec::H264 => &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"],
             // Without a bit rate of 0, NVENC holds 2 Mbit/s whatever the quality asked for.
             Codec::H264Nvenc => &["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
         };
         let extension = path.extension().unwrap_or_default().display();
         let part = path.with_extension(format!("part.{extension}"));
         let child = Command::new("ffmpeg")
-            .args(["-y", "-loglevel", "error", "-nostats", "-f", "rawvideo", "-pix_fmt", "gbrapf32le"])
+            .args(["-y", "-loglevel", "error", "-nostats", "-f", "rawvideo", "-pix_fmt", pixels])
             .args(["-s", &format!("{}x{}", size[0], size[1]), "-r", &fps.to_string(), "-i", "-"])
             // Display sRGB in, BT.709 out, tagged so players decode it the same way.
             .args(["-vf", "scale=out_color_matrix=bt709"])
@@ -282,7 +292,16 @@ impl Encoder {
                 planes.extend_from_slice(&p[channel].to_le_bytes());
             }
         }
-        let sent = self.child.stdin.as_mut().expect("stdin is piped until the end").write_all(&planes);
+        self.send(&planes)
+    }
+
+    /// Opaque pixels, row by row, four bytes each: red, green, blue and one that is not read.
+    pub fn push_bytes(&mut self, frame: &[u8]) -> io::Result<()> {
+        self.send(frame)
+    }
+
+    fn send(&mut self, raw: &[u8]) -> io::Result<()> {
+        let sent = self.child.stdin.as_mut().expect("stdin is piped until the end").write_all(raw);
         // ffmpeg stops reading when it fails, and says why.
         sent.or_else(|e| self.end().and(Err(e)))
     }

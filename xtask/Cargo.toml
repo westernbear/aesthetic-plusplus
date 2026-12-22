@@ -12,5 +12,6 @@ aes-assets.workspace = true
 aes-geom.workspace = true
 aes-scene.workspace = true
 aes-check.workspace = true
+aes-comp.workspace = true
 aes-agent.workspace = true
 blake3.workspace = true

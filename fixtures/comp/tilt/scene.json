@@ -1,0 +1,212 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [],
+    "kind": "color",
+    "poster": null,
+    "synthetic": null,
+    "value": "#203040"
+  },
+  "constraints": [],
+  "elements": [
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 80.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 110.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "left",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "ry": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 0.0
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 60.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 80.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 90.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 80.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 110.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "right",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "reveal": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 0.5
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 1.0
+            }
+          ]
+        },
+        "rot": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 15.0
+            }
+          ]
+        },
+        "rx": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": -50.0
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 40.0
+            }
+          ]
+        },
+        "ry": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 25.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 240.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 90.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "tilt",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

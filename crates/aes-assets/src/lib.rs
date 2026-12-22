@@ -106,6 +106,8 @@ pub struct Imported {
     pub materials: Vec<Material>,
     /// Per triangle: index into `materials`.
     pub faces: Vec<u32>,
+    /// Whether the file shows the back of any of them. Those of the others are to be hidden.
+    pub double_sided: bool,
 }
 
 /// `registry.json` plus the files it names, or several of them as one.
@@ -113,6 +115,8 @@ pub struct Registry {
     /// Assets are ingested into the first.
     roots: Vec<PathBuf>,
     pub entries: BTreeMap<String, Entry>,
+    /// By hash, the files of a registry that is nowhere on disk.
+    held: BTreeMap<String, Vec<u8>>,
 }
 
 /// A root without `registry.json` is an empty registry.
@@ -135,7 +139,19 @@ impl Registry {
         for root in roots.iter().rev() {
             entries.extend(listed(root)?);
         }
-        Ok(Self { roots: roots.to_vec(), entries })
+        Ok(Self { roots: roots.to_vec(), entries, held: BTreeMap::new() })
+    }
+
+    /// A registry in memory, of files the user of a scene brought along.
+    pub fn held<const N: usize>(files: [(&str, Kind, Vec<u8>); N]) -> Self {
+        let (mut entries, mut held) = (BTreeMap::new(), BTreeMap::new());
+        for (key, kind, bytes) in files {
+            let hash = blake3::hash(&bytes).to_hex().to_string();
+            let asset = Asset { kind, license: License::Owned, source: String::new(), parts: vec![] };
+            entries.insert(key.to_owned(), Entry { hash: hash.clone(), asset });
+            held.insert(hash, bytes);
+        }
+        Self { roots: vec![], entries, held }
     }
 
     /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.
@@ -161,6 +177,9 @@ impl Registry {
             self.entries.get(key).filter(|e| e.asset.kind == kind).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("the registry has no {kind:?} `{key}`"))
             })?;
+        if let Some(bytes) = self.held.get(&entry.hash) {
+            return Ok(bytes.clone());
+        }
         let paths: Vec<PathBuf> = self.roots.iter().map(|r| r.join(&entry.hash)).collect();
         let bytes = fs::read(paths.iter().find(|p| p.exists()).unwrap_or(&paths[0]))?;
         let actual = blake3::hash(&bytes).to_hex();
@@ -494,10 +513,12 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
                 mesh.uvs.resize(base as usize, [0.0; 2]);
                 mesh.uvs.extend(uvs.into_f32());
             }
-            let cof = cofactor(&m);
+            let (cof, mirrors) = cofactor(&m);
             mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
             mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
-            mesh.triangles.extend(triangles.iter().map(|t| t.map(|i| i + base)));
+            // A mirror turns the corners' order around, and with it which side is the front.
+            let order = if mirrors { [0, 2, 1] } else { [0, 1, 2] };
+            mesh.triangles.extend(triangles.iter().map(|t| order.map(|i| t[i] + base)));
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
@@ -508,7 +529,8 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
         mesh.uvs.resize(mesh.positions.len(), [0.0; 2]);
     }
     mesh.parts = components(&mesh);
-    Ok(Imported { mesh, parts: vec![], materials, faces })
+    let double_sided = g.materials().any(|m| m.double_sided());
+    Ok(Imported { mesh, parts: vec![], materials, faces, double_sided })
 }
 
 /// Triangles, and vertices, of a mesh: far above any product (image-to-3D tops out near 2M
@@ -586,13 +608,13 @@ fn linear(m: &[[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
 }
 
 /// The cofactor matrix of `m`'s linear part: the inverse transpose up to a positive scale
-/// for any transform that does not mirror, which is all normals need.
-fn cofactor(m: &[[f32; 4]; 4]) -> [[f32; 3]; 3] {
+/// that keeps normals on their side, and whether `m` mirrors.
+fn cofactor(m: &[[f32; 4]; 4]) -> ([[f32; 3]; 3], bool) {
     let col = |c: usize| [m[c][0], m[c][1], m[c][2]];
     let (x, y, z) = (col(0), col(1), col(2));
-    let det = dot(x, cross(y, z));
-    let s = if det < 0.0 { -1.0 } else { 1.0 };
-    [cross(y, z), cross(z, x), cross(x, y)].map(|c| c.map(|v| v * s))
+    let mirrors = dot(x, cross(y, z)) < 0.0;
+    let s = if mirrors { -1.0 } else { 1.0 };
+    ([cross(y, z), cross(z, x), cross(x, y)].map(|c| c.map(|v| v * s)), mirrors)
 }
 
 fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {

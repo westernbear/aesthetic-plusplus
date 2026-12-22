@@ -17,6 +17,7 @@ aes-scene = { path = "crates/aes-scene" }
 aes-check = { path = "crates/aes-check" }
 aes-render = { path = "crates/aes-render" }
 aes-media = { path = "crates/aes-media" }
+aes-comp = { path = "crates/aes-comp" }
 aes-assets = { path = "crates/aes-assets" }
 aes-agent = { path = "crates/aes-agent" }
 
@@ -40,6 +41,10 @@ bytemuck = { version = "1", features = ["derive"] }
 parley = { version = "0.13", default-features = false, features = ["std"] }
 vello_cpu = "0.5"
 skrifa = "0.50"
+# The version `parley` shapes with.
+harfrust = "0.15"
+# Keepframe's own fonts are all WOFF2.
+wuff = "0.2.10"
 ureq = { version = "3", features = ["json"] }
 # The official Claude SDK, async only: `aes-agent` blocks on a one-thread tokio runtime.
 anthropic = { version = "0.3", default-features = false, features = ["rustls"] }

@@ -1,0 +1,23 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [],
+    "kind": "image",
+    "poster": null,
+    "synthetic": null,
+    "value": "assets/plate.png"
+  },
+  "constraints": [],
+  "elements": [],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "bg_image",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

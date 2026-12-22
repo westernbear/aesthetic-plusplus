@@ -15,6 +15,7 @@ dependencies = [
  "aes-agent",
  "aes-assets",
  "aes-check",
+ "aes-comp",
  "aes-dsl",
  "aes-geom",
  "aes-ir",
@@ -75,6 +76,23 @@ dependencies = [
  "aes-render",
  "aes-scene",
  "serde",
+]
+
+[[package]]
+name = "aes-comp"
+version = "0.0.1"
+dependencies = [
+ "aes-assets",
+ "aes-ir",
+ "aes-render",
+ "aes-scene",
+ "harfrust",
+ "image",
+ "serde",
+ "serde_json",
+ "skrifa 0.50.0",
+ "vello_cpu",
+ "wuff",
 ]
 
 [[package]]
@@ -168,6 +186,12 @@ checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 dependencies = [
  "memchr",
 ]
+
+[[package]]
+name = "alloc-no-stdlib"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2fb6cfd47bf496ff64095c20eaba0c201404ee38714d4142fcfa1dc334fcc7a"
 
 [[package]]
 name = "allocator-api2"
@@ -422,6 +446,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cdeb9d870516001442e364c5220d3574d2da8dc765554b4a617230d33fa58ef5"
 dependencies = [
  "objc2",
+]
+
+[[package]]
+name = "brotli-decompressor"
+version = "6.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "968e28b51837a735d00f25c8d10cca6ab376cec4813a65bb8eab1bbce97502c2"
+dependencies = [
+ "alloc-no-stdlib",
 ]
 
 [[package]]
@@ -4109,6 +4142,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
+name = "wuff"
+version = "0.2.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6a992b57b3d1ee972b2e3fd9225e44793104d49818836dd812d5459187712dd"
+dependencies = [
+ "brotli-decompressor",
+ "bytes",
+ "flate2",
+]
+
+[[package]]
 name = "xml-rs"
 version = "0.8.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4121,6 +4165,7 @@ dependencies = [
  "aes-agent",
  "aes-assets",
  "aes-check",
+ "aes-comp",
  "aes-dsl",
  "aes-geom",
  "aes-ir",

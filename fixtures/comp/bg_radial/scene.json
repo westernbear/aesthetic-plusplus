@@ -1,0 +1,41 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": {
+      "angle": 180.0,
+      "center": [
+        0.3,
+        0.6
+      ],
+      "kind": "radial",
+      "radius": 0.7,
+      "stops": [
+        {
+          "color": "#ffffff",
+          "offset": 0.0
+        },
+        {
+          "color": "#3050ff",
+          "offset": 1.0
+        }
+      ]
+    },
+    "gradient_keys": [],
+    "kind": "gradient",
+    "poster": null,
+    "synthetic": null,
+    "value": "#000000"
+  },
+  "constraints": [],
+  "elements": [],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "bg_radial",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

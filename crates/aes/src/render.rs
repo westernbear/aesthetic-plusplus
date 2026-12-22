@@ -1,15 +1,16 @@
 //! `aes render` and `aes inspect`: a scene's frames as files, and as numbers.
 
-use crate::{Assets, Fail, found, io, read_ir};
+use crate::{Assets, Fail, found, io, read_json};
 use aes_assets::{Registry, write_whole};
-use aes_ir::{Diagnostic, RevealUnit};
+use aes_comp::{Fonts, Prop, Stage};
+use aes_ir::{Diagnostic, RevealUnit, Scene};
 use aes_media::{Codec, Encoder, Image, nvenc};
 use aes_render::{Gpu, Tracer, grade};
 use aes_scene::Resolved;
 use serde_json::{Map, Value, json};
 use std::io::{Write, stderr, stdout};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
 
@@ -49,9 +50,14 @@ pub struct Render {
     /// folder for `f_00000.png` and on. Without --spp, a folder for the four draft views.
     #[arg(long)]
     out: PathBuf,
-    /// Path trace with this many samples a pixel.
+    /// Path trace with this many samples a pixel. The models in a Keepframe scene get 64
+    /// unless this says otherwise.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     spp: Option<u32>,
+    /// A folder of fonts for a Keepframe scene: a project's `fonts`, or `keepframe/fonts` itself.
+    /// Of several, the first that has a font wins.
+    #[arg(long)]
+    fonts: Vec<PathBuf>,
     /// Encode `.mp4` on an NVIDIA GPU, or on the CPU where there is none.
     #[arg(long)]
     nvenc: bool,
@@ -72,10 +78,9 @@ fn range(s: &str) -> Result<Range<u64>, String> {
 
 impl Pick {
     /// Frame numbers, whole but for a single one asked for by --frame or --time.
-    fn of(&self, scene: &Resolved) -> Result<Vec<f64>, Fail> {
-        let total = scene.frames();
+    fn of(&self, total: u64, fps: f64) -> Result<Vec<f64>, Fail> {
         let outside = || Fail::Io(format!("the scene has frames 0..{total}"));
-        if let Some(f) = self.frame.or(self.time.map(|t| t * f64::from(scene.scene.output.fps))) {
+        if let Some(f) = self.frame.or(self.time.map(|t| t * fps)) {
             return if (0.0..=total as f64).contains(&f) { Ok(vec![f]) } else { Err(outside()) };
         }
         let picked = self.frames.clone().unwrap_or(0..total);
@@ -86,6 +91,16 @@ impl Pick {
     }
 }
 
+/// Whether a file is a Keepframe scene: an IR names no schema.
+fn is_comp(file: &Value) -> bool {
+    file.get("schema").is_some()
+}
+
+/// To hundredths of a pixel.
+fn round(b: [f64; 4]) -> [f64; 4] {
+    b.map(|c| (c * 100.0).round() / 100.0)
+}
+
 /// `2`, or `2.5` between frames.
 fn number(frame: f64) -> Value {
     if frame.fract() == 0.0 { json!(frame as u64) } else { json!(frame) }
@@ -93,8 +108,8 @@ fn number(frame: f64) -> Value {
 
 impl Shot {
     /// The scene, its registry and what was found on the way, all of it warnings.
-    fn load(&self) -> Result<(Resolved, Registry, Vec<Diagnostic>), Fail> {
-        let mut scene = read_ir(&self.ir)?;
+    fn load(&self, file: Value) -> Result<(Resolved, Registry, Vec<Diagnostic>), Fail> {
+        let mut scene = Scene::from_value(file).map_err(Fail::Found)?;
         scene.output.resolution = self.size.unwrap_or(scene.output.resolution);
         let registry = self.assets.open()?;
         let mut found = vec![];
@@ -104,12 +119,47 @@ impl Shot {
         }
     }
 
+    fn load_comp(&self, file: Value) -> Result<aes_comp::Scene, Fail> {
+        if self.size.is_some() {
+            return Err(Fail::Io("a Keepframe scene is drawn at its own size, without --size".into()));
+        }
+        aes_comp::Scene::from_value(file).map_err(Fail::Found)
+    }
+
     /// Where everything is on each frame, in pixels from the top left corner.
     pub fn inspect(&self) -> Result<Value, Fail> {
-        let (scene, registry, found) = self.load()?;
+        let file = read_json(&self.ir)?;
+        if is_comp(&file) { self.inspect_comp(file) } else { self.inspect_ir(file) }
+    }
+
+    /// The frames asked for. A Keepframe scene shows nothing past its last, so its end is that one.
+    fn comp_frames(&self, scene: &aes_comp::Scene) -> Result<Vec<f64>, Fail> {
+        let last = (scene.frames - 1) as f64;
+        Ok(self.pick.of(scene.frames, scene.fps)?.into_iter().map(|f| f.min(last)).collect())
+    }
+
+    fn inspect_comp(&self, file: Value) -> Result<Value, Fail> {
+        let scene = self.load_comp(file)?;
+        let total = scene.frames;
+        let mut at = vec![];
+        for f in self.comp_frames(&scene)? {
+            let element = |e: &aes_comp::Element| {
+                let bbox = if e.shows(f) { e.bbox(f, scene.size).map(round) } else { None };
+                (e.id.clone(), json!({"bbox": bbox, "opacity": e.prop(Prop::Opacity, f)}))
+            };
+            let elements: Map<String, Value> = scene.elements.iter().map(element).collect();
+            at.push(json!({"frame": number(f), "time": f / scene.fps, "elements": elements}));
+        }
+        Ok(json!({
+            "fps": scene.fps, "size": scene.size, "frames": total, "duration": total as f64 / scene.fps,
+            "diagnostics": [], "at": at,
+        }))
+    }
+
+    fn inspect_ir(&self, file: Value) -> Result<Value, Fail> {
+        let (scene, registry, found) = self.load(file)?;
         let output = &scene.scene.output;
         let [w, h] = output.resolution.map(f64::from);
-        let round = |b: [f64; 4]| b.map(|c| (c * 100.0).round() / 100.0);
         // Text does not move, so one layout serves every frame.
         let mut texts = vec![];
         for o in &scene.scene.overlays {
@@ -118,7 +168,7 @@ impl Shot {
             texts.push((&o.id, round([x, y, x + w, y + h])));
         }
         let mut at = vec![];
-        for f in self.pick.of(&scene)? {
+        for f in self.pick.of(scene.frames(), f64::from(output.fps))? {
             let frame = scene.at(f / f64::from(output.fps));
             let nodes: Map<String, Value> = frame
                 .nodes
@@ -152,12 +202,28 @@ enum Sink {
     Folder(PathBuf),
 }
 
-impl Sink {
-    fn push(&mut self, frame: f64, image: &Image) -> std::io::Result<()> {
+/// A finished frame: traced, or drawn as opaque RGBA bytes.
+enum Shown<'a> {
+    Traced(&'a Image),
+    Drawn([u32; 2], &'a [u8]),
+}
+
+impl Shown<'_> {
+    fn png(&self) -> Vec<u8> {
         match self {
-            Sink::Video(encoder) => encoder.push(image),
-            Sink::Still(path) => write_whole(path, &aes_render::png(image)),
-            Sink::Folder(dir) => write_whole(&dir.join(format!("f_{frame:05}.png")), &aes_render::png(image)),
+            Shown::Traced(image) => aes_render::png(image),
+            Shown::Drawn(size, rgba) => aes_render::png_bytes(*size, rgba),
+        }
+    }
+}
+
+impl Sink {
+    fn push(&mut self, frame: f64, shown: &Shown) -> std::io::Result<()> {
+        match (self, shown) {
+            (Sink::Video(encoder), Shown::Traced(image)) => encoder.push(image),
+            (Sink::Video(encoder), Shown::Drawn(_, rgba)) => encoder.push_bytes(rgba),
+            (Sink::Still(path), _) => write_whole(path, &shown.png()),
+            (Sink::Folder(dir), _) => write_whole(&dir.join(format!("f_{frame:05}.png")), &shown.png()),
         }
     }
 
@@ -166,16 +232,33 @@ impl Sink {
     }
 }
 
+/// Takes a render's frames, and tells of each.
+struct Delivery<'a> {
+    render: &'a Render,
+    sink: Sink,
+    done: usize,
+    total: usize,
+    last: Instant,
+}
+
+impl Delivery<'_> {
+    fn push(&mut self, f: f64, shown: &Shown) -> Result<(), Fail> {
+        io(self.sink.push(f, shown), &self.render.out)?;
+        let ms = self.last.elapsed().as_secs_f64() * 1000.0;
+        self.last = Instant::now();
+        self.done += 1;
+        let (done, total) = (self.done, self.total);
+        let event = json!({"event": "frame", "frame": number(f), "done": done, "total": total, "ms": ms});
+        self.render.say(event, &format!("frame {done}/{total}"))
+    }
+}
+
 impl Render {
     pub fn run(self) -> Result<(), Fail> {
-        match self.shot.load() {
-            Ok((scene, registry, warnings)) => {
-                if !warnings.is_empty() {
-                    self.say_found(&warnings)?;
-                }
-                self.render(&scene, &registry)?;
-                self.say(json!({"event": "done", "out": self.out}), "done")
-            }
+        let file = read_json(&self.shot.ir)?;
+        let rendered = if is_comp(&file) { self.draw(file) } else { self.trace(file) };
+        match rendered {
+            Ok(()) => self.say(json!({"event": "done", "out": self.out}), "done"),
             Err(Fail::Found(errors)) => {
                 self.say_found(&errors)?;
                 Err(Fail::Told)
@@ -198,7 +281,36 @@ impl Render {
         said.map_err(|e| Fail::Io(format!("no one hears how the render goes: {e}")))
     }
 
-    fn render(&self, scene: &Resolved, registry: &Registry) -> Result<(), Fail> {
+    fn draw(&self, file: Value) -> Result<(), Fail> {
+        let scene = self.shot.load_comp(file)?;
+        let fonts = Fonts::open(&self.fonts).map_err(Fail::Io)?;
+        let mut found = vec![];
+        let dir = self.shot.ir.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let Some(mut stage) = Stage::open(scene, dir, fonts, &mut found) else { return Err(Fail::Found(found)) };
+        stage.samples = self.spp.unwrap_or(stage.samples);
+        if !found.is_empty() {
+            self.say_found(&found)?;
+        }
+        let scene = stage.scene();
+        let frames = self.shot.comp_frames(scene)?;
+        let sink = self.sink(&frames, |codec| Encoder::start_bytes(&self.out, codec, scene.fps, scene.size))?;
+        let mut delivery = self.delivery(sink, frames.len());
+        stage.play(&frames, |f, drawn| delivery.push(f, &Shown::Drawn(scene.size, drawn.data_as_u8_slice())))?;
+        io(delivery.sink.finish(), &self.out)
+    }
+
+    fn delivery(&self, sink: Sink, total: usize) -> Delivery<'_> {
+        Delivery { render: self, sink, done: 0, total, last: Instant::now() }
+    }
+
+    fn trace(&self, file: Value) -> Result<(), Fail> {
+        if !self.fonts.is_empty() {
+            return Err(Fail::Io("--fonts goes with a Keepframe scene; an IR's fonts are in its registry".into()));
+        }
+        let (scene, registry, warnings) = &self.shot.load(file)?;
+        if !warnings.is_empty() {
+            self.say_found(warnings)?;
+        }
         let out = &self.out;
         let Some(spp) = self.spp else {
             let Pick { frame, time, frames } = &self.shot.pick;
@@ -213,16 +325,19 @@ impl Render {
             }
             return Ok(());
         };
-        let frames = self.shot.pick.of(scene)?;
-        let sink = self.sink(scene, &frames)?;
+        let output = &scene.scene.output;
+        let fps = f64::from(output.fps);
+        let frames = self.shot.pick.of(scene.frames(), fps)?;
+        let sink = self.sink(&frames, |codec| Encoder::start(out, codec, fps, output.resolution))?;
+        let delivery = self.delivery(sink, frames.len());
         let gpu = Gpu::new().map_err(Fail::Io)?;
         let tracer = Tracer::new(&gpu, scene, registry).map_err(Fail::Io)?;
         // The GPU traces a frame while a second thread finishes the one before.
         std::thread::scope(|scope| {
             let (send, traced) = sync_channel(1);
-            let finisher = scope.spawn(|| self.finish(scene, registry, sink, traced, frames.len()));
+            let finisher = scope.spawn(|| finish(scene, registry, delivery, traced));
             for f in &frames {
-                let traced = tracer.frame(f / f64::from(scene.scene.output.fps), spp);
+                let traced = tracer.frame(f / fps, spp);
                 let failed = traced.is_err();
                 // A closed channel means the finisher has failed too.
                 if send.send((*f, traced)).is_err() || failed {
@@ -236,7 +351,7 @@ impl Render {
         })
     }
 
-    fn sink(&self, scene: &Resolved, frames: &[f64]) -> Result<Sink, Fail> {
+    fn sink(&self, frames: &[f64], video: impl Fn(Codec) -> std::io::Result<Encoder>) -> Result<Sink, Fail> {
         let out = &self.out;
         let wrong = |what: &str| Fail::Io(format!("{}: {what}", out.display()));
         let codec = match out.extension().and_then(|e| e.to_str()) {
@@ -259,30 +374,22 @@ impl Render {
                 return Ok(Sink::Folder(out.clone()));
             }
         };
-        let output = &scene.scene.output;
-        Ok(Sink::Video(io(Encoder::start(out, codec, output.fps, output.resolution), out)?))
+        Ok(Sink::Video(io(video(codec), out)?))
     }
+}
 
-    fn finish(
-        &self,
-        scene: &Resolved,
-        registry: &Registry,
-        mut sink: Sink,
-        traced: Receiver<(f64, Result<Image, String>)>,
-        total: usize,
-    ) -> Result<Sink, Fail> {
-        let mut last = Instant::now();
-        for (done, (f, image)) in traced.into_iter().enumerate() {
-            let mut image = grade(&image.map_err(Fail::Io)?, &scene.scene.look.grade, f.round() as u64);
-            let frame = scene.at(f / f64::from(scene.scene.output.fps));
-            io(aes_render::overlay(&mut image, scene, &frame, registry), &self.out)?;
-            io(sink.push(f, &image), &self.out)?;
-            let ms = last.elapsed().as_secs_f64() * 1000.0;
-            last = Instant::now();
-            let (done, frame) = (done + 1, number(f));
-            let event = json!({"event": "frame", "frame": frame, "done": done, "total": total, "ms": ms});
-            self.say(event, &format!("frame {done}/{total}"))?;
-        }
-        Ok(sink)
+/// Grades each traced frame, lays its text over it and delivers it.
+fn finish(
+    scene: &Resolved,
+    registry: &Registry,
+    mut delivery: Delivery,
+    traced: Receiver<(f64, Result<Image, String>)>,
+) -> Result<Sink, Fail> {
+    for (f, image) in traced {
+        let mut image = grade(&image.map_err(Fail::Io)?, &scene.scene.look.grade, f.round() as u64);
+        let frame = scene.at(f / f64::from(scene.scene.output.fps));
+        io(aes_render::overlay(&mut image, scene, &frame, registry), &delivery.render.out)?;
+        delivery.push(f, &Shown::Traced(&image))?;
     }
+    Ok(delivery.sink)
 }

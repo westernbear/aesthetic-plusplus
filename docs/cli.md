@@ -8,8 +8,8 @@ registry, and gives back JSON and files. `aes <command> --help` lists every opti
 | `compile <program.py>` | The scene as IR JSON, or the diagnostics |
 | `validate <ir.json>` | Diagnostics about the file's structure; needs no assets |
 | `check <ir.json>` | Diagnostics about the resolved scene: assets, geometry, physics, composition, motion, text |
-| `inspect <ir.json>` | Where everything is on each frame |
-| `render <ir.json> --out <path>` | Pictures or a video |
+| `inspect <ir.json or scene.json>` | Where everything is on each frame |
+| `render <ir.json or scene.json> --out <path>` | Pictures or a video |
 | `asset ingest <key> <file> --license <terms>`, `asset list` | The asset registry |
 | `export <ir.json> --out <scene.glb>` | The rest pose as glTF |
 | `diff <a.json> <b.json>` | What differs between two scenes |
@@ -28,7 +28,7 @@ pose into a folder and takes none of the options below but `--out`.
 | `--time T` | One frame, by seconds |
 | `--frames A..B` | Frames A up to but not including B; all of them without any of these three |
 | `--size WxH` | In place of `output.resolution` |
-| `--out x.mp4` | H.264. `--nvenc` encodes on an NVIDIA GPU, or on the CPU with a notice where there is none |
+| `--out x.mp4` | H.264, by libx264 at `-crf 18`. `--nvenc` encodes on an NVIDIA GPU, or on the CPU with a notice where there is none |
 | `--out x.mov` | ProRes 4444 with alpha |
 | `--out x.png` | One frame, with alpha |
 | `--out folder` | `f_00000.png` and on, numbered by the scene's frames, with alpha |
@@ -96,6 +96,45 @@ and `null` when any of the shape is behind the camera.
 picture. `render` does not run them, and `check` on a cut-out made for another compositor may
 report them where nothing is wrong.
 
+## Keepframe scenes
+
+`render` and `inspect` also take a Keepframe `scene.json`, told by its `"schema":
+"keepframe.scene/1"`, and draw it without a browser:
+
+```sh
+aes render project/scene.json --fonts project/fonts --fonts keepframe/fonts --out out.mp4 --json
+```
+
+This stands in for Keepframe's `compose` and `render` together: frames, video and boxes come from
+the one file. The options, events and exit codes are those above, with these differences:
+
+| | |
+|---|---|
+| `--fonts <folder>` | Where fonts are: a project's uploads (with `index.json`) or `keepframe/fonts` (with `manifest.json`). Of several, the first that has a font wins. A project without uploads has no such folder, and naming it does no harm |
+| `--spp N` | For `kind: "3d"` elements alone, 64 by default. Only a scene with one of those needs a GPU |
+| `--frame`, `--time` | The end of the scene, one past its last frame, is drawn as the last: nothing shows after that |
+| `--size`, `--assets` | Not used: a scene has a size of its own, and its files lie beside it. `--size` is refused |
+| `inspect` | `at[].elements` holds each element's `bbox` and `opacity` by its id, `bbox` being `null` where `visible` hides the element or it reaches behind the camera. There are no `markers`, `clips`, `nodes`, `texts` or `camera` |
+
+A file the scene names and no one can read, or an uploaded font that is gone, is an error. A
+stand-in for a font, a character no font has and a clip ffmpeg cannot play are warnings, in the
+`diagnostics` event. A clip that breaks off before a frame the scene shows stops the render. Clips
+are WebM, MP4 or MOV files; a playlist in place of one is not followed, as it could name files
+outside the scene's folder.
+
+What it draws is what Chromium draws of Keepframe's page, compared pixel by pixel on one scene a
+feature (`fixtures/comp`), but for this:
+
+- Text in a font no folder has, `sans-serif` included, is set in the stand-in Keepframe's styled
+  text already uses (Inter for most) with the warning `COMP004`. Chromium takes one of the
+  machine's own fonts, so there the same scene looks different from machine to machine.
+- An enlarged or turned layer is drawn sharp, where Chromium may enlarge or turn its pixels. A 3D
+  element is not: it is traced at the size of its box and stretched, as on the page.
+- The labels of `ui` elements lie at fractions of a pixel, unhinted, like all other text.
+- A tilted element that reaches behind the camera is not drawn.
+- The back of a model's surface is hidden unless a material of its file is `doubleSided`. A file
+  with materials of both kinds shows all backs.
+
 ## License boundary
 
 aesthetic++ is GPL-3.0-or-later. Starting `aes` as a process and exchanging files and JSON with it
@@ -107,7 +146,8 @@ makes one work of them, under the GPL. The license does not reach
 ## Example: a 3D element from a web page
 
 Keepframe draws an element of `kind: "3d"` with Three.js: the GLB centered under an orthographic
-camera, turned by the `rx` and `ry` tracks, on a transparent canvas. The same element as IR:
+camera, turned by the `rx` and `ry` tracks, on a transparent canvas. `aes render scene.json` draws
+such an element where it stands. To draw one alone, or with other light, here it is as IR:
 
 | Keepframe | IR |
 |---|---|
@@ -202,4 +242,5 @@ the mean over the channels, out of 255:
 
 Most of the first row is the sky's reflection, which a Three.js hemisphere light does not have; it
 lifts dark colors the most. To drop it, give `product` a `material` whose `base_color` texture is
-`bottle#0`, the first image inside the GLB, on `uv` mapping.
+`bottle#0`, the first image inside the GLB, on `uv` mapping. `aes render scene.json` leaves that
+reflection out by itself, and keeps the highlights of the directional light.

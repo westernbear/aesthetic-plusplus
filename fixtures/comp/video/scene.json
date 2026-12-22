@@ -1,0 +1,228 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [],
+    "kind": "video",
+    "poster": null,
+    "synthetic": null,
+    "value": "assets/bg.webm",
+    "video_rate": 0.5
+  },
+  "constraints": [],
+  "elements": [
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 48.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/poster.png",
+        "texture_meta": null,
+        "video": "assets/clip.webm",
+        "width": 96.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "same",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 70.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 50.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 48.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/poster.png",
+        "texture_meta": null,
+        "video": "assets/clip.webm",
+        "video_rate": 0.5,
+        "width": 96.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "half",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "rot": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 12.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 200.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 60.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 48.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/poster.png",
+        "texture_meta": null,
+        "video": "assets/clip.webm",
+        "video_rate": 2.0,
+        "width": 96.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "late",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 160.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 130.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        3,
+        20
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "video",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

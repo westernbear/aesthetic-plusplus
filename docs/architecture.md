@@ -26,6 +26,7 @@ aes-geom         node meshes: analytic primitives, CSG (manifold3d 3.5), voids, 
 aes-media        Image; text layout (parley, keep-all), overlay drawing (vello_cpu), ffmpeg Encoder
 aes-scene        resolve: references, shapes, placement, constraint + camera solve, S(t)
 aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade and view transform
+aes-comp         Keepframe's layered 2D scenes: tracks, fonts, text, clips and models as one picture, without a browser
 aes-check        physics, composition, motion and text checkers
 aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics, goal distance
 aes              CLI: compile validate check inspect render asset export diff agent eval
@@ -38,7 +39,7 @@ Every stage that can tell the LLM something owns its diagnostic codes, declared 
 Heavy dependencies, pinned in the workspace `Cargo.toml`: manifold3d 0.4.2 (manifold 3.5,
 built with cmake) for CSG, parry3d-f64 for scene queries, wgpu for the draft raster and the
 path tracer, OIDN behind aes-render's `oidn` feature, parley and skrifa for text, vello_cpu
-for overlays, gltf for every GLB, the `anthropic` SDK (on a tokio runtime) for Claude and ureq for other HTTP. ffmpeg is a program, not a crate; Blender
+for overlays and 2D scenes, harfrust and wuff for the text and fonts of those, gltf for every GLB, the `anthropic` SDK (on a tokio runtime) for Claude and ureq for other HTTP. ffmpeg is a program, not a crate; Blender
 too, for the bpy condition only.
 
 ## Data flow
@@ -80,7 +81,7 @@ it as a process ([cli.md](cli.md)):
 | Stage | Scope | Done when |
 |---|---|---|
 | 1: 3D elements | Textured GLBs, alpha, orthographic camera, keyed camera, lights and materials, frame ranges, JSON | A `kind: "3d"` element matches its Three.js drawing |
-| 2: 2D scenes | `aes-comp`: a separate document for layered 2D scenes, in which a 3D scene is one layer | The editor's scenes land within 2 px of Chromium's |
+| 2: 2D scenes | `aes-comp`: a separate document for layered 2D scenes, in which a 3D scene is one layer | Each feature's scene in `fixtures/comp` has Chromium's pixels, not only its boxes |
 | 3: launch videos | A storyboard's templates and transitions | Every template of one pinned commit renders |
 
 2D layers stay out of `Scene`: it is what the LLM writes and what H1 measures.
@@ -292,3 +293,13 @@ follows.
 | Frames in a duration | `Resolved::frames`: a duration less than a hundredth of a frame past a whole number of frames takes that number | N / fps is rarely exact in binary, and callers round it: 31/30 s made 32 frames. |
 | Grading speed | Rows on every core, the blur three times along rows and three along columns turned into rows, PNGs at `Compression::Fast` | At 1080p on four cores the grade and PNG took 0.7 to 1.4 s a frame, more than a GPU needs to trace one; now 0.2 to 0.5 s, the pixels the same bit for bit. |
 | Windows and macOS in CI | The same steps on all three systems, on the software or paravirtual adapter each runner has; text files are LF everywhere | Editors run on Windows GPUs. The goldens, the generated docs and the 32 KiB limit count bytes. |
+| The editor's scenes land within 2 px of Chromium's | One scene a feature with the pixels Chromium drew once (`fixtures/comp`); `aes-comp`'s tests compare the area of each element on its worst frame | A box comes from the numbers in the scene: a wrong font or a missing shadow left it where it was. |
+| Elements drawn where their `bbox` says | Moved by what Chromium rounds off the box's start: half a pixel for a centered side of odd length | Only real scenes had odd sizes; `odd_sizes` in `fixtures/comp` now does. |
+| Backs of one-sided materials drawn | Hidden from the camera for Keepframe's models (`Tracer::hide_backs`), as in Three.js; an IR's stay | A flat logo turned around showed its back where Chromium shows nothing. |
+| Letters compared as ink or no ink, 0.90 of it shared | Compared by shade, 0.85 shared; the next weight, one pixel of size or place score under 0.75 | A thin stroke is all edge: right letters scored 0.81 where a pixel fell on the other side of half. |
+| Reference pictures with the machine's hinting | Drawn with `--font-render-hinting=none` | Hinting moves the labels of `ui` elements to whole pixels, differently from machine to machine. No other scene changed. |
+| Reference pictures of clips | `reference.py` draws until two runs in a row are the same | One run in 20 caught a clip before the frame it was sent to was up. |
+| Blurred shadows and glows from vello_cpu's Gaussian filter | Three box averages in `aes-comp`, as in Chromium | The bell curve reached farther: outside the letters a glow summed to 1.43 times Chromium's. |
+| Gradients behind a scene | Computed pixel by pixel, as the nearest color | vello_cpu paints from a table of colors, up to 2/255 off where a gradient is slow. |
+| The hemisphere light of Three.js | `Tracer::matte_sky`: the sky lights matte surfaces and shows in none that shine | As a plain sky it was reflected too, and lifted dark colors by 13 to 18 out of 255. |
+| One frame after another | `Stage::play` draws as many frames at once as there are cores, and hands them on in order | Each frame depends on nothing but its number and its clips' pictures, which one thread decodes in order. |

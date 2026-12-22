@@ -1,0 +1,45 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": {
+      "angle": 100.0,
+      "center": [
+        0.5,
+        0.5
+      ],
+      "kind": "linear",
+      "radius": 1.0,
+      "stops": [
+        {
+          "color": "#20e0ff",
+          "offset": 0.1
+        },
+        {
+          "color": "#ffffff",
+          "offset": 0.6
+        },
+        {
+          "color": "#ff40c0",
+          "offset": 0.9
+        }
+      ]
+    },
+    "gradient_keys": [],
+    "kind": "gradient",
+    "poster": null,
+    "synthetic": null,
+    "value": "#000000"
+  },
+  "constraints": [],
+  "elements": [],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "bg_linear",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}

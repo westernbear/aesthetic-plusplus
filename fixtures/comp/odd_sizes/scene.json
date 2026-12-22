@@ -1,0 +1,757 @@
+{
+  "background": {
+    "confidence": 1.0,
+    "gradient": null,
+    "gradient_keys": [],
+    "kind": "color",
+    "poster": null,
+    "synthetic": null,
+    "value": "#ffffff"
+  },
+  "constraints": [],
+  "elements": [
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 33.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 49.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "still",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 40.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 30.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 32.6,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 48.3
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "part",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 110.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 30.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 33.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 49.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "grow",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "sx": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 0.7
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 1.3
+            }
+          ]
+        },
+        "sy": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 0.7
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 1.3
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 180.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 30.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 33.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 49.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "spin",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "rot": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 10.0
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 70.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 260.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 34.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.25,
+          0.9
+        ],
+        "color": null,
+        "font": null,
+        "height": 33.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 49.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "corner",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 40.4
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 100.2
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": null,
+        "font": null,
+        "height": 45.0,
+        "model": null,
+        "style": null,
+        "text": null,
+        "texture": "assets/patch.png",
+        "texture_meta": null,
+        "video": null,
+        "width": 71.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "tilt",
+      "kind": "sprite",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "ry": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 20.0
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": 50.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 130.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 90.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": "#000000",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 28.0,
+          "source": "bundled",
+          "weight": 600
+        },
+        "height": 35.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 0.0,
+          "dy": 0.0,
+          "effects": [],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Odd box",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 121.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "text",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 240.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 90.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": "#000000",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 28.0,
+          "source": "bundled",
+          "weight": 600
+        },
+        "height": 35.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 0.0,
+          "dy": 0.0,
+          "effects": [],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Odd turn",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 121.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "turned",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "rot": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 5.0
+            },
+            {
+              "ease": null,
+              "t": 29,
+              "v": -10.0
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 80.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 145.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "canonical": {
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "color": "#000000",
+        "font": {
+          "candidates": [],
+          "confidence": 1.0,
+          "fallback": null,
+          "fallback_scale": 1.0,
+          "fallback_weight": null,
+          "family_guess": "Josefin Slab",
+          "file": null,
+          "postscript": null,
+          "scores": [],
+          "size_px": 28.0,
+          "source": "bundled",
+          "weight": 600
+        },
+        "height": 35.0,
+        "model": null,
+        "style": {
+          "confidence": 1.0,
+          "dx": 0.0,
+          "dy": 0.0,
+          "effects": [],
+          "fade": null,
+          "fill": null,
+          "shear_deg": 0.0,
+          "stroke_ratio": null,
+          "tracking_em": 0.0
+        },
+        "text": "Odd size",
+        "texture": null,
+        "texture_meta": null,
+        "video": null,
+        "width": 121.0
+      },
+      "caption": null,
+      "confidence": 1.0,
+      "fit_error": {
+        "max_frames": 0,
+        "max_px": 0.0
+      },
+      "id": "grown",
+      "kind": "text",
+      "label": null,
+      "pending_asset": null,
+      "provenance": "auto",
+      "raw": null,
+      "role": "secondary",
+      "tracks": {
+        "sx": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 1.2
+            }
+          ]
+        },
+        "sy": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 1.2
+            }
+          ]
+        },
+        "x": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 230.0
+            }
+          ]
+        },
+        "y": {
+          "keys": [
+            {
+              "ease": null,
+              "t": 0,
+              "v": 145.0
+            }
+          ]
+        }
+      },
+      "visible": [
+        0,
+        29
+      ],
+      "z": {
+        "keys": [
+          {
+            "ease": null,
+            "t": 0,
+            "v": 0.0
+          }
+        ]
+      }
+    }
+  ],
+  "fps": 30.0,
+  "frames": 30,
+  "groups": [],
+  "id": "odd_sizes",
+  "schema": "keepframe.scene/1",
+  "size": [
+    320,
+    180
+  ],
+  "ui": null
+}
