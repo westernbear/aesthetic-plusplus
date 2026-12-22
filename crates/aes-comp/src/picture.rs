@@ -62,9 +62,11 @@ fn halvings(full: &Pixmap) -> Vec<Arc<Pixmap>> {
 fn cover(side: u16) -> Vec<Vec<(usize, f32)>> {
     let to = (side / 2).max(1);
     let step = f64::from(side) / f64::from(to);
+    // Divided last, the end of the last pixel is `side` itself and not a hair more.
+    let edge = |i: u16| f64::from(u32::from(i) * u32::from(side)) / f64::from(to);
     (0..to)
         .map(|i| {
-            let (from, end) = (f64::from(i) * step, f64::from(i + 1) * step);
+            let (from, end) = (edge(i), edge(i + 1));
             let covered = (from.floor() as usize..end.ceil() as usize).map(|s| {
                 let part = end.min(s as f64 + 1.0) - from.max(s as f64);
                 (s, (part / step) as f32)
@@ -207,6 +209,20 @@ mod tests {
         let h = half(&p);
         assert_eq!((h.width(), h.height()), (1, 1));
         assert_eq!(h.sample(0, 0).to_u8_array(), [60, 60, 60, 255]);
+    }
+
+    #[test]
+    fn a_half_covers_each_pixel_of_the_whole_once() {
+        for side in (1..=2000).chain([u16::MAX]) {
+            let mut seen = 0.0;
+            for covered in cover(side) {
+                let last = covered.last().unwrap().0;
+                assert!(last < side.into(), "{side}: pixel {last}");
+                seen += covered.iter().map(|(_, part)| f64::from(*part)).sum::<f64>();
+            }
+            let to = f64::from((side / 2).max(1));
+            assert!((seen - to).abs() < 1e-3 * to, "{side}: {seen} of {to}");
+        }
     }
 
     #[test]
