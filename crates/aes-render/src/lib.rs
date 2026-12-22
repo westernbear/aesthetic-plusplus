@@ -21,7 +21,9 @@ use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
 
-/// wgpu device and queue, and the draft pipeline.
+/// wgpu device and queue, and the draft pipeline. Open one a process and clone it: while another
+/// opens, the Vulkan loader (1.4.341) frees drivers that calls on the first are reading.
+#[derive(Clone)]
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
