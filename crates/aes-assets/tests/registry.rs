@@ -250,7 +250,7 @@ fn the_first_registry_with_a_key_wins_and_ingest_writes_only_there() {
 }
 
 /// A triangle as glTF, changed by `edit`: accessors 0 positions, 1 normals, 2 indices, 3 UVs,
-/// each on the buffer view of its number.
+/// each on the buffer view of its number, and 4 with data for one of its many values.
 fn triangle(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     use base64::Engine;
     let floats: [f32; 24] =
@@ -267,6 +267,8 @@ fn triangle(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
             {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
             {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
             {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"},
+            {"componentType": 5123, "count": 1u64 << 40, "type": "SCALAR", "sparse":
+                {"count": 1, "indices": {"bufferView": 2, "componentType": 5123}, "values": {"bufferView": 2}}},
         ],
         "bufferViews": [
             {"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 36},
@@ -291,6 +293,7 @@ fn a_mesh_whose_data_does_not_fit_is_refused() {
     assert_eq!(read("/asset", asset).unwrap().unwrap(), 1);
     let sparse = serde_json::json!({"count": 9, "indices": {"bufferView": 2, "componentType": 5123}, "values": {"bufferView": 1}});
     for (path, value) in [
+        ("/meshes/0/primitives/0/indices", 4.into()),
         ("/accessors/0/count", 0.into()),
         ("/accessors/0/byteOffset", (u64::MAX - 9).into()),
         ("/accessors/0/sparse", sparse),

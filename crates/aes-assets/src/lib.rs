@@ -464,6 +464,11 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
                 let whole = [DataType::U8, DataType::U16, DataType::U32];
                 sound(&a, &buffers, a.count(), Dimensions::Scalar, &whole)?;
             }
+            // Before anything is read: a sparse accessor needs no data for the values it counts.
+            let corners = prim.indices().map_or(count, |a| a.count());
+            if mesh.positions.len().saturating_add(count).max(mesh.triangles.len() + corners / 3) > MAX_ELEMENTS {
+                return Err(invalid(format!("the mesh has over {MAX_ELEMENTS} triangles or vertices")));
+            }
             let r = prim.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
             let base = mesh.positions.len() as u32;
             let positions: Vec<[f32; 3]> =
@@ -493,9 +498,6 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
             mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
             mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
             mesh.triangles.extend(triangles.iter().map(|t| t.map(|i| i + base)));
-            if mesh.triangles.len() > MAX_TRIANGLES {
-                return Err(invalid(format!("the mesh has over {MAX_TRIANGLES} triangles")));
-            }
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
@@ -509,9 +511,9 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
     Ok(Imported { mesh, parts: vec![], materials, faces })
 }
 
-/// Far above any product mesh (image-to-3D tops out near 2M), low enough that a hostile file
-/// cannot exhaust memory by instancing.
-const MAX_TRIANGLES: usize = 20_000_000;
+/// Triangles, and vertices, of a mesh: far above any product (image-to-3D tops out near 2M
+/// triangles), low enough that a hostile file cannot exhaust memory by instancing.
+const MAX_ELEMENTS: usize = 20_000_000;
 
 fn data_uri(uri: &str) -> io::Result<Vec<u8>> {
     let data = uri
