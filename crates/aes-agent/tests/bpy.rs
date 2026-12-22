@@ -1,8 +1,8 @@
 //! `import_gltf` on hand-made exports. The real Blender is exercised by `--features blender`.
 
-use aes_agent::import_gltf;
 use aes_assets::{Glb, Registry, TriMesh};
 use aes_ir::{Clip, LightKind, Material, NodeId, NodeKind, Placement, Rgb, Severity, Sky, Tonemap};
+use aesthetic_plusplus_agent::import_gltf;
 use serde_json::{Value, json};
 use std::f64::consts::FRAC_PI_2;
 

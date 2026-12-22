@@ -41,7 +41,7 @@ The default build leaves the noise of a low `--spp` in. To denoise traced frames
 needs its library at run time, on `LD_LIBRARY_PATH` (on Windows, its `bin` on `PATH`):
 
 ```sh
-OIDN_DIR=/path/to/oidn cargo build --release -p aes --features aes-render/oidn
+OIDN_DIR=/path/to/oidn cargo build --release -p aesthetic_plusplus --features aes-render/oidn
 ```
 
 A file gets its name when it is whole; until then there is `.part` in it (`shot.part.mov`,

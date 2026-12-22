@@ -1,9 +1,10 @@
 [package]
-name = "aes-assets"
+name = "aesthetic_plusplus_assets"
+description = "The asset registry of aesthetic++: meshes, HDRIs, fonts and images pinned by hash, with their licenses"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-ir.workspace = true

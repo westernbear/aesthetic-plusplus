@@ -1,9 +1,10 @@
 [package]
-name = "aes-check"
+name = "aesthetic_plusplus_check"
+description = "The checkers of aesthetic++: physics, composition, motion and text findings an LLM can act on"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-ir.workspace = true

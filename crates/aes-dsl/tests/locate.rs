@@ -1,5 +1,5 @@
-use aes_dsl::locate;
 use aes_ir::{Diagnostic, Severity};
+use aesthetic_plusplus_dsl::locate;
 
 #[test]
 fn diagnostics_point_at_the_line_that_names_their_id() {

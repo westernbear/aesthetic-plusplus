@@ -15,7 +15,9 @@ to v2:
 
 ## Crates
 
-Each crate depends only on crates above it.
+Each crate depends only on crates above it. On crates.io, `aes` is a cipher, so the packages have the
+project's full name: the folder `aes-ir` holds `aesthetic_plusplus_ir`, and `aes` holds
+`aesthetic_plusplus`.
 
 ```
 aes-dsl-derive   #[dsl]: serde attributes + schema for each IR type
@@ -75,14 +77,13 @@ the scope and any change to a locked node.
 | 2: production (parallel to 1) | path tracer, OpenPBR, OIDN, motion blur, AgX grade, text, ffmpeg | Final-quality video |
 | 3: Layer 0 / H2 | intent → craft UX, reference extraction, take picker, axis sliders | Non-experts direct a shot |
 
-Beside the hypothesis, `aes` becomes the renderer of a web video editor (Keepframe), which starts
-it as a process ([cli.md](cli.md)):
+Beside the hypothesis, another program can start `aes` as its renderer ([cli.md](cli.md)). Keepframe,
+a web video editor, was the first, in two finished stages:
 
 | Stage | Scope | Done when |
 |---|---|---|
 | 1: 3D elements | Textured GLBs, alpha, orthographic camera, keyed camera, lights and materials, frame ranges, JSON | A `kind: "3d"` element matches its Three.js drawing |
 | 2: 2D scenes | `aes-comp`: a separate document for layered 2D scenes, in which a 3D scene is one layer | Each feature's scene in `fixtures/comp` has Chromium's pixels, not only its boxes |
-| 3: launch videos | A storyboard's templates and transitions | Every template of one pinned commit renders |
 
 2D layers stay out of `Scene`: it is what the LLM writes and what H1 measures.
 

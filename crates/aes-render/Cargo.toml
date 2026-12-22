@@ -1,9 +1,10 @@
 [package]
-name = "aes-render"
+name = "aesthetic_plusplus_render"
+description = "The renderers of aesthetic++: draft views and a wgpu path tracer, with grading"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-ir.workspace = true

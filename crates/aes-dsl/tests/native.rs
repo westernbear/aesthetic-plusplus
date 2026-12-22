@@ -1,4 +1,4 @@
-use aes_dsl::native::{Kind, MODULE, constants, native, natives};
+use aesthetic_plusplus_dsl::native::{Kind, MODULE, constants, native, natives};
 use std::collections::BTreeSet;
 
 fn kind(name: &str) -> &'static Kind {
@@ -33,7 +33,7 @@ fn the_prelude_names_only_what_is_native() {
     let known: BTreeSet<String> =
         natives().iter().map(|n| n.name.to_string()).chain(constants().iter().map(|(n, _, _)| n.to_string())).collect();
     let mut wanted = BTreeSet::new();
-    for (_, source) in aes_dsl::prelude::MODULES {
+    for (_, source) in aesthetic_plusplus_dsl::prelude::MODULES {
         for (i, _) in source.match_indices("_ir.") {
             if !source[..i].ends_with(|c: char| c.is_alphanumeric()) {
                 wanted.extend(

@@ -1,9 +1,17 @@
 [package]
-name = "aes"
+name = "aesthetic_plusplus"
+description = "The aes command: compile, check, render and export 3D product shots written in aesthetic++, a typed subset of Python for LLMs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["3d", "rendering", "dsl", "llm", "motion-graphics"]
+categories = ["command-line-utilities", "rendering", "multimedia::video"]
+
+[[bin]]
+name = "aes"
+path = "src/main.rs"
 
 [dependencies]
 aes-agent.workspace = true

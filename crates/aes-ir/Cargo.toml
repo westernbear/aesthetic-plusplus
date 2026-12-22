@@ -1,10 +1,10 @@
 [package]
-name = "aes-ir"
-description = "The IR contract: scene types, canonical JSON, hashes, seeds, validation, diff"
+name = "aesthetic_plusplus_ir"
+description = "The IR of aesthetic++: scene types, canonical JSON, hashes, seeds, validation and diff"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-dsl-derive.workspace = true

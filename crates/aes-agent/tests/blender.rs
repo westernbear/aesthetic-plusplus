@@ -1,9 +1,9 @@
 //! `BlenderBpy` against a real Blender: `AES_BLENDER`, else `blender` on PATH.
 #![cfg(feature = "blender")]
 
-use aes_agent::{BPY_LOSSES, BlenderBpy, Brief, SceneBackend};
 use aes_assets::Registry;
 use aes_ir::{Clip, Diagnostic, NodeKind, Severity};
+use aesthetic_plusplus_agent::{BPY_LOSSES, BlenderBpy, Brief, SceneBackend};
 use std::path::PathBuf;
 
 fn blender() -> BlenderBpy {

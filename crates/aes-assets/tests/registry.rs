@@ -1,7 +1,9 @@
 mod mock;
 
-use aes_assets::{Asset, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb};
 use aes_ir::{Channel, ImageKey, Mapping, Material, Rgb, Scene, TexParam, Texture};
+use aesthetic_plusplus_assets::{
+    Asset, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb,
+};
 use std::path::PathBuf;
 
 fn temp(name: &str) -> PathBuf {
@@ -126,7 +128,7 @@ fn meshy_reports_a_failed_task() {
 fn a_gltf_whose_nodes_loop_is_refused() {
     let gltf =
         r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[0]}]}"#;
-    assert!(aes_assets::read_glb(gltf.as_bytes()).is_err());
+    assert!(aesthetic_plusplus_assets::read_glb(gltf.as_bytes()).is_err());
 }
 
 #[test]
@@ -318,7 +320,7 @@ fn a_mesh_whose_data_does_not_fit_is_refused() {
             let (parent, key) = path.rsplit_once('/').unwrap();
             j.pointer_mut(parent).unwrap()[key] = value;
         });
-        std::panic::catch_unwind(|| aes_assets::read_glb(&file).map(|m| m.triangles.len()))
+        std::panic::catch_unwind(|| aesthetic_plusplus_assets::read_glb(&file).map(|m| m.triangles.len()))
     };
     let asset = serde_json::json!({"version": "2.0"});
     assert_eq!(read("/asset", asset).unwrap().unwrap(), 1);

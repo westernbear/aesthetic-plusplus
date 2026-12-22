@@ -1,6 +1,6 @@
 //! `emit` writes a scene back as a program that compiles to the same scene.
-use aes_dsl::{compile, emit::emit};
 use aes_ir::Scene;
+use aesthetic_plusplus_dsl::{compile, emit::emit};
 use std::path::Path;
 
 fn round_trip(scene: &Scene, what: &str) {

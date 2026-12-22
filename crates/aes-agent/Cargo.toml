@@ -1,9 +1,10 @@
 [package]
-name = "aes-agent"
+name = "aesthetic_plusplus_agent"
+description = "The directing loop of aesthetic++: an LLM writes a shot, checkers and views answer, and it repairs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [features]
 # Tests that drive a real Blender (`AES_BLENDER`, else `blender` on PATH).

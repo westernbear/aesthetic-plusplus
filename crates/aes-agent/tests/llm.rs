@@ -1,6 +1,6 @@
 //! The HTTP clients against a local server that records each request.
 
-use aes_agent::{Anthropic, LlmClient, Message, OpenAiCompatible, Part, Role};
+use aesthetic_plusplus_agent::{Anthropic, LlmClient, Message, OpenAiCompatible, Part, Role};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;

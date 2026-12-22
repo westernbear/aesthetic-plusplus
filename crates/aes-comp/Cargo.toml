@@ -1,9 +1,10 @@
 [package]
-name = "aes-comp"
+name = "aesthetic_plusplus_comp"
+description = "Layered 2D scenes for aesthetic++: text, sprites, clips and models drawn without a browser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-assets.workspace = true

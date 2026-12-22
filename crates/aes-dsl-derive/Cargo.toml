@@ -1,10 +1,10 @@
 [package]
-name = "aes-dsl-derive"
-description = "#[dsl]: serde attributes and a neutral schema for each IR type"
+name = "aesthetic_plusplus_dsl_derive"
+description = "The #[dsl] macro of aesthetic++: serde attributes and a neutral schema for each IR type"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [lib]
 proc-macro = true

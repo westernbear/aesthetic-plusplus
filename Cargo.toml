@@ -6,20 +6,21 @@ members = ["crates/*", "xtask"]
 version = "0.0.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
-publish = false
+repository = "https://github.com/westernbear/aesthetic-plusplus"
 
 [workspace.dependencies]
-aes-ir = { path = "crates/aes-ir" }
-aes-dsl-derive = { path = "crates/aes-dsl-derive" }
-aes-dsl = { path = "crates/aes-dsl" }
-aes-geom = { path = "crates/aes-geom" }
-aes-scene = { path = "crates/aes-scene" }
-aes-check = { path = "crates/aes-check" }
-aes-render = { path = "crates/aes-render" }
-aes-media = { path = "crates/aes-media" }
-aes-comp = { path = "crates/aes-comp" }
-aes-assets = { path = "crates/aes-assets" }
-aes-agent = { path = "crates/aes-agent" }
+# On crates.io `aes` is the cipher, so the packages go by another name than the code calls them.
+aes-ir = { package = "aesthetic_plusplus_ir", version = "0.0.1", path = "crates/aes-ir" }
+aes-dsl-derive = { package = "aesthetic_plusplus_dsl_derive", version = "0.0.1", path = "crates/aes-dsl-derive" }
+aes-dsl = { package = "aesthetic_plusplus_dsl", version = "0.0.1", path = "crates/aes-dsl" }
+aes-geom = { package = "aesthetic_plusplus_geom", version = "0.0.1", path = "crates/aes-geom" }
+aes-scene = { package = "aesthetic_plusplus_scene", version = "0.0.1", path = "crates/aes-scene" }
+aes-check = { package = "aesthetic_plusplus_check", version = "0.0.1", path = "crates/aes-check" }
+aes-render = { package = "aesthetic_plusplus_render", version = "0.0.1", path = "crates/aes-render" }
+aes-media = { package = "aesthetic_plusplus_media", version = "0.0.1", path = "crates/aes-media" }
+aes-comp = { package = "aesthetic_plusplus_comp", version = "0.0.1", path = "crates/aes-comp" }
+aes-assets = { package = "aesthetic_plusplus_assets", version = "0.0.1", path = "crates/aes-assets" }
+aes-agent = { package = "aesthetic_plusplus_agent", version = "0.0.1", path = "crates/aes-agent" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

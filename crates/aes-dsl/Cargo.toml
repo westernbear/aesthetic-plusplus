@@ -1,10 +1,10 @@
 [package]
-name = "aes-dsl"
-description = "DSL front end: typed Python subset -> checked IR"
+name = "aesthetic_plusplus_dsl"
+description = "The language front end of aesthetic++: a typed subset of Python compiled to a checked 3D scene"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes-ir.workspace = true

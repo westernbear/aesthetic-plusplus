@@ -1,6 +1,6 @@
 use aes_assets::{Asset, Kind, License, Registry};
 use aes_ir::{DisplayRgb, FontKey, NodeId, RevealStyle, RevealUnit, Slot, TextAlign, TextOverlay};
-use aes_media::{Codec, Encoder, Image, OverlayState, draw, layout};
+use aesthetic_plusplus_media::{Codec, Encoder, Image, OverlayState, draw, layout};
 
 fn registry() -> Registry {
     let root = std::env::temp_dir().join(format!("aes-media-{}-{:?}", std::process::id(), std::thread::current().id()));
