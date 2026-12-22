@@ -2,7 +2,6 @@
 //! `ir/gradient.py`, which its page follows.
 
 use crate::scene::{Background, Canonical, Element, Gradient, Kind, Prop, Rgb, Scene, Track};
-use crate::text::lu;
 use vello_cpu::kurbo::{Affine, Rect, Vec2};
 
 /// The stage's CSS perspective for a frame one pixel wide: a 50 mm lens on 36 mm film.
@@ -111,6 +110,15 @@ impl Canonical {
         let [x, y] = [-self.anchor[0] * self.width, -self.anchor[1] * self.height];
         Rect::new(x, y, x + self.width, y + self.height)
     }
+}
+
+/// A CSS length as Blink lays it out: four decimals in the page, then 64ths of a pixel.
+pub(crate) fn lu(v: f64) -> f64 {
+    (round4(v) * 64.0).round_ties_even() / 64.0
+}
+
+pub(crate) fn round4(v: f64) -> f64 {
+    (v * 1e4).round_ties_even() / 1e4
 }
 
 impl Element {

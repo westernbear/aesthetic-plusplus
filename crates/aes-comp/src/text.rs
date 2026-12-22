@@ -3,6 +3,7 @@
 //! Keepframe's `fonts/raster.py`, which its page follows too.
 
 use crate::draw::{color, ends, keep, paint, show};
+use crate::eval::{lu, round4};
 use crate::fonts::{Face, Faces};
 use crate::picture::{Picture, blurred};
 use crate::scene::{Canonical, EffectKind, Font, TextStyle, rgba};
@@ -43,15 +44,6 @@ struct Painted {
     blur: f64,
     /// It drawn, where it is blurred, and where that goes in the box.
     blurred: Option<(Picture, Rect)>,
-}
-
-/// A CSS length as Blink lays it out: four decimals in the page, then 64ths of a pixel.
-pub(crate) fn lu(v: f64) -> f64 {
-    (round4(v) * 64.0).round_ties_even() / 64.0
-}
-
-fn round4(v: f64) -> f64 {
-    (v * 1e4).round_ties_even() / 1e4
 }
 
 impl Face {
