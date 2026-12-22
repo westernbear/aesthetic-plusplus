@@ -113,6 +113,8 @@ pub struct Registry {
     /// Assets are ingested into the first.
     roots: Vec<PathBuf>,
     pub entries: BTreeMap<String, Entry>,
+    /// By hash, the files of a registry that is nowhere on disk.
+    held: BTreeMap<String, Vec<u8>>,
 }
 
 /// A root without `registry.json` is an empty registry.
@@ -135,7 +137,19 @@ impl Registry {
         for root in roots.iter().rev() {
             entries.extend(listed(root)?);
         }
-        Ok(Self { roots: roots.to_vec(), entries })
+        Ok(Self { roots: roots.to_vec(), entries, held: BTreeMap::new() })
+    }
+
+    /// A registry in memory, of files the user of a scene brought along.
+    pub fn held<const N: usize>(files: [(&str, Kind, Vec<u8>); N]) -> Self {
+        let (mut entries, mut held) = (BTreeMap::new(), BTreeMap::new());
+        for (key, kind, bytes) in files {
+            let hash = blake3::hash(&bytes).to_hex().to_string();
+            let asset = Asset { kind, license: License::Owned, source: String::new(), parts: vec![] };
+            entries.insert(key.to_owned(), Entry { hash: hash.clone(), asset });
+            held.insert(hash, bytes);
+        }
+        Self { roots: vec![], entries, held }
     }
 
     /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.
@@ -161,6 +175,9 @@ impl Registry {
             self.entries.get(key).filter(|e| e.asset.kind == kind).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("the registry has no {kind:?} `{key}`"))
             })?;
+        if let Some(bytes) = self.held.get(&entry.hash) {
+            return Ok(bytes.clone());
+        }
         let paths: Vec<PathBuf> = self.roots.iter().map(|r| r.join(&entry.hash)).collect();
         let bytes = fs::read(paths.iter().find(|p| p.exists()).unwrap_or(&paths[0]))?;
         let actual = blake3::hash(&bytes).to_hex();

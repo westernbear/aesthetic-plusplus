@@ -203,7 +203,16 @@ def main(names):
                 # Chromium sets a component's text in the machine's own font; `aes` in a bundled one.
                 html = page.read_text(encoding="utf-8")
                 page.write_text(html.replace("#stage{", "#stage{font-family:kf-josefin-slab;", 1), encoding="utf-8")
-            drawn = render(page, s, project / name, frames=frames)
+            # Chromium now and then photographs a clip before the frame it was sent to is up.
+            drawn, last = None, None
+            for _ in range(8):
+                drawn = render(page, s, project / name, frames=frames)
+                now = [(drawn.frames_dir / f"f_{i:05d}.png").read_bytes() for i in range(len(frames))]
+                if now == last:
+                    break
+                last = now
+            else:
+                sys.exit(f"{name}: no two drawings in a row are the same")
             (d / "chromium").mkdir()
             for i, f in enumerate(frames):
                 Image.open(drawn.frames_dir / f"f_{i:05d}.png").convert("RGB").save(d / "chromium" / f"f_{f:05d}.png", optimize=True)

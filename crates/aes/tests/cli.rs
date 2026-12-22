@@ -427,3 +427,87 @@ fn a_render_no_one_can_use_fails_with_a_reason() {
     assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(!video.exists());
 }
+
+/// Runs `aes` on a scene in `fixtures/comp`.
+fn on_comp(command: &str, scene: &str, more: &[&str]) -> std::process::Output {
+    let comp = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/comp");
+    Command::new(env!("CARGO_BIN_EXE_aes"))
+        .arg(command)
+        .arg(comp.join(scene).join("scene.json"))
+        .args(more)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_keepframe_scene_is_drawn_from_its_own_folder_and_fonts() {
+    let d = dir("comp");
+    let fonts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/comp/fonts");
+    let render = |scene: &str, out: &str, more: &[&str]| {
+        let out = d.join(out);
+        let ran = on_comp("render", scene, &[&["--json", "--out", out.to_str().unwrap()], more].concat());
+        assert!(
+            ran.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        json_lines(&ran.stdout)
+    };
+    let said = render("video", "frames", &["--frames", "4..7"]);
+    let frames: Vec<&Value> = said.iter().filter(|e| e["event"] == "frame").map(|e| &e["frame"]).collect();
+    assert_eq!((frames, &said.last().unwrap()["event"]), (vec![&json!(4), &json!(5), &json!(6)], &json!("done")));
+    render("video", "one.png", &["--frame", "5"]);
+    let file = |at: &str| std::fs::read(d.join(at)).unwrap();
+    assert!(file("one.png") == file("frames/f_00005.png") && file("one.png") != file("frames/f_00004.png"));
+    // The labels name no font, so they get a stand-in, and the render says so.
+    let said = render("ui", "ui.mp4", &["--fonts", fonts.to_str().unwrap()]);
+    assert_eq!((&said[0]["event"], &said[0]["diagnostics"][0]["code"]), (&json!("diagnostics"), &json!("COMP004")));
+    assert!(file("ui.mp4").len() > 1000);
+    let ran = on_comp("render", "ui", &["--out", d.join("none.mp4").to_str().unwrap()]);
+    assert_eq!(ran.status.code(), Some(1), "no folder has any font");
+    assert!(String::from_utf8_lossy(&ran.stdout).contains("COMP003") && !d.join("none.mp4").exists());
+}
+
+#[test]
+fn inspect_boxes_the_elements_of_a_keepframe_scene_as_chromium_does() {
+    let ran = on_comp("inspect", "sprites", &["--frame", "0"]);
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let seen: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let theirs = include_str!("../../../fixtures/comp/sprites/chromium/boxes.json");
+    let theirs: Value = serde_json::from_str(theirs).unwrap();
+    let elements = seen["at"][0]["elements"].as_object().unwrap();
+    let mut compared = 0;
+    for (id, e) in elements.iter().filter(|(_, e)| !e["bbox"].is_null()) {
+        for k in 0..4 {
+            let [a, b] = [&e["bbox"][k], &theirs["0"][id][k]].map(|v| v.as_f64().unwrap());
+            assert!((a - b).abs() < 0.1, "{id}: {} for {}", e["bbox"], theirs["0"][id]);
+        }
+        compared += 1;
+    }
+    assert!(compared > 3, "{elements:?}");
+}
+
+#[test]
+fn a_keepframe_scene_that_would_be_drawn_wrong_is_not_drawn() {
+    let d = dir("comp-wrong");
+    let out = d.join("a.png");
+    let to = ["--frame", "0", "--out", out.to_str().unwrap()];
+    let told = |ran: std::process::Output| {
+        let said = String::from_utf8_lossy(&[ran.stdout, ran.stderr].concat()).into_owned();
+        (ran.status.code(), said)
+    };
+    let (code, said) = told(on_comp("render", "sprites", &[&to[..], &["--size", "64x36"]].concat()));
+    assert!(code == Some(2) && said.contains("own size"), "{said}");
+    let ran =
+        command(&d, &[&["render", ir(&d, (64, 36)).to_str().unwrap(), "--fonts", "x"], &to[..]].concat()).output();
+    let (code, said) = told(ran.unwrap());
+    assert!(code == Some(2) && said.contains("--fonts"), "{said}");
+    // Its pictures stay behind.
+    let scene = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/comp/sprites/scene.json");
+    std::fs::copy(scene, d.join("alone.json")).unwrap();
+    let ran = Command::new(env!("CARGO_BIN_EXE_aes")).arg("render").arg(d.join("alone.json")).args(to).output();
+    let (code, said) = told(ran.unwrap());
+    assert!(code == Some(1) && said.contains("COMP002"), "{said}");
+    assert!(!out.exists());
+}

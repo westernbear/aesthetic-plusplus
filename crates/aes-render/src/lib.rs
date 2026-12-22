@@ -228,14 +228,19 @@ pub fn overlay(image: &mut Image, scene: &Resolved, frame: &Frame, assets: &Regi
 
 /// 8-bit RGBA PNG of display-encoded pixels, its alpha straight.
 pub fn png(image: &Image) -> Vec<u8> {
-    let mut bytes = vec![];
-    let mut encoder = png::Encoder::new(&mut bytes, image.size[0], image.size[1]);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_compression(png::Compression::Fast);
     let straight = image.pixels.iter().flat_map(|p| aes_media::straight(*p));
     let pixels: Vec<u8> = straight.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8).collect();
+    png_bytes(image.size, &pixels)
+}
+
+/// The same of pixels that are bytes already.
+pub fn png_bytes([w, h]: [u32; 2], rgba: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![];
+    let mut encoder = png::Encoder::new(&mut bytes, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_compression(png::Compression::Fast);
     let mut writer = encoder.write_header().expect("an in-memory PNG header writes");
-    writer.write_image_data(&pixels).expect("an in-memory PNG writes");
+    writer.write_image_data(rgba).expect("an in-memory PNG writes");
     drop(writer);
     bytes
 }

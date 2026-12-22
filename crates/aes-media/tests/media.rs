@@ -104,7 +104,7 @@ fn a_half_wipe_shows_only_the_left_of_each_unit() {
 #[test]
 fn encoded_frames_decode_to_the_same_count_and_color() {
     let path = std::env::temp_dir().join(format!("aes-media-{}.mp4", std::process::id()));
-    let mut enc = Encoder::start(&path, Codec::H264, 30, [64, 48]).unwrap();
+    let mut enc = Encoder::start(&path, Codec::H264, 30.0, [64, 48]).unwrap();
     let gray = Image { size: [64, 48], pixels: vec![[0.5, 0.5, 0.5, 1.0]; 64 * 48] };
     for _ in 0..3 {
         enc.push(&gray).unwrap();
@@ -127,7 +127,7 @@ fn prores_holds_straight_alpha_and_h264_lies_over_black() {
     let half = Image { size: [64, 48], pixels: vec![[0.4, 0.4, 0.4, 0.5]; 64 * 48] };
     for (codec, name, want) in [(Codec::ProRes4444, "mov", [204, 128]), (Codec::H264, "mp4", [102, 255])] {
         let path = std::env::temp_dir().join(format!("aes-media-alpha-{}.{name}", std::process::id()));
-        let mut enc = Encoder::start(&path, codec, 30, half.size).unwrap();
+        let mut enc = Encoder::start(&path, codec, 30.0, half.size).unwrap();
         enc.push(&half).unwrap();
         enc.finish().unwrap();
         let out = std::process::Command::new("ffmpeg")
@@ -147,20 +147,47 @@ fn a_video_has_its_name_only_once_it_is_whole_and_ffmpegs_own_words_when_it_fail
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shot.mp4");
     let gray = |size: [u32; 2]| Image { size, pixels: vec![[0.5, 0.5, 0.5, 1.0]; (size[0] * size[1]) as usize] };
-    let mut enc = Encoder::start(&path, Codec::H264, 30, [64, 48]).unwrap();
+    let mut enc = Encoder::start(&path, Codec::H264, 30.0, [64, 48]).unwrap();
     enc.push(&gray([64, 48])).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     assert!(!path.exists());
     enc.finish().unwrap();
     assert!(path.exists());
     // H.264 at 4:2:0 has no odd sizes; the frames fill the pipe after ffmpeg has quit.
-    let mut odd = Encoder::start(&dir.join("odd.mp4"), Codec::H264, 30, [321, 201]).unwrap();
+    let mut odd = Encoder::start(&dir.join("odd.mp4"), Codec::H264, 30.0, [321, 201]).unwrap();
     let failed = (0..50).find_map(|_| odd.push(&gray([321, 201])).err()).expect("libx264 refuses odd sizes");
     assert!(failed.to_string().contains("divisible"), "{failed}");
-    let mut abandoned = Encoder::start(&dir.join("abandoned.mp4"), Codec::H264, 30, [64, 48]).unwrap();
+    let mut abandoned = Encoder::start(&dir.join("abandoned.mp4"), Codec::H264, 30.0, [64, 48]).unwrap();
     abandoned.push(&gray([64, 48])).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(300));
     drop((odd, abandoned));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the whole video is left");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_video_of_bytes_keeps_their_colors_and_a_rate_that_is_not_whole() {
+    let path = std::env::temp_dir().join(format!("aes-media-bytes-{}.mp4", std::process::id()));
+    let mut enc = Encoder::start_bytes(&path, Codec::H264, 29.97, [64, 48]).unwrap();
+    for _ in 0..3 {
+        enc.push_bytes(&[200, 40, 90, 255].repeat(64 * 48)).unwrap();
+    }
+    enc.finish().unwrap();
+    let out = std::process::Command::new("ffmpeg")
+        .arg("-i")
+        .arg(&path)
+        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+        .output()
+        .unwrap();
+    let told = String::from_utf8_lossy(&out.stderr);
+    assert!(told.contains("29.97 fps"), "{told}");
+    assert_eq!(out.stdout.len(), 3 * 64 * 48 * 3);
+    assert!(
+        out.stdout.chunks(3).all(|p| p.iter().zip([200u8, 40, 90]).all(|(a, b)| a.abs_diff(b) <= 4)),
+        "{:?}",
+        &out.stdout[..3]
+    );
+    // libx264 writes down how it was asked to encode.
+    let file = std::fs::read(&path).unwrap();
+    assert!(file.windows(8).any(|w| w == b"crf=18.0"), "the quality of Keepframe's own videos");
 }

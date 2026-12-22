@@ -13,6 +13,7 @@ const STAGES: &[(&str, &str, &[Code])] = &[
     ("aes-assets", "Assets", aes_assets::CODES),
     ("aes-geom", "Geometry", aes_geom::CODES),
     ("aes-scene", "Placement, solver, motion", aes_scene::CODES),
+    ("aes-comp", "Keepframe scenes", aes_comp::CODES),
     ("aes-check", "Checkers: physics, composition, motion, text", aes_check::CODES),
     ("aes-agent", "Edits and the bpy baseline", aes_agent::CODES),
 ];

@@ -1,0 +1,167 @@
+//! Pixels to draw from: images, frames of clips, drawn layers.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use vello_cpu::color::PremulRgba8;
+use vello_cpu::kurbo::Point;
+use vello_cpu::peniko::{ImageAlphaType, ImageQuality, ImageSampler};
+use vello_cpu::{Image, ImageSource, PixelMetadata, Pixmap};
+
+pub struct Picture {
+    full: Arc<Pixmap>,
+    /// Each half the size of the one before, down to one pixel.
+    halves: OnceLock<Vec<Arc<Pixmap>>>,
+}
+
+impl Picture {
+    pub fn new(full: Pixmap) -> Picture {
+        Picture { full: Arc::new(full), halves: OnceLock::new() }
+    }
+
+    /// From rows of RGBA whose colors alpha has not dimmed.
+    pub fn straight([w, h]: [u16; 2], mut rgba: Vec<u8>) -> Picture {
+        rgba.shrink_to_fit();
+        Picture::new(Pixmap::from_parts(rgba, w, h, PixelMetadata::new(ImageAlphaType::Alpha, true)))
+    }
+
+    /// A paint of the picture and the size it has in it, for drawing `to` pixels wide and high. A
+    /// picture shrunk by more than about a third is painted from a smaller copy, whose pixels each
+    /// stand for all they cover.
+    pub fn brush(&self, to: [f64; 2], quality: ImageQuality) -> (Image, [f64; 2]) {
+        let [w, h] = [self.full.width(), self.full.height()].map(f64::from);
+        let times = (1.0 / (to[0] / w).max(to[1] / h)).log2().round().max(0.0) as usize;
+        let from = match times {
+            0 => &self.full,
+            _ => {
+                let halves = self.halves.get_or_init(|| halvings(&self.full));
+                // A picture one pixel wide and high has no half.
+                halves.get(times - 1).or(halves.last()).unwrap_or(&self.full)
+            }
+        };
+        let sampler = ImageSampler { quality, ..ImageSampler::default() };
+        let size = [from.width(), from.height()].map(f64::from);
+        (Image { image: ImageSource::Pixmap(from.clone()), sampler }, size)
+    }
+}
+
+fn halvings(full: &Pixmap) -> Vec<Arc<Pixmap>> {
+    let mut all: Vec<Arc<Pixmap>> = vec![];
+    loop {
+        let from = all.last().map_or(full, |p| p);
+        if from.width() == 1 && from.height() == 1 {
+            return all;
+        }
+        let next = Arc::new(half(from));
+        all.push(next);
+    }
+}
+
+/// Which source pixels a pixel of the half covers, with how much of each. An odd side does not
+/// halve evenly.
+fn cover(side: u16) -> Vec<Vec<(usize, f32)>> {
+    let to = (side / 2).max(1);
+    let step = f64::from(side) / f64::from(to);
+    (0..to)
+        .map(|i| {
+            let (from, end) = (f64::from(i) * step, f64::from(i + 1) * step);
+            let covered = (from.floor() as usize..end.ceil() as usize).map(|s| {
+                let part = end.min(s as f64 + 1.0) - from.max(s as f64);
+                (s, (part / step) as f32)
+            });
+            covered.collect()
+        })
+        .collect()
+}
+
+fn half(from: &Pixmap) -> Pixmap {
+    let (columns, rows) = (cover(from.width()), cover(from.height()));
+    let mut out = Pixmap::new(columns.len() as u16, rows.len() as u16);
+    let across = usize::from(from.width());
+    let covered = rows.iter().flat_map(|row| columns.iter().map(move |column| (row, column)));
+    for (pixel, (row, column)) in out.data_mut().iter_mut().zip(covered) {
+        let mut sum = [0.0f32; 4];
+        for (y, down) in row {
+            for (x, along) in column {
+                let p = from.data()[y * across + x];
+                for (s, c) in sum.iter_mut().zip([p.r, p.g, p.b, p.a]) {
+                    *s += f32::from(c) * down * along;
+                }
+            }
+        }
+        let [r, g, b, a] = sum.map(|s| (s + 0.5) as u8);
+        *pixel = PremulRgba8 { r, g, b, a };
+    }
+    out
+}
+
+/// The color at a point, blended from the four pixels around it. Clear outside.
+pub fn sample(from: &Pixmap, at: Point) -> PremulRgba8 {
+    let (x, y) = (at.x - 0.5, at.y - 0.5);
+    let (left, top) = (x.floor(), y.floor());
+    let (u, v) = ((x - left) as f32, (y - top) as f32);
+    let mut sum = [0.0f32; 4];
+    for (dx, dy, part) in
+        [(0.0, 0.0, (1.0 - u) * (1.0 - v)), (1.0, 0.0, u * (1.0 - v)), (0.0, 1.0, (1.0 - u) * v), (1.0, 1.0, u * v)]
+    {
+        let (px, py) = (left + dx, top + dy);
+        if px < 0.0 || py < 0.0 || px >= f64::from(from.width()) || py >= f64::from(from.height()) {
+            continue;
+        }
+        let p = from.sample(px as u16, py as u16);
+        for (s, c) in sum.iter_mut().zip([p.r, p.g, p.b, p.a]) {
+            *s += f32::from(c) * part;
+        }
+    }
+    let [r, g, b, a] = sum.map(|s| (s + 0.5) as u8);
+    PremulRgba8 { r, g, b, a }
+}
+
+/// A file a scene names, which must be inside its folder `dir`.
+pub fn inside(dir: &Path, path: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(path);
+    let plain = relative.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    let file = dir.join(relative);
+    let real = |p: &Path| p.canonicalize().map_err(|e| format!("{path}: {e}"));
+    // A link may lead out of the folder too.
+    if !plain || !real(&file)?.starts_with(real(dir)?) {
+        return Err(format!("{path} is not inside the scene's folder"));
+    }
+    Ok(file)
+}
+
+pub fn read(dir: &Path, path: &str) -> Result<Picture, String> {
+    let file = inside(dir, path)?;
+    let bad = |e: &dyn std::fmt::Display| format!("{path}: {e}");
+    let bytes = std::fs::read(file).map_err(|e| bad(&e))?;
+    // By its contents: Chromium does not ask the name either.
+    let image = image::load_from_memory(&bytes).map_err(|e| bad(&e))?.into_rgba8();
+    let (Ok(w), Ok(h)) = (u16::try_from(image.width()), u16::try_from(image.height())) else {
+        return Err(bad(&"a side is over 65535 pixels"));
+    };
+    Ok(Picture::straight([w, h], image.into_raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_half_keeps_the_average_even_of_an_odd_side() {
+        let mut p = Pixmap::new(3, 1);
+        for (x, v) in [30, 60, 90].into_iter().enumerate() {
+            p.set_pixel(x as u16, 0, PremulRgba8 { r: v, g: v, b: v, a: 255 });
+        }
+        let h = half(&p);
+        assert_eq!((h.width(), h.height()), (1, 1));
+        assert_eq!(h.sample(0, 0).to_u8_array(), [60, 60, 60, 255]);
+    }
+
+    #[test]
+    fn a_path_stays_inside_the_folder() {
+        let dir = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/comp/sprites"));
+        assert!(inside(dir, "assets/patch.png").is_ok());
+        for out in ["../ui/scene.json", "assets/../../ui/scene.json", "/etc/hostname", "assets/none.png"] {
+            assert!(inside(dir, out).is_err(), "{out}");
+        }
+    }
+}

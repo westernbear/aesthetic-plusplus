@@ -10,7 +10,7 @@ use aes_ir::{Diagnostic, Projection, Scene, Severity, canonical_json};
 use aes_render::Gpu;
 use aes_scene::Resolved;
 use clap::{Parser, Subcommand};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -27,7 +27,8 @@ enum Cmd {
     Compile { program: PathBuf },
     /// Check an IR file's structure.
     Validate { ir: PathBuf },
-    /// Render an IR file: four draft views of the rest pose, or with --spp path-traced frames.
+    /// Render an IR file: four draft views of the rest pose, or with --spp path-traced frames. Or
+    /// draw a Keepframe `scene.json`.
     Render(render::Render),
     /// Print where every node and text is on each frame, the camera, and when clips run and
     /// markers fall, as JSON.
@@ -107,6 +108,12 @@ enum Fail {
     Io(String),
 }
 
+impl From<std::io::Error> for Fail {
+    fn from(e: std::io::Error) -> Fail {
+        Fail::Io(e.to_string())
+    }
+}
+
 fn found(diagnostics: &[Diagnostic]) {
     println!("{}", serde_json::to_string(diagnostics).expect("diagnostics serialize"));
 }
@@ -145,9 +152,12 @@ struct Task {
     goal: Option<PathBuf>,
 }
 
+fn read_json(path: &Path) -> Result<Value, Fail> {
+    serde_json::from_str(&read(path)?).map_err(|e| Fail::Io(format!("{}: {e}", path.display())))
+}
+
 fn read_ir(path: &Path) -> Result<Scene, Fail> {
-    let value = serde_json::from_str(&read(path)?).map_err(|e| Fail::Io(format!("{}: {e}", path.display())))?;
-    Scene::from_value(value).map_err(Fail::Found)
+    Scene::from_value(read_json(path)?).map_err(Fail::Found)
 }
 
 fn io<T>(r: std::io::Result<T>, what: &Path) -> Result<T, Fail> {
