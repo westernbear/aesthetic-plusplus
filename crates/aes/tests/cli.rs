@@ -400,3 +400,12 @@ fn eval_runs_a_task_from_its_start_under_both_conditions_and_measures_them_again
     let nodes = |r: &serde_json::Value| r["goal"]["nodes"].as_f64().unwrap();
     assert!((nodes(&rows[0]) - 0.5).abs() < 1e-6 && nodes(&rows[1]).abs() < 1e-6, "{rows:#?}");
 }
+
+#[test]
+fn the_scene_in_the_cli_guide_is_valid() {
+    let guide = include_str!("../../../docs/cli.md");
+    let scene = guide.split("```json\n").nth(1).unwrap().split("```").next().unwrap();
+    let ir = dir("guide").join("element.json");
+    std::fs::write(&ir, scene).unwrap();
+    aes(&["validate".as_ref(), &ir]);
+}

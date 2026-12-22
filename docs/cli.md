@@ -1,0 +1,191 @@
+# The command line
+
+`aes` is how another program uses aesthetic++: it takes an IR file (or a DSL program) and an asset
+registry, and gives back JSON and files. `aes <command> --help` lists every option.
+
+| Command | Prints or writes |
+|---|---|
+| `compile <program.py>` | The scene as IR JSON, or the diagnostics |
+| `validate <ir.json>` | Diagnostics about the file's structure; needs no assets |
+| `check <ir.json>` | Diagnostics about the resolved scene: assets, geometry, physics, composition, motion, text |
+| `inspect <ir.json>` | Where everything is on each frame |
+| `render <ir.json> --out <path>` | Pictures or a video |
+| `asset ingest <key> <file> --license <terms>`, `asset list` | The asset registry |
+| `export <ir.json> --out <scene.glb>` | The rest pose as glTF |
+| `diff <a.json> <b.json>` | What differs between two scenes |
+| `agent`, `eval` | See the [README](../README.md) |
+
+The IR has no size limit; the 32 KiB limit is a DSL program's.
+
+## Rendering
+
+`--spp N` path traces N samples a pixel. Without it `render` draws four draft views of the rest
+pose into a folder and takes none of the options below but `--out`.
+
+| Option | |
+|---|---|
+| `--frame N` | One frame, from 0; `2.5` lies halfway between two |
+| `--time T` | One frame, by seconds |
+| `--frames A..B` | Frames A up to but not including B; all of them without any of these three |
+| `--size WxH` | In place of `output.resolution` |
+| `--out x.mp4` | H.264. `--nvenc` encodes on an NVIDIA GPU, or on the CPU with a notice where there is none |
+| `--out x.mov` | ProRes 4444 with alpha |
+| `--out x.png` | One frame, with alpha |
+| `--out folder` | `f_00000.png` and on, numbered by the scene's frames, with alpha |
+
+Alpha is straight, not premultiplied. A frame depends only on the scene, its number, the size and
+`--spp`, so several processes may each render a range of the same scene into one folder.
+
+A file gets its name when it is whole; until then it is `<name>.part.<ext>`. To cancel, kill the
+process: what it leaves are `.part` files.
+
+`--assets <folder>` names an asset registry, `assets` by default. Given more than once, the first
+folder that has a key wins and `asset ingest` writes to the first, so a project's own files can
+lie over shared fonts and skies.
+
+## What it prints
+
+Standard output is JSON only, one value for each command. Words for people go to standard error,
+where graphics drivers also write.
+
+`render --json` prints one object a line as things happen:
+
+```
+{"event":"diagnostics","diagnostics":[…]}
+{"event":"notice","message":"…"}
+{"event":"frame","frame":0,"done":1,"total":120,"ms":84.1}
+{"event":"done","out":"shot.mov"}
+```
+
+`diagnostics` comes only when there are some, `ms` is the time since the frame before, and only
+`done` means that every file is there.
+
+`inspect` takes `--frame`, `--time`, `--frames` and `--size` too:
+
+```
+{"fps":30,"size":[480,640],"frames":120,"duration":4.0,
+ "markers":[…],"clips":{"spin_keys":[0.0,4.0]},"diagnostics":[],
+ "at":[{"frame":0,"time":0.0,
+        "camera":{"eye":[…],"target":[…],"projection":{…},"lens":0.085,"fstop":null},
+        "nodes":{"product":{"bbox":[88.5,31.2,391.5,637.3],"opacity":1.0}},
+        "texts":{}}]}
+```
+
+A `bbox` is left, top, right and bottom in pixels of the whole shape, also where another hides it.
+
+| Exit code | |
+|---|---|
+| 0 | Done. There may be warnings |
+| 1 | The scene or program has an error; the diagnostics say where |
+| 2 | Wrong usage, or a file, device or encoder failed; the reason is on standard error |
+
+[errors.md](errors.md) lists the diagnostic codes. The `CMP` codes judge a shot as a whole
+picture. `render` does not run them, and `check` on a cut-out made for another compositor may
+report them where nothing is wrong.
+
+## License boundary
+
+aesthetic++ is GPL-3.0-or-later. Starting `aes` as a process and exchanging files and JSON with it
+keeps the two programs separate works as the FSF
+[reads the license](https://www.gnu.org/licenses/gpl-faq.html#MereAggregation); linking the crates
+makes one work of them, under the GPL. The license does not reach
+[what a program puts out](https://www.gnu.org/licenses/gpl-faq.html#WhatCaseIsOutputGPL).
+
+## Example: a 3D element from a web page
+
+Keepframe draws an element of `kind: "3d"` with Three.js: the GLB centered under an orthographic
+camera, turned by the `rx` and `ry` tracks, on a transparent canvas. The same element as IR:
+
+| Keepframe | IR |
+|---|---|
+| `canonical.width`, `height` | `output.resolution` |
+| Orthographic frame 2 high, the model scaled by `1.8 / extent` | `camera.projection.height` = `extent / 0.9`, `extent` being the largest of `size.x / aspect`, `size.y` and `size.z` of the GLB's bounding box |
+| The model moved to its center | `position` of `product`: minus the center of that box |
+| `rx`, `ry` (degrees) | Rotation about X on `tilt`, about Y on `spin` (radians) |
+| A key's `t` (frames) and `ease` | `t` in seconds, and `bezier` on the key after it: here a key's curve leads into it |
+| `outputEncoding = sRGBEncoding`, no tone mapping | `grade.tonemap`: `srgb` |
+| `DirectionalLight(0xffffff, 0.8)` at (2, 3, 4) | A sun at `azimuth` atan2(2, 4) and `elevation` asin(3 / √29), `exposure` log2(0.8 π) |
+| `HemisphereLight(0xffffff, 0x444444, 1.2)` | The sky below |
+| `x`, `y`, `sx`, `sy`, `rot`, `opacity`, `reveal`, `z` | Left to the compositor that lays the picture down |
+
+```json
+{
+  "ir": 2, "id": "element",
+  "nodes": [{
+    "id": "tilt", "placement": {"kind": "at", "position": [0, 0, 0], "rotation": [0.3491, 0, 0]},
+    "material": null, "bevel": null, "voids": [], "locked": false,
+    "kind": {"kind": "group", "children": [{
+      "id": "spin", "placement": {"kind": "at", "position": [0, 0, 0], "rotation": [0, 0, 0]},
+      "material": null, "bevel": null, "voids": [], "locked": false,
+      "kind": {"kind": "group", "children": [{
+        "id": "product",
+        "placement": {"kind": "at", "position": [0, -0.076, 0], "rotation": [0, 0, 0]},
+        "material": null, "bevel": null, "voids": [], "locked": false,
+        "kind": {"kind": "asset", "key": "bottle", "height": null, "parts": [], "solidify": false,
+                 "file_materials": true}
+      }]}
+    }]}
+  }],
+  "camera": {"id": "cam", "target": "tilt", "azimuth": 0, "elevation": 0, "distance": 1,
+             "projection": {"kind": "orthographic", "height": 0.1689}},
+  "constraints": [], "overlays": [], "markers": [],
+  "motion": {
+    "kind": "keys", "id": "spin_keys", "target": "spin", "curve": "linear",
+    "position": [], "scale": [], "opacity": [],
+    "rotation": [{"t": 0, "value": [0, 0.6109, 0], "bezier": null},
+                 {"t": 4, "value": [0, 6.8941, 0], "bezier": [0.65, 0, 0.35, 1]}]
+  },
+  "look": {
+    "lens": 0.085, "fstop": null, "motion": {"kind": "spring", "period": 0.5, "damping": 0.7},
+    "lights": [{"id": "key", "kind": {"kind": "sun", "angle": 0.0175},
+                "azimuth": 0.4636, "elevation": 0.5909, "exposure": 1.3296, "kelvin": 6500}],
+    "environment": {"sky": {"kind": "hdri", "key": "hemisphere", "rotation": 0},
+                    "exposure": 0, "visible": false},
+    "grade": {"exposure": 0, "contrast": 1, "saturation": 1, "white_balance": 6500, "bloom": 0,
+              "halation": 0, "vignette": 0, "grain": 0, "tonemap": "srgb"},
+    "provenance": {"preset": "page", "axes": [], "reference": null, "take": null}
+  },
+  "output": {"fps": 30, "resolution": [480, 640], "duration": null, "shutter": 0}
+}
+```
+
+A hemisphere light is a sky of radiance `a + 1.5 b y` at height `y` (1 overhead, −1 below), where
+`a` and `b` are half the sum and half the difference of its two colors, times its intensity. This
+writes that sky, white under the grade's 6500 K:
+
+```python
+import math
+
+def rgbe(color):
+    m, e = math.frexp(max(color))
+    return bytes(min(255, round(c * 256 / 2**e)) for c in color) + bytes([e + 128])
+
+white, ground, rows = (0.9955, 0.9890, 1.1292), 0x44 / 255, 64
+a, b = 1.2 * (1 + ground) / 2, 1.2 * (1 - ground) / 2
+with open("hemisphere.hdr", "wb") as f:
+    f.write(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y %d +X 1\n" % rows)
+    for row in range(rows):
+        light = a + 1.5 * b * math.cos(math.pi * (row + 0.5) / rows)
+        f.write(rgbe([light * w for w in white]))
+```
+
+```sh
+aes asset ingest bottle bottle.glb --license owned --assets project
+aes asset ingest hemisphere hemisphere.hdr --license owned --assets project
+aes render element.json --assets project --spp 128 --out frames --json
+```
+
+Against Three.js r128 with Keepframe's template, on a bottle textured with eight color patches
+(480×640, 128 samples), the outlines agree within a pixel and the colors differ by this much, as
+the mean over the channels, out of 255:
+
+| Scene | Mean difference |
+|---|---|
+| As above | 10.1 |
+| As above, the material's `specular_weight` 0 | 3.8 |
+| A flat sky of the hemisphere light's average | 15.2 |
+| As above, `tonemap` `agx` | 25.1 |
+
+Most of the first row is the sky's reflection, which a Three.js hemisphere light does not have; it
+lifts dark colors the most. To drop it, give `product` a `material` whose `base_color` texture is
+`bottle#0`, the first image inside the GLB, on `uv` mapping.

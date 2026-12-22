@@ -23,7 +23,7 @@ better product hero shots than the same LLM writing Blender `bpy` directly.
 | Rendering: draft views, AgX grade, GPU path tracer | Works. Tested on lavapipe (software Vulkan); speed on a real GPU is unmeasured. |
 | LLM loop (`aes-agent`): Claude and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model. |
 | bpy baseline: Blender over stdin, glTF import into the IR | Works with Blender 4.2.23 |
-| CLI: `compile`, `validate`, `diff`, `render`, `export`, `agent`, `eval` | Works |
+| CLI: `compile`, `validate`, `check`, `inspect`, `render`, `asset`, `export`, `diff`, `agent`, `eval` | Works |
 | H1 evaluation: 30 briefs, BlenderGym placement and lighting subset | Ready to run; no results yet. 10 of the 20 BlenderGym tasks fit the DSL's 32 KiB limit; `aes eval` skips the rest |
 
 ## A program
@@ -84,6 +84,7 @@ cargo xtask assets
 cargo run -q -p aes -- compile examples/serum_reveal.py > serum.json
 cargo run -q -p aes -- render serum.json --out views/            # four draft views as PNG
 cargo run -q -p aes -- render serum.json --out serum.mp4 --spp 64  # path-traced video
+cargo run -q -p aes -- render serum.json --out frames/ --spp 64  # PNGs with alpha
 cargo run -q -p aes -- export serum.json --out serum.glb
 ```
 
@@ -102,6 +103,8 @@ starts Blender inside a sandbox such as `bwrap`. `eval/blendergym/fetch.sh` fetc
   where each rule lives.
 - [docs/frontend-spec.md](docs/frontend-spec.md): the definition of the language: grammar, types,
   evaluation, IR.
+- [docs/cli.md](docs/cli.md): using `aes` from another program: its options, JSON, files and exit
+  codes, with a textured GLB on a transparent ground as the example.
 - [docs/errors.md](docs/errors.md): every diagnostic code, generated from the source.
 - [docs/architecture.md](docs/architecture.md): crates, data flow, the agent loop, the roadmap and
   the decision log.

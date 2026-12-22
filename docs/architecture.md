@@ -28,7 +28,7 @@ aes-scene        resolve: references, shapes, placement, constraint + camera sol
 aes-render       draft (wgpu raster) and production (wgpu path tracer, OIDN), grade and view transform
 aes-check        physics, composition, motion and text checkers
 aes-agent        LLM clients, scene backends (DSL, bpy + glTF import), loop, edit guard, H1 metrics, goal distance
-aes              CLI: compile validate render diff export agent eval
+aes              CLI: compile validate check inspect render asset export diff agent eval
 xtask            cargo xtask gen: docs/errors.md; cargo xtask assets: the example registry
 ```
 
@@ -73,6 +73,17 @@ the scope and any change to a locked node.
 | 1: H1 critical path | `compile`, `resolve`, the checkers, `draft`, the loop | H1 measured at month 3 |
 | 2: production (parallel to 1) | path tracer, OpenPBR, OIDN, motion blur, AgX grade, text, ffmpeg | Final-quality video |
 | 3: Layer 0 / H2 | intent → craft UX, reference extraction, take picker, axis sliders | Non-experts direct a shot |
+
+Beside the hypothesis, `aes` becomes the renderer of a web video editor (Keepframe), which starts
+it as a process ([cli.md](cli.md)):
+
+| Stage | Scope | Done when |
+|---|---|---|
+| 1: 3D elements | Textured GLBs, alpha, orthographic camera, keyed camera, lights and materials, frame ranges, JSON | A `kind: "3d"` element matches its Three.js drawing |
+| 2: 2D scenes | `aes-comp`: a separate document for layered 2D scenes, in which a 3D scene is one layer | The editor's scenes land within 2 px of Chromium's |
+| 3: launch videos | A storyboard's templates and transitions | Every template of one pinned commit renders |
+
+2D layers stay out of `Scene`: it is what the LLM writes and what H1 measures.
 
 After H1:
 - **H1b**: helper-library learning;
@@ -274,3 +285,5 @@ follows.
 | `aes eval` report unstated | One JSON line per task and condition (best take's counts, clean takes, turns, tokens, goal distance), or one `skipped` line with what Blender gave back when a start or goal scene does not import | Lines stream while the eval runs; sums are a `jq` away. |
 | `Gpu::new` takes what wgpu offers | The preferred adapter, else any other, that renders to the draft's float targets; else an error listing them all | A GL adapter without float color buffers (a machine with no Vulkan driver) failed in pipeline creation, a panic, not an error. |
 | Blender's environment and scratch folder | Blender starts with an empty environment plus `PATH`, `HOME`, the temp and locale variables; it writes into a new 0700 folder with a random name, removed on drop. BlenderGym's zip is pinned to a dataset commit and its SHA-256 | LLM programs run there: they must not read the API keys, nor write through a folder or link another user planted in the temp folder, nor come from a changed zip. A sandbox (container, VM, `bwrap` behind `--blender`) is still the user's to set up. |
+| Images inside a mesh file, in a scene | `<mesh key>#<n>` passes the asset check when the file has that image | A scene may put its own material on a product and keep the file's label. |
+| Windows and macOS in CI | The same steps on all three systems, on the software or paravirtual adapter each runner has; text files are LF everywhere | Editors run on Windows GPUs. The goldens, the generated docs and the 32 KiB limit count bytes. |
