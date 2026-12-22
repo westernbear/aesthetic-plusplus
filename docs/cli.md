@@ -36,17 +36,20 @@ pose into a folder and takes none of the options below but `--out`.
 Alpha is straight, not premultiplied. A frame depends only on the scene, its number, the size and
 `--spp`, so several processes may each render a range of the same scene into one folder.
 
-A file gets its name when it is whole; until then it is `<name>.part.<ext>`. To cancel, kill the
-process: what it leaves are `.part` files.
+A file gets its name when it is whole; until then there is `.part` in it (`shot.part.mov`,
+`f_00000.png.part`). To cancel, kill the process: `.part` files are all it leaves.
 
 `--assets <folder>` names an asset registry, `assets` by default. Given more than once, the first
 folder that has a key wins and `asset ingest` writes to the first, so a project's own files can
-lie over shared fonts and skies.
+lie over shared fonts and skies. Several processes may add to one registry at once. An image is at
+most 8192 px a side, and a scene's images together have to fit in one GPU buffer: `render` says so
+when they do not.
 
 ## What it prints
 
-Standard output is JSON only, one value for each command. Words for people go to standard error,
-where graphics drivers also write.
+`compile`, `validate`, `check`, `inspect`, `asset list` and a `render` without `--json` that finds
+something print one JSON value to standard output. `diff` prints lines of text. Words for people
+go to standard error, where graphics drivers also write.
 
 `render --json` prints one object a line as things happen:
 
@@ -71,13 +74,15 @@ where graphics drivers also write.
         "texts":{}}]}
 ```
 
-A `bbox` is left, top, right and bottom in pixels of the whole shape, also where another hides it.
+A `bbox` is left, top, right and bottom in pixels of the whole shape, also where another hides it,
+and `null` when any of the shape is behind the camera.
 
 | Exit code | |
 |---|---|
 | 0 | Done. There may be warnings |
 | 1 | The scene or program has an error; the diagnostics say where |
 | 2 | Wrong usage, or a file, device or encoder failed; the reason is on standard error |
+| Any other | `aes` crashed, as it does when a graphics driver takes the device away mid-frame |
 
 [errors.md](errors.md) lists the diagnostic codes. The `CMP` codes judge a shot as a whole
 picture. `render` does not run them, and `check` on a cut-out made for another compositor may
@@ -100,6 +105,7 @@ camera, turned by the `rx` and `ry` tracks, on a transparent canvas. The same el
 |---|---|
 | `canonical.width`, `height` | `output.resolution` |
 | Orthographic frame 2 high, the model scaled by `1.8 / extent` | `camera.projection.height` = `extent / 0.9`, `extent` being the largest of `size.x / aspect`, `size.y` and `size.z` of the GLB's bounding box |
+| `camera.position.set(0, 0, 4)` | `camera.distance` `null`, which stands clear of a model of any size. A fixed distance has to: the camera does not see what is behind it |
 | The model moved to its center | `position` of `product`: minus the center of that box |
 | `rx`, `ry` (degrees) | Rotation about X on `tilt`, about Y on `spin` (radians) |
 | A key's `t` (frames) and `ease` | `t` in seconds, and `bezier` on the key after it: here a key's curve leads into it |
@@ -126,7 +132,7 @@ camera, turned by the `rx` and `ry` tracks, on a transparent canvas. The same el
       }]}
     }]}
   }],
-  "camera": {"id": "cam", "target": "tilt", "azimuth": 0, "elevation": 0, "distance": 1,
+  "camera": {"id": "cam", "target": "tilt", "azimuth": 0, "elevation": 0, "distance": null,
              "projection": {"kind": "orthographic", "height": 0.1689}},
   "constraints": [], "overlays": [], "markers": [],
   "motion": {

@@ -333,10 +333,13 @@ impl<'a> Tracer<'a> {
             }
             queue.submit([encoder.finish()]);
         }
-        self.readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map the accumulated frame"));
-        device.poll(wgpu::PollType::wait_indefinitely()).expect("the GPU finishes the frame");
+        let lost = |e: &dyn std::fmt::Display| format!("the GPU did not finish the frame: {e}");
+        let (tell, told) = std::sync::mpsc::channel();
+        self.readback.slice(..).map_async(wgpu::MapMode::Read, move |r| _ = tell.send(r));
+        device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| lost(&e))?;
+        told.recv().map_err(|e| lost(&e))?.map_err(|e| lost(&e))?;
         let sums: Vec<[f32; 4]> = {
-            let data = self.readback.slice(..).get_mapped_range().expect("mapped above");
+            let data = self.readback.slice(..).get_mapped_range().map_err(|e| lost(&e))?;
             let n = spp.max(1) as f32;
             bytemuck::cast_slice::<_, [f32; 4]>(&data).iter().map(|s| s.map(|c| c / n)).collect()
         };

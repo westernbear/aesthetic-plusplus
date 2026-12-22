@@ -638,6 +638,9 @@ fn frame_of(n: vec3f) -> mat3x3f {
 
 fn sample_light(p: vec3f) -> LightSample {
     let n = params.counts.y + params.counts.w;
+    if n == 0u {
+        return LightSample(vec3f(0.0), INF, vec3f(0.0), 0.0);
+    }
     let k = min(u32(rand() * f32(n)), n - 1u);
     if k == params.counts.y {
         let d = env_sample();

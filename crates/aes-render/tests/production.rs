@@ -334,3 +334,13 @@ fn every_instance_of_many_is_hit() {
     let differ = (0..SIZE * SIZE).filter(|i| on(&traced, *i) != on(&drawn, *i)).count();
     assert!(covered > 200 && differ * 10 < covered, "{differ} of {covered} pixels differ");
 }
+
+#[test]
+fn a_glowing_ball_shows_where_nothing_else_gives_light() {
+    let gpu = Gpu::new().unwrap();
+    let glow = Material { emission_luminance: 1.0, emission_color: Rgb([1.0; 3]), ..Material::DEFAULT };
+    let scene = with(resolve(BALL, &look(r##"ae.light.flat("#000000")"##)), glow);
+    let image = production(&gpu, &scene, &registry(), 0.0, 4).unwrap();
+    let [r, _, _, a] = image.pixels[SIZE * SIZE / 2 + SIZE / 2];
+    assert!(a == 1.0 && (r - 1.0).abs() < 0.05, "{r} at alpha {a}");
+}

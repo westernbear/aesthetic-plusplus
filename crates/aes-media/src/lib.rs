@@ -302,7 +302,15 @@ impl Encoder {
         if let Some(mut stderr) = self.child.stderr.take() {
             stderr.read_to_string(&mut err)?;
         }
-        let _ = std::fs::remove_file(&self.part);
         Err(io::Error::other(format!("ffmpeg {status}: {}", err.trim())))
+    }
+}
+
+/// What `finish` has not named is not whole.
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.part);
     }
 }

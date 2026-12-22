@@ -248,3 +248,85 @@ fn the_first_registry_with_a_key_wins_and_ingest_writes_only_there() {
     let own: Vec<String> = Registry::open(&project).unwrap().entries.into_keys().collect();
     assert_eq!(own, ["icon", "logo"]);
 }
+
+/// A triangle as glTF, changed by `edit`: accessors 0 positions, 1 normals, 2 indices, 3 UVs,
+/// each on the buffer view of its number.
+fn triangle(edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
+    use base64::Engine;
+    let floats: [f32; 24] =
+        [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1.];
+    let mut bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+    bytes.extend([0, 0, 1, 0, 2, 0, 0, 0]);
+    let uri =
+        format!("data:application/octet-stream;base64,{}", base64::engine::general_purpose::STANDARD.encode(&bytes));
+    let mut j = serde_json::json!({
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 3}, "indices": 2}]}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3"},
+            {"bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC2"},
+        ],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36}, {"buffer": 0, "byteOffset": 36, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 96, "byteLength": 6}, {"buffer": 0, "byteOffset": 72, "byteLength": 24},
+        ],
+        "buffers": [{"uri": uri, "byteLength": bytes.len()}],
+    });
+    edit(&mut j);
+    serde_json::to_vec(&j).unwrap()
+}
+
+#[test]
+fn a_mesh_whose_data_does_not_fit_is_refused() {
+    let read = |path: &str, value: serde_json::Value| {
+        let file = triangle(|j| {
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            j.pointer_mut(parent).unwrap()[key] = value;
+        });
+        std::panic::catch_unwind(|| aes_assets::read_glb(&file).map(|m| m.triangles.len()))
+    };
+    let asset = serde_json::json!({"version": "2.0"});
+    assert_eq!(read("/asset", asset).unwrap().unwrap(), 1);
+    let sparse = serde_json::json!({"count": 9, "indices": {"bufferView": 2, "componentType": 5123}, "values": {"bufferView": 1}});
+    for (path, value) in [
+        ("/accessors/0/count", 0.into()),
+        ("/accessors/0/byteOffset", (u64::MAX - 9).into()),
+        ("/accessors/0/sparse", sparse),
+        ("/accessors/1/count", 1.into()),
+        ("/accessors/1/type", "VEC2".into()),
+        ("/accessors/2/count", 0.into()),
+        ("/accessors/2/count", (1u64 << 40).into()),
+        ("/accessors/2/componentType", 5126.into()),
+        ("/accessors/2/componentType", 5120.into()),
+        ("/accessors/3/count", 1.into()),
+        ("/accessors/3/type", "VEC3".into()),
+        ("/accessors/3/componentType", 5125.into()),
+        ("/bufferViews/0/byteStride", 4.into()),
+        ("/bufferViews/0/byteLength", 1_000_000_000.into()),
+        ("/bufferViews/0/byteOffset", (u64::MAX - 9).into()),
+        ("/bufferViews/1/byteLength", 12.into()),
+        ("/bufferViews/3/byteLength", 8.into()),
+        ("/nodes/0/scale", serde_json::json!([1e39, 1, 1])),
+    ] {
+        let got = read(path, value.clone());
+        assert!(matches!(got, Ok(Err(_))), "{path} = {value}: {got:?}");
+    }
+}
+
+#[test]
+fn processes_can_fill_one_registry_at_once() {
+    let root = temp("together");
+    std::thread::scope(|s| {
+        for n in 0..16 {
+            let root = &root;
+            s.spawn(move || {
+                Registry::open(root).unwrap().ingest(&format!("i{n}"), &white(n + 1), image_asset()).unwrap()
+            });
+        }
+    });
+    let reg = Registry::open(&root).unwrap();
+    assert_eq!(reg.entries.len(), 16);
+    assert!((0..16).all(|n| reg.image(&format!("i{n}")).is_ok()));
+}

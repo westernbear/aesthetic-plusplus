@@ -409,3 +409,21 @@ fn the_scene_in_the_cli_guide_is_valid() {
     std::fs::write(&ir, scene).unwrap();
     aes(&["validate".as_ref(), &ir]);
 }
+
+#[test]
+fn a_render_no_one_can_use_fails_with_a_reason() {
+    let d = dir("useless");
+    let ir = ir(&d, (64, 36));
+    let video = d.join("a.mp4");
+    let render = |spp: &str| {
+        let args = ["render", ir.to_str().unwrap(), "--json", "--spp", spp, "--out", video.to_str().unwrap()];
+        let pipe = std::process::Stdio::piped;
+        command(&d, &args).stdout(pipe()).stderr(pipe()).spawn().unwrap()
+    };
+    assert_eq!(render("0").wait().unwrap().code(), Some(2));
+    let mut unheard = render("1");
+    drop(unheard.stdout.take());
+    let out = unheard.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!video.exists());
+}

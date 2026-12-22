@@ -45,7 +45,7 @@ pub(crate) fn check(
         }
     }
     let fps = f64::from(scene.scene.output.fps);
-    let count = (scene.duration * fps).ceil() as usize;
+    let count = scene.frames() as usize;
     let frames: Vec<Frame> = (0..=count).map(|i| scene.at(i as f64 / fps)).collect();
     // Positions now and an instant later, from one frame before the shot starts.
     let instants: Vec<(Frame, Frame)> = (0..=count + 1)

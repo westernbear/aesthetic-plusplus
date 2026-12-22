@@ -297,3 +297,22 @@ fn keys_with_nothing_to_drive_and_backward_beziers_are_refused() {
         assert!(r.is_none() && codes(&out) == [code], "{clip}: {out:?}");
     }
 }
+
+#[test]
+fn a_duration_of_n_frames_has_n_frames() {
+    let ball =
+        compile("ball = ae.geo.sphere(\"ball\", cm(5))", "nodes=[ball], camera=ae.cam.shot(\"cam\", target=ball)");
+    let mut scene = run(&ball).0.unwrap();
+    for fps in [24, 25, 30, 50, 60] {
+        scene.scene.output.fps = fps;
+        for n in 1..1000u32 {
+            let exact = f64::from(n) / f64::from(fps);
+            for duration in [exact, (exact * 1e4).round() / 1e4] {
+                scene.duration = duration;
+                assert_eq!(scene.frames(), u64::from(n), "{duration} s at {fps}");
+            }
+            scene.duration = exact + 0.1 / f64::from(fps);
+            assert_eq!(scene.frames(), u64::from(n) + 1);
+        }
+    }
+}

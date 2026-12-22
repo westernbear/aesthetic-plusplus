@@ -254,6 +254,12 @@ impl Resolved {
         on.fold(None, |s, k| Some(s.map_or((k.start, k.end), |(a, b): (f64, f64)| (a.min(k.start), b.max(k.end)))))
     }
 
+    /// How many frames `duration` takes. One that ends less than a hundredth of a frame past a
+    /// whole number of them, as a rounded N / fps does, takes that number.
+    pub fn frames(&self) -> u64 {
+        ((self.duration * f64::from(self.scene.output.fps) - 0.01).ceil() as u64).max(1)
+    }
+
     /// Each eased track's id and driver.
     pub fn drivers(&self) -> impl Iterator<Item = (&NodeId, &aes_ir::Driver)> {
         self.tracks.iter().filter_map(|k| match &k.what {

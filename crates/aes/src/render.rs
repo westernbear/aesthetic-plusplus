@@ -1,14 +1,15 @@
 //! `aes render` and `aes inspect`: a scene's frames as files, and as numbers.
 
 use crate::{Assets, Fail, found, io, read_ir};
-use aes_assets::Registry;
+use aes_assets::{Registry, write_whole};
 use aes_ir::{Diagnostic, RevealUnit};
 use aes_media::{Codec, Encoder, Image, nvenc};
 use aes_render::{Gpu, Tracer, grade};
 use aes_scene::Resolved;
 use serde_json::{Map, Value, json};
+use std::io::{Write, stderr, stdout};
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::time::Instant;
 
@@ -49,7 +50,7 @@ pub struct Render {
     #[arg(long)]
     out: PathBuf,
     /// Path trace with this many samples a pixel.
-    #[arg(long)]
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     spp: Option<u32>,
     /// Encode `.mp4` on an NVIDIA GPU, or on the CPU where there is none.
     #[arg(long)]
@@ -69,14 +70,10 @@ fn range(s: &str) -> Result<Range<u64>, String> {
     ends.ok_or_else(|| "frames are A..B, such as 0..24".into())
 }
 
-fn frame_count(scene: &Resolved) -> u64 {
-    ((scene.duration * f64::from(scene.scene.output.fps)).ceil() as u64).max(1)
-}
-
 impl Pick {
     /// Frame numbers, whole but for a single one asked for by --frame or --time.
     fn of(&self, scene: &Resolved) -> Result<Vec<f64>, Fail> {
-        let total = frame_count(scene);
+        let total = scene.frames();
         let outside = || Fail::Io(format!("the scene has frames 0..{total}"));
         if let Some(f) = self.frame.or(self.time.map(|t| t * f64::from(scene.scene.output.fps))) {
             return if (0.0..=total as f64).contains(&f) { Ok(vec![f]) } else { Err(outside()) };
@@ -142,7 +139,7 @@ impl Shot {
             }));
         }
         Ok(json!({
-            "fps": output.fps, "size": output.resolution, "frames": frame_count(&scene), "duration": scene.duration,
+            "fps": output.fps, "size": output.resolution, "frames": scene.frames(), "duration": scene.duration,
             "markers": scene.scene.markers, "clips": scene.spans, "diagnostics": found, "at": at,
         }))
     }
@@ -169,43 +166,36 @@ impl Sink {
     }
 }
 
-/// Writes under another name first, so a file under its own is whole.
-fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let part = path.with_added_extension("part");
-    std::fs::write(&part, bytes)?;
-    std::fs::rename(part, path)
-}
-
 impl Render {
     pub fn run(self) -> Result<(), Fail> {
         match self.shot.load() {
             Ok((scene, registry, warnings)) => {
                 if !warnings.is_empty() {
-                    self.say_found(&warnings);
+                    self.say_found(&warnings)?;
                 }
                 self.render(&scene, &registry)?;
-                self.say(json!({"event": "done", "out": self.out}), "done");
-                Ok(())
+                self.say(json!({"event": "done", "out": self.out}), "done")
             }
             Err(Fail::Found(errors)) => {
-                self.say_found(&errors);
+                self.say_found(&errors)?;
                 Err(Fail::Told)
             }
             Err(e) => Err(e),
         }
     }
 
-    fn say_found(&self, diagnostics: &[Diagnostic]) {
+    fn say_found(&self, diagnostics: &[Diagnostic]) -> Result<(), Fail> {
         if self.json {
-            println!("{}", json!({"event": "diagnostics", "diagnostics": diagnostics}));
-        } else {
-            found(diagnostics);
+            return self.say(json!({"event": "diagnostics", "diagnostics": diagnostics}), "");
         }
+        found(diagnostics);
+        Ok(())
     }
 
     /// To a program on stdout, or in `words` to a person on stderr.
-    fn say(&self, event: Value, words: &str) {
-        if self.json { println!("{event}") } else { eprintln!("{words}") }
+    fn say(&self, event: Value, words: &str) -> Result<(), Fail> {
+        let said = if self.json { writeln!(stdout(), "{event}") } else { writeln!(stderr(), "{words}") };
+        said.map_err(|e| Fail::Io(format!("no one hears how the render goes: {e}")))
     }
 
     fn render(&self, scene: &Resolved, registry: &Registry) -> Result<(), Fail> {
@@ -240,7 +230,9 @@ impl Render {
                 }
             }
             drop(send);
-            finisher.join().expect("the finishing thread does not panic")
+            // Reached only when every frame was traced: a panic above leaves the sink unfinished.
+            let sink = finisher.join().expect("the finishing thread does not panic")?;
+            io(sink.finish(), out)
         })
     }
 
@@ -252,7 +244,7 @@ impl Render {
             Some("mp4") => {
                 if self.nvenc {
                     let why = "ffmpeg found no NVENC here, so libx264 encodes on the CPU";
-                    self.say(json!({"event": "notice", "message": why}), why);
+                    self.say(json!({"event": "notice", "message": why}), why)?;
                 }
                 Codec::H264
             }
@@ -278,7 +270,7 @@ impl Render {
         mut sink: Sink,
         traced: Receiver<(f64, Result<Image, String>)>,
         total: usize,
-    ) -> Result<(), Fail> {
+    ) -> Result<Sink, Fail> {
         let mut last = Instant::now();
         for (done, (f, image)) in traced.into_iter().enumerate() {
             let mut image = grade(&image.map_err(Fail::Io)?, &scene.scene.look.grade, f.round() as u64);
@@ -289,8 +281,8 @@ impl Render {
             last = Instant::now();
             let (done, frame) = (done + 1, number(f));
             let event = json!({"event": "frame", "frame": frame, "done": done, "total": total, "ms": ms});
-            self.say(event, &format!("frame {done}/{total}"));
+            self.say(event, &format!("frame {done}/{total}"))?;
         }
-        io(sink.finish(), &self.out)
+        Ok(sink)
     }
 }

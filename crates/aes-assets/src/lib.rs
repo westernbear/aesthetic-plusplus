@@ -8,6 +8,8 @@ use aes_ir::{
     Texture,
 };
 use base64::Engine as _;
+use gltf::Semantic;
+use gltf::accessor::{DataType, Dimensions};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -270,18 +272,26 @@ impl Registry {
         let entry = Entry { hash: blake3::hash(bytes).to_hex().to_string(), asset };
         let root = &self.roots[0];
         fs::create_dir_all(root)?;
-        fs::write(root.join(&entry.hash), bytes)?;
+        // Held until it is dropped: another process may be adding to the same registry.
+        let turn = fs::File::create(root.join("registry.lock"))?;
+        turn.lock()?;
+        write_whole(&root.join(&entry.hash), bytes)?;
         let mut own = listed(root)?;
         own.insert(key.into(), entry.clone());
-        let tmp = root.join(format!("{REGISTRY}.tmp"));
-        fs::write(&tmp, serde_json::to_vec_pretty(&own).map_err(invalid)?)?;
-        fs::rename(tmp, root.join(REGISTRY))?;
+        write_whole(&root.join(REGISTRY), &serde_json::to_vec_pretty(&own).map_err(invalid)?)?;
         self.entries.insert(key.into(), entry);
         Ok(())
     }
 }
 
 const REGISTRY: &str = "registry.json";
+
+/// Writes `<path>.part` first, so that a file under its own name is whole.
+pub fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let part = path.with_added_extension("part");
+    fs::write(&part, bytes)?;
+    fs::rename(part, path)
+}
 
 impl Kind {
     fn noun(self) -> &'static str {
@@ -390,6 +400,36 @@ fn uv_set(m: &gltf::Material) -> u32 {
     m.pbr_metallic_roughness().base_color_texture().map_or(0, |t| t.tex_coord())
 }
 
+/// Refuses an accessor that is not `count` values of `shape` and one of `kinds`, or that reads
+/// past its data: the gltf crate panics on some of these and leaves others out.
+fn sound(
+    a: &gltf::Accessor,
+    buffers: &[Vec<u8>],
+    count: usize,
+    shape: Dimensions,
+    kinds: &[DataType],
+) -> io::Result<()> {
+    let fits = |view: gltf::buffer::View, offset: usize, item: usize, count: usize| {
+        let stride = view.stride().unwrap_or(item);
+        let last = count.checked_sub(1).and_then(|n| n.checked_mul(stride));
+        let end = last.and_then(|n| n.checked_add(item)?.checked_add(offset));
+        let bytes = view.offset().checked_add(view.length());
+        stride >= item
+            && end.is_some_and(|e| e <= view.length())
+            && bytes.is_some_and(|e| buffers.get(view.buffer().index()).is_some_and(|b| e <= b.len()))
+    };
+    let base = a.view().map_or(a.sparse().is_some(), |v| fits(v, a.offset(), a.size(), a.count()));
+    let sparse = a.sparse().is_none_or(|s| {
+        let (at, new) = (s.indices(), s.values());
+        fits(at.view(), at.offset(), at.index_type().size(), s.count())
+            && fits(new.view(), new.offset(), a.size(), s.count())
+    });
+    if a.count() == count && a.dimensions() == shape && kinds.contains(&a.data_type()) && base && sparse {
+        return Ok(());
+    }
+    Err(invalid(format!("accessor {} does not fit its data or its use", a.index())))
+}
+
 fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
     let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
     let buffers = buffers(&g)?;
@@ -409,6 +449,20 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
         for prim in node.mesh().iter().flat_map(|m| m.primitives()) {
             if prim.mode() != gltf::mesh::Mode::Triangles {
                 return Err(invalid(format!("a primitive is drawn as {:?}, not triangles", prim.mode())));
+            }
+            let points = prim.get(&Semantic::Positions).ok_or_else(|| invalid("a primitive has no positions"))?;
+            let set = uv_set(&prim.material());
+            let (count, uv) = (points.count(), [DataType::F32, DataType::U8, DataType::U16]);
+            sound(&points, &buffers, count, Dimensions::Vec3, &[DataType::F32])?;
+            if let Some(a) = prim.get(&Semantic::Normals) {
+                sound(&a, &buffers, count, Dimensions::Vec3, &[DataType::F32])?;
+            }
+            if let Some(a) = prim.get(&Semantic::TexCoords(set)) {
+                sound(&a, &buffers, count, Dimensions::Vec2, &uv)?;
+            }
+            if let Some(a) = prim.indices() {
+                let whole = [DataType::U8, DataType::U16, DataType::U32];
+                sound(&a, &buffers, a.count(), Dimensions::Scalar, &whole)?;
             }
             let r = prim.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
             let base = mesh.positions.len() as u32;
@@ -431,7 +485,7 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
                 materials.len() as u32 - 1
             });
             faces.resize(faces.len() + triangles.len(), slot);
-            if let Some(uvs) = r.read_tex_coords(uv_set(&prim.material())) {
+            if let Some(uvs) = r.read_tex_coords(set) {
                 mesh.uvs.resize(base as usize, [0.0; 2]);
                 mesh.uvs.extend(uvs.into_f32());
             }
@@ -444,6 +498,9 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
             }
         }
         todo.extend(node.children().map(|c| (c, m)));
+    }
+    if !mesh.positions.iter().chain(&mesh.normals).flatten().all(|c| c.is_finite()) {
+        return Err(invalid("a vertex is not at a finite place"));
     }
     if !mesh.uvs.is_empty() {
         mesh.uvs.resize(mesh.positions.len(), [0.0; 2]);

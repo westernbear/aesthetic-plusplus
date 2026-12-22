@@ -157,6 +157,10 @@ fn a_video_has_its_name_only_once_it_is_whole_and_ffmpegs_own_words_when_it_fail
     let mut odd = Encoder::start(&dir.join("odd.mp4"), Codec::H264, 30, [321, 201]).unwrap();
     let failed = (0..50).find_map(|_| odd.push(&gray([321, 201])).err()).expect("libx264 refuses odd sizes");
     assert!(failed.to_string().contains("divisible"), "{failed}");
+    let mut abandoned = Encoder::start(&dir.join("abandoned.mp4"), Codec::H264, 30, [64, 48]).unwrap();
+    abandoned.push(&gray([64, 48])).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    drop((odd, abandoned));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the whole video is left");
     std::fs::remove_dir_all(dir).unwrap();
 }
