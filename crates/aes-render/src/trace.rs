@@ -90,7 +90,7 @@ struct Params {
     top: u32,
     orthographic: u32,
     layers: u32,
-    pad: u32,
+    env_matte: u32,
 }
 
 /// Bounces after the first hit.
@@ -134,6 +134,9 @@ pub struct Tracer<'a> {
     env_size: [u32; 2],
     /// False for a sky without light.
     env_lit: bool,
+    /// The sky lights matte surfaces and shows in none that reflect or let light through, as the
+    /// ambient and hemisphere lights of real-time renderers do.
+    pub matte_sky: bool,
     /// The meshes' hierarchies, then from `top` on the frame's, whose leaves are instances.
     nodes: wgpu::Buffer,
     top: u32,
@@ -231,6 +234,7 @@ impl<'a> Tracer<'a> {
             textures,
             env_size: env_size.map(|s| s as u32),
             env_lit: cdf.last().is_some_and(|w| *w > 0.0),
+            matte_sky: false,
             nodes: load("meshes", bytes(&nodes), storage | wgpu::BufferUsages::COPY_DST)?,
             top,
             fixed: vec![
@@ -300,7 +304,7 @@ impl<'a> Tracer<'a> {
             top: self.top,
             orthographic: u32::from(mid.camera.projection != Projection::Perspective),
             layers: LAYERS as u32,
-            pad: 0,
+            env_matte: u32::from(self.matte_sky),
         };
 
         let Gpu { device, queue, .. } = self.gpu;

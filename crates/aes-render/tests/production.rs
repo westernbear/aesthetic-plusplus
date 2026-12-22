@@ -88,6 +88,22 @@ fn white_lobes_in_a_white_world_reflect_all_of_it() {
 }
 
 #[test]
+fn a_matte_sky_lights_what_is_matte_and_shows_in_nothing_that_shines() {
+    let gpu = gpu();
+    let white = Rgb([1.0; 3]);
+    let matte = Material { base_color: white, specular_weight: 0.0, ..Material::DEFAULT };
+    let metal = Material { base_color: white, base_metalness: 1.0, ..Material::DEFAULT };
+    let glass = Material { transmission_weight: 1.0, ..Material::DEFAULT };
+    for (name, m, want) in [("matte", matte, 1.0), ("metal", metal, 0.0), ("glass", glass, 0.0)] {
+        let scene = with(resolve(BALL, &look(r##"ae.light.flat("#ffffff")"##)), m);
+        let mut tracer = Tracer::new(gpu, &scene, &registry()).unwrap();
+        tracer.matte_sky = true;
+        let rgb = mean(&tracer.frame(0.0, 32).unwrap().pixels, 8.0, 1.0);
+        assert!(rgb.iter().all(|c| (c - want).abs() < 0.04), "{name}: {rgb:?}");
+    }
+}
+
+#[test]
 fn a_softbox_lights_by_its_exposure_over_distance_squared() {
     // Straight above a white diffuse ball, a small softbox of exposure 1 at 1.2 m gives the
     // top 2 / 1.2² of irradiance, so radiance 2 / (1.44 π); the world is black.
