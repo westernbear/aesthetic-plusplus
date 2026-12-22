@@ -4,6 +4,10 @@
   "distance": 1.0,
   "elevation": 0.08726646259971647,
   "id": "cam",
+  "projection": {
+   "height": 0.6,
+   "kind": "orthographic"
+  },
   "target": "base"
  },
  "constraints": [

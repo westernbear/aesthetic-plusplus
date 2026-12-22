@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use aes_assets::{Kind, Registry};
-use aes_geom::{Transform, add, cross, dot, length, normalize, scale, sub};
-use aes_ir::{LightKind, Mapping, Material, NodeId, Rgb, Sky, TexParam};
+use aes_geom::{Transform, add, cross, length, normalize, scale, sub};
+use aes_ir::{LightKind, Mapping, Material, NodeId, Projection, Rgb, Sky, TexParam};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
@@ -64,9 +64,13 @@ struct Light {
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Camera {
+    /// w: the aperture's radius.
     eye: [f32; 4],
+    /// w: half the frame's width, as `CameraPose::half` gives it.
     right: [f32; 4],
+    /// w: half its height.
     up: [f32; 4],
+    /// w: the distance in focus.
     fwd: [f32; 4],
 }
 
@@ -77,9 +81,8 @@ struct Params {
     size: [u32; 2],
     pass: u32,
     seed: u32,
-    tan: [f32; 2],
-    aperture: f32,
-    focus: f32,
+    orthographic: u32,
+    pad: [u32; 3],
     env_size: [u32; 2],
     env_rotation: f32,
     env_visible: u32,
@@ -102,9 +105,11 @@ fn rows(t: &Transform) -> [[f32; 4]; 3] {
     [0, 1, 2].map(|r| [cols[0][r] as f32, cols[1][r] as f32, cols[2][r] as f32, o[r] as f32])
 }
 
-fn camera(c: &CameraPose) -> Camera {
+fn camera(c: &CameraPose, size: [u32; 2]) -> Camera {
     let (r, u, f) = c.basis();
-    Camera { eye: v4(c.eye, 1.0), right: v4(r, 0.0), up: v4(u, 0.0), fwd: v4(f, 0.0) }
+    let [w, h] = c.half(size);
+    let aperture = c.fstop.map_or(0.0, |f| c.lens / (2.0 * f));
+    Camera { eye: v4(c.eye, aperture), right: v4(r, w), up: v4(u, h), fwd: v4(f, length(sub(c.target, c.eye))) }
 }
 
 /// Half floats, two to a u32, as `unpack2x16float` reads them.
@@ -179,16 +184,13 @@ pub fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u
     };
 
     let size = output.resolution;
-    let cam = &mid.camera;
-    let tan_h = aes_ir::SENSOR / (2.0 * cam.lens);
     let params = |pass: u32| Params {
-        cam: [camera(&f0.camera), camera(&f1.camera)],
+        cam: [camera(&f0.camera, size), camera(&f1.camera, size)],
         size,
         pass,
         seed: (aes_ir::seed(&scene.scene.camera.id, "production") ^ (t * fps).round() as u64) as u32,
-        tan: [tan_h as f32, (tan_h * f64::from(size[1]) / f64::from(size[0])) as f32],
-        aperture: cam.fstop.map_or(0.0, |f| cam.lens / (2.0 * f)) as f32,
-        focus: dot(sub(cam.target, cam.eye), cam.forward()) as f32,
+        orthographic: u32::from(mid.camera.projection != Projection::Perspective),
+        pad: [0; 3],
         env_size: env_size.map(|s| s as u32),
         env_rotation: rotation as f32,
         env_visible: u32::from(environment.visible),

@@ -3,7 +3,7 @@
 
 use aes_agent::{Anthropic, BlenderBpy, Brief, Budget, DslEngine, Engine, SceneBackend, direct, distance, metrics};
 use aes_assets::{Glb, Registry};
-use aes_ir::{Diagnostic, Scene, Severity, canonical_json};
+use aes_ir::{Diagnostic, Projection, Scene, Severity, canonical_json};
 use aes_media::{Codec, Encoder};
 use aes_render::{Gpu, grade, production};
 use aes_scene::Resolved;
@@ -189,10 +189,16 @@ fn export(scene: &Resolved) -> Vec<u8> {
         roots.push(glb.push("nodes", node));
     }
     let cam = &frame.camera;
-    let [w, h] = scene.scene.output.resolution.map(f64::from);
-    let tan_v = aes_ir::SENSOR / (2.0 * cam.lens) * h / w;
-    let perspective = json!({"yfov": 2.0 * tan_v.atan(), "aspectRatio": w / h, "znear": 0.01});
-    let camera = glb.push("cameras", json!({"type": "perspective", "perspective": perspective}));
+    let [w, h] = cam.half(scene.scene.output.resolution);
+    let camera = match cam.projection {
+        Projection::Perspective => {
+            json!({"type": "perspective", "perspective": {"yfov": 2.0 * h.atan(), "aspectRatio": w / h, "znear": 0.01}})
+        }
+        Projection::Orthographic { .. } => {
+            json!({"type": "orthographic", "orthographic": {"xmag": w, "ymag": h, "znear": 0.01, "zfar": 10_000.0}})
+        }
+    };
+    let camera = glb.push("cameras", camera);
     let (r, u, f) = cam.basis();
     let rotation = aes_geom::from_axes(r, u, aes_geom::scale(f, -1.0));
     let node = json!({"name": scene.scene.camera.id.0, "camera": camera, "translation": cam.eye, "rotation": rotation});

@@ -187,10 +187,12 @@ impl Rig {
         let cam = &scene.camera;
         let framed =
             scene.constraints.iter().any(|c| matches!(c, Constraint::Frame { node, .. } if node == &cam.target));
-        // The default distance fills HERO_FILL of the frame with the target's bounding sphere.
+        // The default distance fills HERO_FILL of the frame with the target's bounding sphere,
+        // seen through the lens; an orthographic view only has to stand clear of it.
         let (lo, hi) = rig.surfaces[&cam.target].bounds();
         let radius = (length(sub(hi, lo)) / 2.0).max(1e-3);
-        let fit = radius / (half_fov(scene)[1].tan() * HERO_FILL);
+        let [w, h] = scene.output.resolution.map(f64::from);
+        let fit = radius / (aes_ir::SENSOR / (2.0 * scene.look.lens.0) * h / w * HERO_FILL);
         let azimuth = cam.azimuth.map_or_else(|| var(&mut rig, 0.0, 0.3), |a| Free::Fixed(a.0));
         let elevation = cam.elevation.map_or_else(|| var(&mut rig, DEFAULT_ELEVATION, 0.15), |a| Free::Fixed(a.0));
         let distance = cam.distance.map_or_else(|| var(&mut rig, fit, fit * 0.2), |d| Free::Fixed(d.0));
@@ -412,13 +414,6 @@ impl Rig {
         let (_, aim, orbit) = self.camera(scene, &x, &world);
         Some(Rest { local, world, pivot, aim, orbit })
     }
-}
-
-/// The half field of view, horizontal and vertical.
-pub(crate) fn half_fov(scene: &Scene) -> [f64; 2] {
-    let [w, h] = scene.output.resolution.map(f64::from);
-    let tan = aes_ir::SENSOR / (2.0 * scene.look.lens.0);
-    [tan.atan(), (tan * h / w).atan()]
 }
 
 /// The point of `shape`, posed by `t` on a surface whose outward normal is `surface`, that

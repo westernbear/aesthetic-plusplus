@@ -259,6 +259,17 @@ pub struct Camera {
     pub azimuth: Option<Angle>,
     pub elevation: Option<Angle>,
     pub distance: Option<Length>,
+    pub projection: Projection,
+}
+
+#[dsl]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Projection {
+    /// Seen through `Look.lens`.
+    Perspective,
+    /// Parallel rays through a frame `height` tall, everything in focus; the lens and f-stop
+    /// do nothing. What lies behind the camera is still not seen.
+    Orthographic { height: Length },
 }
 
 #[dsl]

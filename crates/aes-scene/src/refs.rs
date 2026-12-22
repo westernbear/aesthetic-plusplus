@@ -1,7 +1,7 @@
 //! What every id names, and the references and ranges `Scene::validate` leaves to resolve.
 
 use crate::{ASPECT, MAX_FPS, NOT_POSITIVE, OUT_OF_RANGE, SIDE, UNKNOWN_REF, WRONG_KIND};
-use aes_ir::{Clip, Constraint, Diagnostic, Driver, LightKind, Marker, NodeId, NodeKind, Placement, Scene};
+use aes_ir::{Clip, Constraint, Diagnostic, Driver, LightKind, Marker, NodeId, NodeKind, Placement, Projection, Scene};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +139,15 @@ impl Checker<'_> {
 pub(crate) fn check(scene: &Scene, kinds: &BTreeMap<NodeId, Kind>, out: &mut Vec<Diagnostic>) {
     let mut c = Checker { kinds, out };
     let node = [Kind::Shape];
-    c.refer(&scene.camera.id, &scene.camera.target, &node);
+    let camera = &scene.camera;
+    c.refer(&camera.id, &camera.target, &node);
+    if let Some(d) = camera.distance {
+        c.positive(&camera.id.0, "the camera distance", d.0, false);
+    }
+    if let Projection::Orthographic { height } = camera.projection {
+        c.positive(&camera.id.0, "the frame height", height.0, false);
+    }
+    c.positive("#look", "the lens", scene.look.lens.0, false);
     for k in &scene.constraints {
         let (at, ids): (&NodeId, Vec<&NodeId>) = match k {
             Constraint::Near { a, b, .. } | Constraint::Clearance { a, b, .. } => (a, vec![a, b]),

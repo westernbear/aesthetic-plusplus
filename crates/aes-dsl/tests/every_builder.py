@@ -37,7 +37,7 @@ grp = ae.at(ae.geo.group(
     ae.geo.sphere("b", cm(1), material=ae.mat.ceramic("#ffffff")),
     material=ae.mat.metal("#888888"),
 ), (m(0.5), cm(10), cm(0)), (deg(0), rad(0.3), deg(0)))
-cam = ae.cam.shot("cam", target=base, azimuth=deg(10), elevation=deg(5), distance=m(1))
+cam = ae.cam.shot("cam", target=base, azimuth=deg(10), elevation=deg(5), distance=m(1), ortho_height=cm(60))
 title = ae.text.overlay("title", "Hello\nWorld", slot="top_center", align="center", color="#000000")
 title = title.replace(color=ae.color.display("#111111"))
 drop = ae.motion.cue("drop", at=s(1.5))

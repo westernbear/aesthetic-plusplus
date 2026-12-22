@@ -19,12 +19,13 @@ struct Texture { offset: u32, w: u32, h: u32, scale: f32, uv: u32, channel: u32,
 // Area: a = center, b and c = the full edges, d = normal (w = area), a.w = 0.
 // Sun: a.w = 1, d = toward the sun (w = cosine of the half angle).
 struct Light { a: vec4f, b: vec4f, c: vec4f, d: vec4f, radiance: vec4f }
+// w: the aperture's radius, half the frame's width, half its height, the distance in focus.
 struct Camera { eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f }
 struct Params {
     cam: array<Camera, 2>,
     size: vec2u, pass_: u32, seed: u32,
-    tan: vec2f, aperture: f32, focus: f32,
-    env_size: vec2u, env_rotation: f32, env_visible: u32,
+    orthographic: u32,
+    @align(16) env_size: vec2u, env_rotation: f32, env_visible: u32,
     // instances, lights, bounces, 1 when the environment gives light
     counts: vec4u,
 }
@@ -705,10 +706,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let fwd = normalize(mix(c0.fwd.xyz, c1.fwd.xyz, tau));
     var o = mix(c0.eye.xyz, c1.eye.xyz, tau);
     let px = (vec2f(gid.xy) + vec2f(rand(), rand())) / vec2f(size);
-    var d = normalize(fwd + right * (2.0 * px.x - 1.0) * params.tan.x + up * (1.0 - 2.0 * px.y) * params.tan.y);
-    if params.aperture > 0.0 {
-        let focus = o + d * (params.focus / dot(d, fwd));
-        let r = params.aperture * sqrt(rand());
+    let across = right * (2.0 * px.x - 1.0) * mix(c0.right.w, c1.right.w, tau)
+        + up * (1.0 - 2.0 * px.y) * mix(c0.up.w, c1.up.w, tau);
+    let aperture = mix(c0.eye.w, c1.eye.w, tau);
+    var d = fwd;
+    if params.orthographic == 1u {
+        o += across;
+    } else {
+        d = normalize(fwd + across);
+    }
+    if aperture > 0.0 {
+        let focus = o + d * (mix(c0.fwd.w, c1.fwd.w, tau) / dot(d, fwd));
+        let r = aperture * sqrt(rand());
         let phi = 2.0 * PI * rand();
         o += (right * cos(phi) + up * sin(phi)) * r;
         d = normalize(focus - o);

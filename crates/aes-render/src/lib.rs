@@ -17,7 +17,7 @@ pub use trace::production;
 
 use aes_assets::Registry;
 use aes_geom::{add, scale, sub};
-use aes_ir::{NodeId, NodeKind, Sky};
+use aes_ir::{Length, NodeId, NodeKind, Projection, Sky};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
@@ -181,11 +181,7 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
     if lo[0] > hi[0] {
         (lo, hi) = ([-0.5; 3], [0.5; 3]);
     }
-    let aspect = f64::from(size[0]) / f64::from(size[1]);
-    let uniform = match view {
-        View::Camera => perspective(&frame.camera, aspect),
-        _ => orthographic(view, lo, hi, aspect),
-    };
+    let camera = if view == View::Camera { frame.camera } else { along(view, lo, hi, size) };
     let env = &scene.scene.look.environment;
     let background = match env.sky {
         _ if !env.visible => [0.0; 4],
@@ -196,7 +192,7 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
         // ponytail: an HDRI reads as 18 % gray here; production samples it.
         Sky::Hdri { .. } => [0.18, 0.18, 0.18, 1.0],
     };
-    render(gpu, &vertices, &uniform, background, size, legend)
+    render(gpu, &vertices, &uniform(&camera, size), background, size, legend)
 }
 
 /// `drafts` are this wide, at the output's aspect.
@@ -241,46 +237,40 @@ pub fn png(image: &Image) -> Vec<u8> {
     bytes
 }
 
-/// The scene camera: `CameraPose::project`'s mapping, depth from 1 cm to 10 km.
-fn perspective(camera: &CameraPose, aspect: f64) -> Uniform {
+/// `CameraPose::project`'s mapping, depth from 1 cm to 10 km.
+fn uniform(camera: &CameraPose, size: [u32; 2]) -> Uniform {
     let (r, u, f) = camera.basis();
-    let tan_h = aes_ir::SENSOR / (2.0 * camera.lens);
-    let tan_v = tan_h / aspect;
+    let [half_w, half_h] = camera.half(size);
     let (near, far) = (0.01, 10_000.0);
-    let (a, b) = (far / (far - near), -near * far / (far - near));
     let e = camera.eye;
     let row = |v: [f64; 3], k: f64, c: f64| [v[0] * k, v[1] * k, v[2] * k, -aes_geom::dot(v, e) * k + c];
-    let rows = [row(r, 1.0 / tan_h, 0.0), row(u, 1.0 / tan_v, 0.0), row(f, a, b), row(f, 1.0, 0.0)];
+    let perspective = camera.projection == Projection::Perspective;
+    let [depth, w] = if perspective {
+        [row(f, far / (far - near), -near * far / (far - near)), row(f, 1.0, 0.0)]
+    } else {
+        [row(f, 1.0 / (far - near), -near / (far - near)), [0.0, 0.0, 0.0, 1.0]]
+    };
     Uniform {
-        clip: columns(rows),
+        clip: columns([row(r, 1.0 / half_w, 0.0), row(u, 1.0 / half_h, 0.0), depth, w]),
         eye: [e[0], e[1], e[2], 1.0].map(|c| c as f32),
-        forward: [f[0], f[1], f[2], 1.0].map(|c| c as f32),
+        forward: [f[0], f[1], f[2], f64::from(u8::from(perspective))].map(|c| c as f32),
     }
 }
 
 /// A view along an axis that fits the box `lo`..`hi` with `MARGIN`.
-fn orthographic(view: View, lo: [f64; 3], hi: [f64; 3], aspect: f64) -> Uniform {
-    let (f, u): ([f64; 3], [f64; 3]) = match view {
-        View::Front => ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
-        View::Side => ([-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
-        View::Top => ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
-        View::Camera => unreachable!("perspective"),
+fn along(view: View, lo: [f64; 3], hi: [f64; 3], size: [u32; 2]) -> CameraPose {
+    // Toward the eye, then which box axis is the frame's height and which its width.
+    let (back, up, side) = match view {
+        View::Front => ([0.0, 0.0, 1.0], 1, 0),
+        View::Side => ([1.0, 0.0, 0.0], 1, 2),
+        View::Top => ([0.0, 1.0, 0.0], 2, 0),
+        View::Camera => unreachable!("the scene's own"),
     };
-    let r = aes_geom::cross(f, u);
-    let center = scale(add(lo, hi), 0.5);
-    let half = scale(sub(hi, lo), 0.5);
-    let extent = |axis: [f64; 3]| (0..3).map(|k| (half[k] * axis[k]).abs()).sum::<f64>();
-    let half_h = (extent(u).max(extent(r) / aspect) * MARGIN).max(1e-3);
-    let half_w = half_h * aspect;
-    let depth = extent(f) + 1.0;
-    let eye = sub(center, scale(f, depth));
-    let row = |v: [f64; 3], k: f64, c: f64| [v[0] * k, v[1] * k, v[2] * k, -aes_geom::dot(v, eye) * k + c];
-    let rows = [row(r, 1.0 / half_w, 0.0), row(u, 1.0 / half_h, 0.0), row(f, 0.5 / depth, 0.0), [0.0, 0.0, 0.0, 1.0]];
-    Uniform {
-        clip: columns(rows),
-        eye: [eye[0], eye[1], eye[2], 1.0].map(|c| c as f32),
-        forward: [f[0], f[1], f[2], 0.0].map(|c| c as f32),
-    }
+    let extent = sub(hi, lo);
+    let height = (extent[up].max(extent[side] * f64::from(size[1]) / f64::from(size[0])) * MARGIN).max(2e-3);
+    let target = scale(add(lo, hi), 0.5);
+    let eye = add(target, scale(back, aes_geom::dot(extent, back) / 2.0 + 1.0));
+    CameraPose { eye, target, projection: Projection::Orthographic { height: Length(height) }, lens: 0.05, fstop: None }
 }
 
 fn columns(rows: [[f64; 4]; 4]) -> [[f32; 4]; 4] {

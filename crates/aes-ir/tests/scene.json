@@ -1,6 +1,6 @@
 {
   "ir": 2, "id": "shot", "nodes": [],
-  "camera": {"id": "cam", "target": "hero", "azimuth": null, "elevation": null, "distance": null},
+  "camera": {"id": "cam", "target": "hero", "azimuth": null, "elevation": null, "distance": null, "projection": {"kind": "perspective"}},
   "constraints": [], "motion": null, "overlays": [], "markers": [],
   "look": {
     "lens": 0.085, "fstop": null, "motion": {"kind": "spring", "period": 0.5, "damping": 0.7},

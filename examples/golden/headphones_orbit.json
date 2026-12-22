@@ -4,6 +4,9 @@
   "distance": null,
   "elevation": 0.20943951023931956,
   "id": "cam",
+  "projection": {
+   "kind": "perspective"
+  },
   "target": "headphones"
  },
  "constraints": [

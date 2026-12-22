@@ -201,3 +201,21 @@ fn outputs_beyond_what_the_engine_renders_are_refused() {
     long.output.duration = Some(aes_ir::Duration(3600.0));
     assert_eq!(codes(&run(&long).1), ["SLV007"]);
 }
+
+#[test]
+fn an_orthographic_frame_is_as_tall_as_it_says_from_any_distance() {
+    let shot = |distance: u32, height: u32| {
+        let camera = format!(
+            "camera=ae.cam.shot(\"cam\", target=ped, azimuth=deg(0), elevation=deg(0), distance=cm({distance}), ortho_height=cm({height}))"
+        );
+        run(&compile(PEDESTAL, &format!("nodes=[ped, box], {camera}")))
+    };
+    for distance in [100, 500] {
+        let camera = shot(distance, 40).0.unwrap().rest_camera;
+        assert_eq!(camera.fstop, None);
+        let [x, y, z] = camera.target;
+        let ([across, down], _) = camera.project([x + 0.1, y + 0.1, z + 0.3], [200, 100]).unwrap();
+        assert!((across - 0.625).abs() < 1e-9 && (down - 0.25).abs() < 1e-9, "from {distance} cm: {across}, {down}");
+    }
+    assert_eq!(codes(&shot(100, 0).1), ["SLV006"]);
+}

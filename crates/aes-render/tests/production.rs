@@ -248,3 +248,28 @@ fn a_normal_map_on_uvs_leans_right_with_red_and_up_with_green() {
         );
     }
 }
+
+#[test]
+fn an_orthographic_box_is_half_its_frame_from_any_distance_in_both_renderers() {
+    let gpu = Gpu::new().unwrap();
+    let node = r#"ball = ae.geo.round_box("ball", (cm(20), cm(20), cm(20)), fillet=cm(0))"#;
+    for distance in [60, 300] {
+        let extra = look(r##"ae.light.flat("#ffffff")"##);
+        let mut scene = resolve(node, &extra).scene;
+        scene.camera.azimuth = Some(aes_ir::Angle(0.0));
+        scene.camera.elevation = Some(aes_ir::Angle(0.0));
+        scene.camera.distance = Some(aes_ir::Length(f64::from(distance) / 100.0));
+        scene.camera.projection = aes_ir::Projection::Orthographic { height: aes_ir::Length(0.4) };
+        let scene = aes_scene::resolve(&scene, &registry(), &mut vec![]).unwrap();
+        let traced = production(&gpu, &scene, &registry(), 0.0, 16).unwrap();
+        let size = [SIZE as u32; 2];
+        let drawn = aes_render::draft(&gpu, &scene, &scene.at(0.0), aes_render::View::Camera, size);
+        for (name, image) in [("traced", &traced), ("drafted", &drawn.color)] {
+            let on: Vec<usize> = (0..SIZE * SIZE).filter(|i| image.pixels[*i][3] > 0.5).collect();
+            let (x, y) = (on.iter().map(|i| i % SIZE), on.iter().map(|i| i / SIZE));
+            let bounds = [x.clone().min(), x.max(), y.clone().min(), y.max()].map(Option::unwrap);
+            let (lo, hi) = (SIZE / 4, SIZE * 3 / 4 - 1);
+            assert_eq!(bounds, [lo, hi, lo, hi], "{name} from {distance} cm");
+        }
+    }
+}

@@ -17,7 +17,7 @@ pub use motion::drive;
 
 use aes_assets::Registry;
 use aes_geom::{Shape, add, cross, dot, euler, mul, normalize, scale, sub};
-use aes_ir::{Diagnostic, Material, NodeId, RevealStyle, RevealUnit, Scene, Severity};
+use aes_ir::{Diagnostic, Material, NodeId, Projection, RevealStyle, RevealUnit, Scene, Severity};
 use aes_media::OverlayState;
 use motion::{Prop, Track, What};
 use refs::Kind;
@@ -34,8 +34,8 @@ aes_ir::codes! {
         "Drop or change one of the listed constraints.";
     DOUBLE_DRIVE = "SLV005" Error "Two clips drive the same property at the same time"
         "Put them in seq(...), or shift one with delay(...).";
-    NOT_POSITIVE = "SLV006" Error "A length of time, damping, bpm or fps is not above zero"
-        "Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm and fps must be positive; instants, delays and lags may be zero.";
+    NOT_POSITIVE = "SLV006" Error "A length of time, damping, bpm, fps, lens, camera distance or frame height is not above zero"
+        "Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm, fps, the lens, the camera distance and an orthographic height must be positive; instants, delays and lags may be zero.";
     OUT_OF_RANGE = "SLV007" Error "The output is larger, longer or faster than the engine renders"
         "Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes.";
 }
@@ -50,20 +50,23 @@ pub const MAX_DURATION: f64 = 600.0;
 pub struct CameraPose {
     pub eye: [f64; 3],
     pub target: [f64; 3],
+    pub projection: Projection,
     /// Focal length in meters, read against `aes_ir::SENSOR`.
     pub lens: f64,
-    /// Focus is at `target`.
+    /// Focus is at `target`; None is all in focus, as an orthographic view always is.
     pub fstop: Option<f64>,
 }
 
 impl CameraPose {
     /// The camera `distance` from `aim` at `azimuth` (about +Y, from +Z toward +X) and
-    /// `elevation`, with the scene's lens.
+    /// `elevation`, with the scene's projection and lens.
     pub fn orbit(aim: [f64; 3], azimuth: f64, elevation: f64, distance: f64, scene: &Scene) -> CameraPose {
         let (sa, ca) = azimuth.sin_cos();
         let (se, ce) = elevation.sin_cos();
         let eye = add(aim, scale([sa * ce, se, ca * ce], distance));
-        CameraPose { eye, target: aim, lens: scene.look.lens.0, fstop: scene.look.fstop }
+        let projection = scene.camera.projection;
+        let fstop = scene.look.fstop.filter(|_| projection == Projection::Perspective);
+        CameraPose { eye, target: aim, projection, lens: scene.look.lens.0, fstop }
     }
 
     pub fn forward(&self) -> [f64; 3] {
@@ -78,6 +81,19 @@ impl CameraPose {
         (r, cross(r, f), f)
     }
 
+    /// Half the width and height of a frame of `resolution`: in meters for an orthographic
+    /// view, per meter of depth for a perspective one.
+    pub fn half(&self, resolution: [u32; 2]) -> [f64; 2] {
+        let [w, h] = resolution.map(f64::from);
+        match self.projection {
+            Projection::Perspective => {
+                let tan = aes_ir::SENSOR / (2.0 * self.lens);
+                [tan, tan * h / w]
+            }
+            Projection::Orthographic { height } => [height.0 / 2.0 * w / h, height.0 / 2.0],
+        }
+    }
+
     /// Where `p` lands in a frame of `resolution`, in frame fractions (x right, y down), and
     /// its depth along the view; None behind the camera.
     pub fn project(&self, p: [f64; 3], resolution: [u32; 2]) -> Option<([f64; 2], f64)> {
@@ -87,9 +103,9 @@ impl CameraPose {
         if z <= 1e-6 {
             return None;
         }
-        let tan_h = aes_ir::SENSOR / (2.0 * self.lens);
-        let tan_v = tan_h * f64::from(resolution[1]) / f64::from(resolution[0]);
-        let (x, y) = (dot(d, r) / z / tan_h, dot(d, u) / z / tan_v);
+        let [w, h] = self.half(resolution);
+        let depth = if self.projection == Projection::Perspective { z } else { 1.0 };
+        let (x, y) = (dot(d, r) / depth / w, dot(d, u) / depth / h);
         Some(([(x + 1.0) / 2.0, (1.0 - y) / 2.0], z))
     }
 }

@@ -84,6 +84,16 @@ fn export_writes_every_triangle_with_its_materials_and_the_camera() {
     let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
     assert_eq!(json["cameras"][0]["type"], "perspective");
     assert!(json["extensionsUsed"].as_array().unwrap().iter().any(|e| e == "KHR_materials_transmission"));
+    let mut flat = scene;
+    flat.camera.projection = aes_ir::Projection::Orthographic { height: aes_ir::Length(0.5) };
+    std::fs::write(&path, aes_ir::canonical_json(&flat)).unwrap();
+    aes(&[Path::new("export"), &path, Path::new("--out"), &glb, Path::new("--assets"), &d.join("reg")]);
+    let bytes = std::fs::read(&glb).unwrap();
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + len]).unwrap();
+    let camera = &json["cameras"][0];
+    assert_eq!(camera["type"], "orthographic");
+    assert_eq!(camera["orthographic"]["ymag"], 0.25);
 }
 
 #[test]

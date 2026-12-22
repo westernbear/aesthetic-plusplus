@@ -6,7 +6,7 @@ use aes_geom::{add, conj, cross, dot, from_axes, length, mul, normalize, rotate,
 use aes_ir::{
     Angle, Camera, Clip, Curve, Diagnostic, Driver, Duration, Environment, FactorKey, Grade, IR_VERSION, Length, Light,
     LightKind, Look, Material, MeshKey, NEUTRAL_KELVIN, Node, NodeId, NodeKind, Output, Placement, PositionKey,
-    Provenance, Rgb, RotationKey, SENSOR, Scene, Sky, Tonemap,
+    Projection, Provenance, Rgb, RotationKey, SENSOR, Scene, Sky, Tonemap,
 };
 use gltf::animation::util::ReadOutputs;
 use gltf::animation::{Interpolation, Property};
@@ -531,6 +531,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         azimuth: Some(Angle(az)),
         elevation: Some(Angle(el)),
         distance: Some(Length(distance)),
+        projection: Projection::Perspective,
     };
 
     // Lights, around the aim point from the camera's rest direction.
