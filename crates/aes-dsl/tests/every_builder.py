@@ -65,6 +65,10 @@ scene = ae.scene(
         ae.motion.follow("fo", bottle, leader=grp),
         ae.motion.keys("ky", grp, position=[(s(0), (cm(0), cm(0), cm(0))), (s(1), (cm(1), cm(0), cm(0)))],
                        rotation=[(s(0), (deg(0), deg(0), deg(0)))], scale=[(s(0), 1.0)], opacity=[(s(1), 0.5)], curve="expo_out"),
+        ae.motion.camera_keys("ck", cam, aim=[(s(0), (cm(0), cm(0), cm(0)))], lens=[(s(0), mm(50))], fstop=[(s(0), 2.8)], height=[(s(0), cm(60)), (s(1), cm(50))], bezier=(0.4, 0.0, 0.2, 1.0)),
+        ae.motion.light_keys("lk", look.lights[-1], azimuth=[(s(0), deg(5))], elevation=[(s(0), deg(5))], exposure=[(s(0), 1.0)], kelvin=[(s(0), 5000.0)]),
+        ae.motion.material_keys("mk", grp, color=[(s(0), ae.color.linear("#ff8800"))], roughness=[(s(0), 0.5)], emission=[(s(0), 0.0)]),
+        ae.motion.sky_keys("sk", exposure=[(s(0), 0.0)], rotation=[(s(0), deg(0))], color=[(s(0), ae.color.linear("#202020"))]),
         ae.motion.scale("sc", base, start=0.5),
         ae.motion.dolly("dl", cam, by=cm(-10), driver=ae.motion.spring(s(0.5), 0.6)),
         ae.par(

@@ -591,7 +591,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         let at = |f: usize| Duration((f - a) as f64 * dt);
         let varies = |differ: &dyn Fn(&Pose, &Pose) -> bool| run.windows(2).any(|w| differ(&w[0], &w[1]));
         let position = if varies(&|p, q| length(sub(p.t, q.t)) > STILL) {
-            (a..=b).map(|f| PositionKey { t: at(f), value: sub(poses[f].t, r.t).map(Length) }).collect()
+            (a..=b).map(|f| PositionKey { t: at(f), value: sub(poses[f].t, r.t).map(Length), bezier: None }).collect()
         } else {
             vec![]
         };
@@ -602,14 +602,14 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
                     let e = to_euler(mul(conj(r.q), poses[f].q));
                     let e = last.map_or(e, |l| [0, 1, 2].map(|c| unwrap(l[c], e[c])));
                     last = Some(e);
-                    RotationKey { t: at(f), value: e.map(Angle) }
+                    RotationKey { t: at(f), value: e.map(Angle), bezier: None }
                 })
                 .collect()
         } else {
             vec![]
         };
         let scale = if varies(&|p, q| (p.k - q.k).abs() > STILL) {
-            (a..=b).map(|f| FactorKey { t: at(f), value: poses[f].k / r.k }).collect()
+            (a..=b).map(|f| FactorKey { t: at(f), value: poses[f].k / r.k, bezier: None }).collect()
         } else {
             vec![]
         };

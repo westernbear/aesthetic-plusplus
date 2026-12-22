@@ -273,3 +273,22 @@ fn an_orthographic_box_is_half_its_frame_from_any_distance_in_both_renderers() {
         }
     }
 }
+
+#[test]
+fn keyed_materials_and_sky_show_in_both_renderers() {
+    let gpu = Gpu::new().unwrap();
+    let motion = r##"ae.par(
+        ae.motion.material_keys("tint", ball, color=[(s(0), ae.color.linear("#ff0000")), (s(1), ae.color.linear("#00ff00"))]),
+        ae.motion.sky_keys("dawn", exposure=[(s(0), 0.0), (s(1), 1.0)]))"##;
+    let scene = resolve(BALL, &format!("{}, motion={motion}", look(r##"ae.light.flat("#ffffff")"##)));
+    let middle = SIZE * SIZE / 2 + SIZE / 2;
+    let rec709 = |p: [f32; 4]| Rgb([p[0], p[1], p[2]].map(f64::from)).to_rec709();
+    // The last frame's shutter opens before the last key, so look a little past it.
+    let [red, green] = [0.0, 1.1].map(|t| rec709(production(&gpu, &scene, &registry(), t, 32).unwrap().pixels[middle]));
+    assert!(red[0] > 5.0 * red[1] && green[1] > 5.0 * green[0], "{red:?} then {green:?}");
+    assert!((green[1] / red[0] - 2.0).abs() < 0.3, "one stop: {red:?} then {green:?}");
+    let size = [SIZE as u32; 2];
+    let drawn = aes_render::draft(&gpu, &scene, &scene.at(1.1), aes_render::View::Camera, size).color;
+    let drawn = rec709(drawn.pixels[middle]);
+    assert!(drawn[1] > 5.0 * drawn[0], "{drawn:?}");
+}

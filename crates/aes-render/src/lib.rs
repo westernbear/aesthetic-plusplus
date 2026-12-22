@@ -158,6 +158,7 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
         .collect();
     for (id, (pose, opacity)) in &frame.nodes {
         let shape = &scene.shapes[id];
+        let materials = scene.materials(frame, id);
         if *opacity < 0.5 || shape.mesh.triangles.is_empty() {
             continue;
         }
@@ -165,7 +166,7 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
         let n = legend.len() as u32;
         let m = &shape.mesh;
         for (tri, part) in m.triangles.iter().zip(&m.parts) {
-            let material = &shape.materials[*part as usize];
+            let material = &materials[*part as usize];
             let color = scale(material.base_color.0, material.base_weight).map(|c| c as f32);
             for &i in tri {
                 let p = pose.apply(m.positions[i as usize].map(f64::from));
@@ -182,7 +183,7 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
         (lo, hi) = ([-0.5; 3], [0.5; 3]);
     }
     let camera = if view == View::Camera { frame.camera } else { along(view, lo, hi, size) };
-    let env = &scene.scene.look.environment;
+    let env = &frame.environment;
     let background = match env.sky {
         _ if !env.visible => [0.0; 4],
         Sky::Flat { color } => {

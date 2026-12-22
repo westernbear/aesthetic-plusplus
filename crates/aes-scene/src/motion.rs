@@ -16,7 +16,24 @@ pub(crate) enum Prop {
     Orbit,
     Dolly,
     Reveal,
+    Aim,
+    Lens,
+    Fstop,
+    Height,
+    Azimuth,
+    Elevation,
+    Exposure,
+    Kelvin,
+    BaseColor,
+    Roughness,
+    Emission,
+    SkyExposure,
+    SkyRotation,
+    SkyColor,
 }
+
+/// The target of the sky's tracks, which no node can be named.
+pub(crate) const SKY: &str = "#sky";
 
 #[derive(Debug, Clone)]
 pub(crate) struct Track {
@@ -27,8 +44,61 @@ pub(crate) struct Track {
     pub what: What,
 }
 
-/// Times in seconds from the track start, each with its value.
-pub(crate) type Keyed = Vec<(f64, Vec<f64>)>;
+/// A value `t` seconds from the track's start.
+#[derive(Debug, Clone)]
+pub(crate) struct Key {
+    pub t: f64,
+    pub value: Vec<f64>,
+    pub bezier: Option<[f64; 4]>,
+}
+
+/// The properties a clip of keys drives, each with at least one key; none for other clips.
+pub(crate) fn keyed(clip: &Clip) -> Vec<(Prop, Vec<Key>)> {
+    macro_rules! keys {
+        ($list:expr, $v:ident => $value:expr) => {
+            $list
+                .iter()
+                .map(|k| {
+                    let $v = &k.value;
+                    Key { t: k.t.0, value: $value, bezier: k.bezier }
+                })
+                .collect()
+        };
+    }
+    let mut all: Vec<(Prop, Vec<Key>)> = match clip {
+        Clip::Keys { position, rotation, scale, opacity, .. } => vec![
+            (Prop::Position, keys!(position, v => v.map(|l| l.0).into())),
+            (Prop::Rotation, keys!(rotation, v => v.map(|a| a.0).into())),
+            (Prop::Scale, keys!(scale, v => vec![*v])),
+            (Prop::Opacity, keys!(opacity, v => vec![*v])),
+        ],
+        Clip::CameraKeys { aim, lens, fstop, height, .. } => vec![
+            (Prop::Aim, keys!(aim, v => v.map(|l| l.0).into())),
+            (Prop::Lens, keys!(lens, v => vec![v.0])),
+            (Prop::Fstop, keys!(fstop, v => vec![*v])),
+            (Prop::Height, keys!(height, v => vec![v.0])),
+        ],
+        Clip::LightKeys { azimuth, elevation, exposure, kelvin, .. } => vec![
+            (Prop::Azimuth, keys!(azimuth, v => vec![v.0])),
+            (Prop::Elevation, keys!(elevation, v => vec![v.0])),
+            (Prop::Exposure, keys!(exposure, v => vec![*v])),
+            (Prop::Kelvin, keys!(kelvin, v => vec![*v])),
+        ],
+        Clip::MaterialKeys { base_color, specular_roughness, emission_luminance, .. } => vec![
+            (Prop::BaseColor, keys!(base_color, v => v.0.into())),
+            (Prop::Roughness, keys!(specular_roughness, v => vec![*v])),
+            (Prop::Emission, keys!(emission_luminance, v => vec![*v])),
+        ],
+        Clip::SkyKeys { exposure, rotation, color, .. } => vec![
+            (Prop::SkyExposure, keys!(exposure, v => vec![*v])),
+            (Prop::SkyRotation, keys!(rotation, v => vec![v.0])),
+            (Prop::SkyColor, keys!(color, v => v.0.into())),
+        ],
+        _ => vec![],
+    };
+    all.retain(|(_, keys)| !keys.is_empty());
+    all
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum What {
@@ -38,10 +108,10 @@ pub(crate) enum What {
         to: Vec<f64>,
         driver: Driver,
     },
-    /// Keys at times from the clip's start; one track per keyed property.
+    /// One track per keyed property; `curve` eases into the keys without a bezier.
     Keys {
         prop: Prop,
-        keys: Keyed,
+        keys: Vec<Key>,
         curve: Curve,
     },
     Reveal {
@@ -76,14 +146,15 @@ impl Track {
                 from.iter().zip(to).map(|(a, b)| a + (b - a) * w).collect()
             }
             What::Keys { keys, curve, .. } => {
-                let i = keys.iter().rposition(|(k, _)| *k <= local);
+                let i = keys.iter().rposition(|k| k.t <= local);
                 match i {
-                    None => keys[0].1.clone(),
-                    Some(i) if i + 1 == keys.len() => keys[i].1.clone(),
+                    None => keys[0].value.clone(),
+                    Some(i) if i + 1 == keys.len() => keys[i].value.clone(),
                     Some(i) => {
-                        let ((t0, a), (t1, b)) = (&keys[i], &keys[i + 1]);
-                        let w = ease(*curve, (local - t0) / (t1 - t0));
-                        a.iter().zip(b).map(|(a, b)| a + (b - a) * w).collect()
+                        let (a, b) = (&keys[i], &keys[i + 1]);
+                        let u = (local - a.t) / (b.t - a.t);
+                        let w = b.bezier.map_or_else(|| ease(*curve, u), |z| bezier(z, u));
+                        a.value.iter().zip(&b.value).map(|(a, b)| a + (b - a) * w).collect()
                     }
                 }
             }
@@ -107,7 +178,7 @@ impl Track {
     pub fn first(&self) -> Vec<f64> {
         match &self.what {
             What::Lerp { from, .. } => from.clone(),
-            What::Keys { keys, .. } => keys[0].1.clone(),
+            What::Keys { keys, .. } => keys[0].value.clone(),
             What::Reveal { units, .. } => vec![0.0; *units],
             What::Follow { .. } => vec![],
         }
@@ -234,20 +305,11 @@ impl Scheduler<'_> {
                 self.tracks.push(Track { id, target: target.clone(), start: t0, end: t0, what });
                 return t0;
             }
-            Clip::Keys { id, target, curve, position, rotation, scale, opacity } => {
-                let lists: [(Prop, Keyed); 4] = [
-                    (Prop::Position, position.iter().map(|k| (k.t.0, k.value.map(|l| l.0).into())).collect()),
-                    (Prop::Rotation, rotation.iter().map(|k| (k.t.0, k.value.map(|a| a.0).into())).collect()),
-                    (Prop::Scale, scale.iter().map(|k| (k.t.0, vec![k.value])).collect()),
-                    (Prop::Opacity, opacity.iter().map(|k| (k.t.0, vec![k.value])).collect()),
-                ];
-                let last = lists.iter().flat_map(|(_, ks)| ks.last()).map(|(t, _)| *t).fold(0.0, f64::max);
-                for (prop, keys) in lists.into_iter().filter(|(_, ks)| !ks.is_empty()) {
-                    let what = What::Keys { prop, keys, curve: *curve };
-                    self.tracks.push(Track { id: id.clone(), target: target.clone(), start: t0, end: t0 + last, what });
-                }
-                return t0 + last;
-            }
+            Clip::Keys { target, curve, .. }
+            | Clip::CameraKeys { target, curve, .. }
+            | Clip::LightKeys { target, curve, .. }
+            | Clip::MaterialKeys { target, curve, .. } => return self.keys(clip, target.clone(), *curve, t0),
+            Clip::SkyKeys { curve, .. } => return self.keys(clip, NodeId(SKY.into()), *curve, t0),
         };
         let len = match &what {
             What::Lerp { driver, .. } => duration(driver),
@@ -257,6 +319,18 @@ impl Scheduler<'_> {
         let id = track_id(clip).expect("a track").clone();
         self.tracks.push(Track { id, target: target.clone(), start: t0, end: t0 + len, what });
         t0 + len
+    }
+
+    /// One track for each property `clip` keys, all lasting until its last key.
+    fn keys(&mut self, clip: &Clip, target: NodeId, curve: Curve, t0: f64) -> f64 {
+        let id = track_id(clip).expect("a track");
+        let props = keyed(clip);
+        let end = t0 + props.iter().flat_map(|(_, ks)| ks.last()).map(|k| k.t).fold(0.0, f64::max);
+        for (prop, keys) in props {
+            let what = What::Keys { prop, keys, curve };
+            self.tracks.push(Track { id: id.clone(), target: target.clone(), start: t0, end, what });
+        }
+        end
     }
 }
 
@@ -296,6 +370,18 @@ pub(crate) fn ease(curve: Curve, u: f64) -> f64 {
         Curve::ExpoOut if u >= 1.0 => 1.0,
         Curve::ExpoOut => 1.0 - 2f64.powf(-10.0 * u),
     }
+}
+
+/// CSS `cubic-bezier(x1, y1, x2, y2)`, x1 and x2 within 0 and 1, a fraction `u` of the way.
+fn bezier([x1, y1, x2, y2]: [f64; 4], u: f64) -> f64 {
+    let at = |a: f64, b: f64, s: f64| ((1.0 + 3.0 * (a - b)) * s + 3.0 * b - 6.0 * a) * s * s + 3.0 * a * s;
+    // x never falls as s grows, so halving finds the s where it reaches u.
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..52 {
+        let s = (lo + hi) / 2.0;
+        if at(x1, x2, s) < u { lo = s } else { hi = s }
+    }
+    at(y1, y2, hi)
 }
 
 /// Unit step response of a damped oscillator with undamped `period` and damping ratio `zeta`.
@@ -369,5 +455,16 @@ mod tests {
         {
             assert_eq!((ease(c, 0.0), ease(c, 1.0)), (0.0, 1.0), "{c:?}");
         }
+    }
+
+    #[test]
+    fn beziers_match_css() {
+        // CSS's named curves, at points solved apart from this code.
+        let (ease, ease_in, ease_in_out) = ([0.25, 0.1, 0.25, 1.0], [0.42, 0.0, 1.0, 1.0], [0.42, 0.0, 0.58, 1.0]);
+        for (z, u, want) in [(ease, 0.5, 0.802403), (ease_in, 0.5, 0.315357), (ease_in_out, 0.25, 0.129162)] {
+            assert!((bezier(z, u) - want).abs() < 1e-5, "{z:?} at {u}: {}", bezier(z, u));
+            assert!((bezier(z, 1.0) - 1.0).abs() < 1e-12);
+        }
+        assert!(bezier([0.34, 1.56, 0.64, 1.0], 0.6) > 1.0, "y may overshoot");
     }
 }

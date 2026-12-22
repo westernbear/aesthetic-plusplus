@@ -17,7 +17,10 @@ pub use motion::drive;
 
 use aes_assets::Registry;
 use aes_geom::{Shape, add, cross, dot, euler, mul, normalize, scale, sub};
-use aes_ir::{Diagnostic, Material, NodeId, Projection, RevealStyle, RevealUnit, Scene, Severity};
+use aes_ir::{
+    Angle, Diagnostic, Environment, Length, Light, Material, NodeId, Projection, RevealStyle, RevealUnit, Rgb, Scene,
+    Severity, Sky,
+};
 use aes_media::OverlayState;
 use motion::{Prop, Track, What};
 use refs::Kind;
@@ -27,7 +30,7 @@ aes_ir::codes! {
     UNKNOWN_REF = "SLV001" Error "Refers to an id that is not in the scene"
         "Use the id of an existing node, camera, overlay, clip or marker.";
     WRONG_KIND = "SLV002" Error "The id names the wrong kind of thing for this use"
-        "orbit and dolly take the camera, reveal takes an overlay, sync takes a cue, on_beat a beat grid; a CSG operand or void cutter is part of its result or host, so animate, frame or aim at that instead.";
+        "orbit, dolly and camera_keys take the camera, light_keys a light, reveal takes an overlay, sync takes a cue, on_beat a beat grid; a CSG operand or void cutter is part of its result or host, so animate, frame or aim at that instead.";
     NO_SURFACE = "SLV003" Error "place_on found no surface under this offset"
         "Keep the offset inside the support's face.";
     CONFLICT = "SLV004" Error "These constraints cannot all hold"
@@ -38,6 +41,10 @@ aes_ir::codes! {
         "Driver durations and spring periods, holds, stagger and reveal steps, the gaps between keyframes, the output duration, damping, bpm, fps, the lens, the camera distance and an orthographic height must be positive; instants, delays and lags may be zero.";
     OUT_OF_RANGE = "SLV007" Error "The output is larger, longer or faster than the engine renders"
         "Keep the resolution within 16–8192 px a side and 1:4–4:1, fps within 1–240, and the shot within 10 minutes.";
+    IDLE_KEYS = "SLV008" Error "Keys on something this camera or sky does not have"
+        "Key the height of an orthographic camera and the lens and f-stop of a perspective one; the color of a flat sky and the rotation of an HDRI.";
+    BAD_BEZIER = "SLV009" Error "A bezier that runs back in time"
+        "Keep x1 and x2 within 0 and 1, as CSS cubic-bezier does; y1 and y2 may overshoot.";
 }
 
 /// The output the engine renders: sides in pixels, aspect, fps and length in seconds.
@@ -118,6 +125,10 @@ pub struct Frame {
     pub nodes: BTreeMap<NodeId, (Transform, f64)>,
     pub camera: CameraPose,
     pub overlays: BTreeMap<NodeId, OverlayState>,
+    pub lights: Vec<Light>,
+    pub environment: Environment,
+    /// The nodes whose materials are keyed; `Resolved::materials` has everyone's.
+    materials: BTreeMap<NodeId, Vec<Material>>,
 }
 
 pub struct Resolved {
@@ -221,7 +232,14 @@ impl Resolved {
                 (o.id.clone(), state)
             })
             .collect();
-        Frame { t: 0.0, nodes, camera: self.rest_camera, overlays }
+        let look = &self.scene.look;
+        let (lights, environment) = (look.lights.clone(), look.environment.clone());
+        Frame { t: 0.0, nodes, camera: self.rest_camera, overlays, lights, environment, materials: BTreeMap::new() }
+    }
+
+    /// What a node is drawn with in `frame`, numbered as its shape's parts are.
+    pub fn materials<'a>(&'a self, frame: &'a Frame, id: &NodeId) -> &'a [Material] {
+        frame.materials.get(id).unwrap_or(&self.shapes[id].materials)
     }
 
     /// When `node` moves: from the start of the first track on it to the end of the last.
@@ -245,9 +263,61 @@ impl Resolved {
         let orbit = motion::value(&self.tracks, cam, Prop::Orbit, t).unwrap_or(vec![0.0, 0.0]);
         let dolly = motion::value(&self.tracks, cam, Prop::Dolly, t).map_or(0.0, |d| d[0]);
         let [az, el, dist] = self.pose.orbit;
-        let camera = CameraPose::orbit(self.pose.aim, az + orbit[0], el + orbit[1], dist + dolly, &self.scene);
+        let aim = motion::value(&self.tracks, cam, Prop::Aim, t).map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
+        let aim = add(self.pose.aim, aim);
+        let mut camera = CameraPose::orbit(aim, az + orbit[0], el + orbit[1], dist + dolly, &self.scene);
+        let number = |id: &NodeId, p| motion::value(&self.tracks, id, p, t).map(|v| v[0]);
+        camera.lens = number(cam, Prop::Lens).unwrap_or(camera.lens);
+        camera.fstop = number(cam, Prop::Fstop).or(camera.fstop);
+        if let Some(height) = number(cam, Prop::Height) {
+            camera.projection = Projection::Orthographic { height: Length(height) };
+        }
+        let mut lights = self.scene.look.lights.clone();
+        for l in &mut lights {
+            l.azimuth = number(&l.id, Prop::Azimuth).map_or(l.azimuth, Angle);
+            l.elevation = number(&l.id, Prop::Elevation).map_or(l.elevation, Angle);
+            l.exposure = number(&l.id, Prop::Exposure).unwrap_or(l.exposure);
+            l.kelvin = number(&l.id, Prop::Kelvin).unwrap_or(l.kelvin);
+        }
+        let mut environment = self.scene.look.environment.clone();
+        let sky = NodeId(motion::SKY.into());
+        environment.exposure = number(&sky, Prop::SkyExposure).unwrap_or(environment.exposure);
+        match &mut environment.sky {
+            Sky::Hdri { rotation, .. } => *rotation = number(&sky, Prop::SkyRotation).map_or(*rotation, Angle),
+            Sky::Flat { color } => {
+                *color =
+                    motion::value(&self.tracks, &sky, Prop::SkyColor, t).map_or(*color, |c| Rgb([c[0], c[1], c[2]]));
+            }
+        }
+        let materials =
+            self.rig.order.iter().filter_map(|id| Some((id.clone(), self.keyed_materials(id, t)?))).collect();
         let overlays = self.scene.overlays.iter().map(|o| (o.id.clone(), self.overlay(o, t))).collect();
-        Frame { t, nodes, camera, overlays }
+        Frame { t, nodes, camera, overlays, lights, environment, materials }
+    }
+
+    /// `id`'s materials with its keys on them, or its nearest container's; None without keys.
+    fn keyed_materials(&self, id: &NodeId, t: f64) -> Option<Vec<Material>> {
+        let nearest = |p| {
+            let mut at = Some(id);
+            while let Some(n) = at {
+                if let Some(v) = motion::value(&self.tracks, n, p, t) {
+                    return Some(v);
+                }
+                at = self.rig.container.get(n);
+            }
+            None
+        };
+        let [color, roughness, emission] = [Prop::BaseColor, Prop::Roughness, Prop::Emission].map(nearest);
+        if [&color, &roughness, &emission].iter().all(|v| v.is_none()) {
+            return None;
+        }
+        let mut materials = self.shapes[id].materials.clone();
+        for m in &mut materials {
+            m.base_color = color.as_ref().map_or(m.base_color, |c| Rgb([c[0], c[1], c[2]]));
+            m.specular_roughness = roughness.as_ref().map_or(m.specular_roughness, |v| v[0]);
+            m.emission_luminance = emission.as_ref().map_or(m.emission_luminance, |v| v[0]);
+        }
+        Some(materials)
     }
 
     fn overlay(&self, o: &aes_ir::TextOverlay, t: f64) -> OverlayState {

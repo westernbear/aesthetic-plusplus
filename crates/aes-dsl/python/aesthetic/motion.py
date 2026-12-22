@@ -2,8 +2,8 @@ from typing import Sequence
 
 from aesthetic import _ir
 from aesthetic._ir import (
-    Angle, Beat, Camera, Clip, Cue, Curve, Driver, Duration, Length, RevealStyle, RevealUnit,
-    TextOverlay,
+    Angle, Beat, Camera, Clip, Cue, Curve, Driver, Duration, Length, Light, RevealStyle, RevealUnit,
+    Rgb, TextOverlay,
 )
 from aesthetic.geo import Node
 from aesthetic.units import cm, deg, ms, s
@@ -140,11 +140,87 @@ def keys(
     scale: Sequence[tuple[Duration, float]] = (),
     opacity: Sequence[tuple[Duration, float]] = (),
     curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
 ) -> Clip:
+    """`bezier` eases into every key in place of `curve`: CSS `cubic-bezier(x1, y1, x2, y2)`."""
     return _ir.Keys(
         id=id, target=target.id, curve=curve,
-        position=tuple(_ir.PositionKey(t=t, value=v) for t, v in position),
-        rotation=tuple(_ir.RotationKey(t=t, value=v) for t, v in rotation),
-        scale=tuple(_ir.FactorKey(t=t, value=v) for t, v in scale),
-        opacity=tuple(_ir.FactorKey(t=t, value=v) for t, v in opacity),
+        position=tuple(_ir.PositionKey(t=t, value=v, bezier=bezier) for t, v in position),
+        rotation=tuple(_ir.RotationKey(t=t, value=v, bezier=bezier) for t, v in rotation),
+        scale=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in scale),
+        opacity=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in opacity),
+    )
+
+
+def camera_keys(
+    id: str,
+    target: Camera,
+    aim: Sequence[tuple[Duration, tuple[Length, Length, Length]]] = (),
+    lens: Sequence[tuple[Duration, Length]] = (),
+    fstop: Sequence[tuple[Duration, float]] = (),
+    height: Sequence[tuple[Duration, Length]] = (),
+    curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
+) -> Clip:
+    """`aim` shifts the camera from rest; `height` is an orthographic frame's."""
+    return _ir.CameraKeys(
+        id=id, target=target.id, curve=curve,
+        aim=tuple(_ir.PositionKey(t=t, value=v, bezier=bezier) for t, v in aim),
+        lens=tuple(_ir.LengthKey(t=t, value=v, bezier=bezier) for t, v in lens),
+        fstop=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in fstop),
+        height=tuple(_ir.LengthKey(t=t, value=v, bezier=bezier) for t, v in height),
+    )
+
+
+def light_keys(
+    id: str,
+    target: Light,
+    azimuth: Sequence[tuple[Duration, Angle]] = (),
+    elevation: Sequence[tuple[Duration, Angle]] = (),
+    exposure: Sequence[tuple[Duration, float]] = (),
+    kelvin: Sequence[tuple[Duration, float]] = (),
+    curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
+) -> Clip:
+    return _ir.LightKeys(
+        id=id, target=target.id, curve=curve,
+        azimuth=tuple(_ir.AngleKey(t=t, value=v, bezier=bezier) for t, v in azimuth),
+        elevation=tuple(_ir.AngleKey(t=t, value=v, bezier=bezier) for t, v in elevation),
+        exposure=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in exposure),
+        kelvin=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in kelvin),
+    )
+
+
+def material_keys(
+    id: str,
+    target: Node,
+    color: Sequence[tuple[Duration, Rgb]] = (),
+    roughness: Sequence[tuple[Duration, float]] = (),
+    emission: Sequence[tuple[Duration, float]] = (),
+    curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
+) -> Clip:
+    """On every material of a node or a group's members. Fade a node with `fade`."""
+    return _ir.MaterialKeys(
+        id=id, target=target.id, curve=curve,
+        base_color=tuple(_ir.ColorKey(t=t, value=v, bezier=bezier) for t, v in color),
+        specular_roughness=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in roughness),
+        emission_luminance=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in emission),
+    )
+
+
+def sky_keys(
+    id: str,
+    exposure: Sequence[tuple[Duration, float]] = (),
+    rotation: Sequence[tuple[Duration, Angle]] = (),
+    color: Sequence[tuple[Duration, Rgb]] = (),
+    curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
+) -> Clip:
+    """`rotation` turns an HDRI; `color` is a flat sky's."""
+    return _ir.SkyKeys(
+        id=id, curve=curve,
+        exposure=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in exposure),
+        rotation=tuple(_ir.AngleKey(t=t, value=v, bezier=bezier) for t, v in rotation),
+        color=tuple(_ir.ColorKey(t=t, value=v, bezier=bezier) for t, v in color),
     )

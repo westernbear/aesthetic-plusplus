@@ -145,7 +145,7 @@ pub fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u
             local.iter().map(|n| bvh::Node { first: n.first + if n.count == 0 { root } else { first_tri }, ..*n }),
         );
         let materials: Vec<u32> =
-            shape.materials.iter().map(|mat| table.material(mat, assets)).collect::<Result<_, _>>()?;
+            scene.materials(&mid, id).iter().map(|mat| table.material(mat, assets)).collect::<Result<_, _>>()?;
         tris.extend(order.iter().map(|&i| {
             let [a, b, c] = m.triangles[i as usize].map(|v| v + first_vert);
             [a, b, c, materials[m.parts[i as usize] as usize]]
@@ -164,7 +164,7 @@ pub fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u
         });
     }
     let lights = lights(scene, &mid);
-    let environment = &scene.scene.look.environment;
+    let environment = &mid.environment;
     let gain = environment.exposure.exp2();
     let (env_size, mut env) = match &environment.sky {
         Sky::Hdri { key, .. } => {
@@ -372,9 +372,7 @@ fn lights(scene: &Resolved, frame: &Frame) -> Vec<Light> {
         let (lo, hi) = scene.shapes[id].bounds();
         if lo[0] > hi[0] { pose.apply([0.0; 3]) } else { pose.apply(scale(add(lo, hi), 0.5)) }
     };
-    scene
-        .scene
-        .look
+    frame
         .lights
         .iter()
         .map(|l| {

@@ -1,7 +1,10 @@
 //! What every id names, and the references and ranges `Scene::validate` leaves to resolve.
 
-use crate::{ASPECT, MAX_FPS, NOT_POSITIVE, OUT_OF_RANGE, SIDE, UNKNOWN_REF, WRONG_KIND};
-use aes_ir::{Clip, Constraint, Diagnostic, Driver, LightKind, Marker, NodeId, NodeKind, Placement, Projection, Scene};
+use crate::motion::{Prop, keyed};
+use crate::{ASPECT, BAD_BEZIER, IDLE_KEYS, MAX_FPS, NOT_POSITIVE, OUT_OF_RANGE, SIDE, UNKNOWN_REF, WRONG_KIND};
+use aes_ir::{
+    Clip, Constraint, Diagnostic, Driver, LightKind, Marker, NodeId, NodeKind, Placement, Projection, Scene, Sky,
+};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +92,11 @@ pub(crate) fn track_id(c: &Clip) -> Option<&NodeId> {
         | Clip::Dolly { id, .. }
         | Clip::Follow { id, .. }
         | Clip::Reveal { id, .. }
-        | Clip::Keys { id, .. } => Some(id),
+        | Clip::Keys { id, .. }
+        | Clip::CameraKeys { id, .. }
+        | Clip::LightKeys { id, .. }
+        | Clip::MaterialKeys { id, .. }
+        | Clip::SkyKeys { id, .. } => Some(id),
         _ => None,
     }
 }
@@ -226,24 +233,40 @@ pub(crate) fn check(scene: &Scene, kinds: &BTreeMap<NodeId, Kind>, out: &mut Vec
                 c.positive(&at, "the reveal step", every.0, false);
                 c.driver(&at, driver);
             }
-            Clip::Keys { id, target, position, rotation, scale, opacity, .. } => {
-                c.refer(id, target, &node);
-                let times: [Vec<f64>; 4] = [
-                    position.iter().map(|k| k.t.0).collect(),
-                    rotation.iter().map(|k| k.t.0).collect(),
-                    scale.iter().map(|k| k.t.0).collect(),
-                    opacity.iter().map(|k| k.t.0).collect(),
-                ];
-                for ts in times {
-                    if let Some(first) = ts.first() {
-                        c.positive(&at, "the first key's time", *first, true);
-                    }
-                    for w in ts.windows(2) {
-                        c.positive(&at, "the gap between keys", w[1] - w[0], false);
-                    }
+            Clip::Keys { id, target, .. } | Clip::MaterialKeys { id, target, .. } => c.refer(id, target, &node),
+            Clip::CameraKeys { id, target, .. } => c.refer(id, target, &[Kind::Camera]),
+            Clip::LightKeys { id, target, .. } => c.refer(id, target, &[Kind::Light]),
+            Clip::SkyKeys { .. } => {}
+            Clip::Seq { .. } | Clip::Par { .. } => {}
+        }
+        let flat = matches!(scene.look.environment.sky, Sky::Flat { .. });
+        let perspective = camera.projection == Projection::Perspective;
+        for (prop, keys) in keyed(k) {
+            let idle = match prop {
+                Prop::Height if perspective => Some("a perspective camera has no frame height"),
+                Prop::Lens | Prop::Fstop if !perspective => Some("an orthographic camera has no lens"),
+                Prop::SkyRotation if flat => Some("a flat sky looks the same from every side"),
+                Prop::SkyColor if !flat => Some("an HDRI has its own colors"),
+                _ => None,
+            };
+            if let Some(msg) = idle {
+                c.out.push(Diagnostic::new(&IDLE_KEYS, Some(at.clone()), msg));
+            }
+            c.positive(&at, "the first key's time", keys[0].t, true);
+            for w in keys.windows(2) {
+                c.positive(&at, "the gap between keys", w[1].t - w[0].t, false);
+            }
+            for key in &keys {
+                if matches!(prop, Prop::Lens | Prop::Fstop | Prop::Height | Prop::Kelvin) {
+                    c.positive(&at, "a key's value", key.value[0], false);
+                }
+                if let Some([x1, _, x2, _]) = key.bezier
+                    && ![x1, x2].iter().all(|x| (0.0..=1.0).contains(x))
+                {
+                    let msg = format!("the bezier into the key at {:.2} s has x1 {x1} and x2 {x2}", key.t);
+                    c.out.push(Diagnostic::new(&BAD_BEZIER, Some(at.clone()), msg));
                 }
             }
-            Clip::Seq { .. } | Clip::Par { .. } => {}
         }
     }
 }

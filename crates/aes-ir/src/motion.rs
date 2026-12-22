@@ -1,7 +1,7 @@
 //! The declarative motion tree. Every leaf compiles to a closed-form S(t);
 //! there are no frame callbacks.
 
-use crate::{Angle, Duration, Length, NodeId, dsl};
+use crate::{Angle, Duration, Length, NodeId, Rgb, dsl};
 
 #[dsl]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,12 +47,14 @@ pub enum RevealUnit {
     Char,
 }
 
-/// A translation offset from rest at `t`.
+/// A translation offset from rest at `t`. On every kind of key, `bezier` eases into it in
+/// place of the clip's curve: CSS `cubic-bezier(x1, y1, x2, y2)`.
 #[dsl]
 #[derive(Debug, Clone, PartialEq)]
 pub struct PositionKey {
     pub t: Duration,
     pub value: [Length; 3],
+    pub bezier: Option<[f64; 4]>,
 }
 
 /// A rotation offset from rest (XYZ Euler) at `t`.
@@ -61,21 +63,48 @@ pub struct PositionKey {
 pub struct RotationKey {
     pub t: Duration,
     pub value: [Angle; 3],
+    pub bezier: Option<[f64; 4]>,
 }
 
-/// A scale factor (1 = rest) or an opacity at `t`.
+/// A number without a unit at `t`.
 #[dsl]
 #[derive(Debug, Clone, PartialEq)]
 pub struct FactorKey {
     pub t: Duration,
     pub value: f64,
+    pub bezier: Option<[f64; 4]>,
+}
+
+#[dsl]
+#[derive(Debug, Clone, PartialEq)]
+pub struct LengthKey {
+    pub t: Duration,
+    pub value: Length,
+    pub bezier: Option<[f64; 4]>,
+}
+
+#[dsl]
+#[derive(Debug, Clone, PartialEq)]
+pub struct AngleKey {
+    pub t: Duration,
+    pub value: Angle,
+    pub bezier: Option<[f64; 4]>,
+}
+
+/// A color at `t`; between keys, linear light is mixed.
+#[dsl]
+#[derive(Debug, Clone, PartialEq)]
+pub struct ColorKey {
+    pub t: Duration,
+    pub value: Rgb,
+    pub bezier: Option<[f64; 4]>,
 }
 
 /// Motion tree. Arranging clips place their children in time. Tracks (the clips with an id)
-/// animate a `target`: a node, an overlay or the camera.
-/// - Positions, rotations and camera angles and distance are offsets from the rest pose,
-///   where the composition is solved; scale is a factor of rest size. Opacity and reveal
-///   progress are absolute, clamped to [0, 1].
+/// animate a `target`: a node, an overlay, the camera or a light; SkyKeys has the one sky.
+/// - Positions, rotations and camera angles, distance and aim are offsets from the rest pose,
+///   where the composition is solved; scale is a factor of rest size. Everything else replaces
+///   the value the scene states; opacity and reveal progress are clamped to [0, 1].
 /// - A property takes the value of the last track on it that has started, and before any
 ///   has, the first one's start value. Two tracks on one property may not run at once.
 /// - Sync, OnBeat and Follow take no time in their parent: Sync and OnBeat start their clip
@@ -127,6 +156,38 @@ pub enum Clip {
         scale: Vec<FactorKey>,
         opacity: Vec<FactorKey>,
     },
+    /// Keyframes, timed as in Keys, for what Orbit and Dolly leave of the camera. `aim` shifts
+    /// the camera with its aim point; `height` is an orthographic frame's.
+    CameraKeys {
+        id: NodeId,
+        target: NodeId,
+        curve: Curve,
+        aim: Vec<PositionKey>,
+        lens: Vec<LengthKey>,
+        fstop: Vec<FactorKey>,
+        height: Vec<LengthKey>,
+    },
+    LightKeys {
+        id: NodeId,
+        target: NodeId,
+        curve: Curve,
+        azimuth: Vec<AngleKey>,
+        elevation: Vec<AngleKey>,
+        exposure: Vec<FactorKey>,
+        kelvin: Vec<FactorKey>,
+    },
+    /// On every material a node is drawn with; a group's reach the members without keys of
+    /// their own on the same parameter.
+    MaterialKeys {
+        id: NodeId,
+        target: NodeId,
+        curve: Curve,
+        base_color: Vec<ColorKey>,
+        specular_roughness: Vec<FactorKey>,
+        emission_luminance: Vec<FactorKey>,
+    },
+    /// `rotation` turns an HDRI; `color` is a flat sky's.
+    SkyKeys { id: NodeId, curve: Curve, exposure: Vec<FactorKey>, rotation: Vec<AngleKey>, color: Vec<ColorKey> },
 }
 
 impl RevealUnit {
