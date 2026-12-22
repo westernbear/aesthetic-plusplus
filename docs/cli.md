@@ -36,6 +36,14 @@ pose into a folder and takes none of the options below but `--out`.
 Alpha is straight, not premultiplied. A frame depends only on the scene, its number, the size and
 `--spp`, so several processes may each render a range of the same scene into one folder.
 
+The default build leaves the noise of a low `--spp` in. To denoise traced frames, unpack
+[OpenImageDenoise 2.5](https://github.com/RenderKit/oidn/releases) and build with it; `aes` also
+needs its library at run time, on `LD_LIBRARY_PATH` (on Windows, its `bin` on `PATH`):
+
+```sh
+OIDN_DIR=/path/to/oidn cargo build --release -p aes --features aes-render/oidn
+```
+
 A file gets its name when it is whole; until then there is `.part` in it (`shot.part.mov`,
 `f_00000.png.part`). To cancel, kill the process: `.part` files are all it leaves.
 
