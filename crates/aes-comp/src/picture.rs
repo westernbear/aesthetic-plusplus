@@ -1,11 +1,12 @@
 //! Pixels to draw from: images, frames of clips, drawn layers.
 
+use std::f64::consts::PI;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use vello_cpu::color::PremulRgba8;
-use vello_cpu::kurbo::Point;
+use vello_cpu::color::{AlphaColor, PremulRgba8, Srgb};
+use vello_cpu::kurbo::{Affine, BezPath, Point, Rect, Shape};
 use vello_cpu::peniko::{ImageAlphaType, ImageQuality, ImageSampler};
-use vello_cpu::{Image, ImageSource, PixelMetadata, Pixmap};
+use vello_cpu::{Image, ImageSource, PixelMetadata, Pixmap, RenderContext, Resources};
 
 pub struct Picture {
     full: Arc<Pixmap>,
@@ -94,6 +95,58 @@ fn half(from: &Pixmap) -> Pixmap {
     out
 }
 
+/// `shape` filled with `color` and blurred by `deviation`, as far as it shows inside `clip`, and
+/// where that is. The blur is Chromium's: three box averages that come close to a bell curve but
+/// end sooner.
+pub fn blurred(shape: &BezPath, clip: Rect, color: AlphaColor<Srgb>, deviation: f64) -> Option<(Picture, Rect)> {
+    let window = ((deviation * 3.0 * (2.0 * PI).sqrt() / 4.0 + 0.5) as usize).max(1);
+    let reach = 1.5 * window as f64 + 1.0;
+    let r = shape.bounding_box().inflate(reach, reach).intersect(clip.inflate(reach, reach)).expand();
+    if r.area() <= 0.0 {
+        return None;
+    }
+    let (w, h) = (r.width() as u16, r.height() as u16);
+    let mut ctx = RenderContext::new(w, h);
+    ctx.set_transform(Affine::translate(-r.origin().to_vec2()));
+    ctx.set_paint(color);
+    ctx.fill_path(shape);
+    ctx.flush();
+    let mut out = Pixmap::new(w, h);
+    ctx.render(&mut out, &mut Resources::new());
+    let alpha: Vec<f32> = out.data().iter().map(|p| f32::from(p.a)).collect();
+    let alpha = averaged(&averaged(&alpha, w.into(), window), h.into(), window);
+    let full = color.to_rgba8();
+    for (pixel, a) in out.data_mut().iter_mut().zip(alpha) {
+        let [r, g, b] = [full.r, full.g, full.b].map(|c| (f32::from(c) * a / 255.0).round() as u8);
+        *pixel = PremulRgba8 { r, g, b, a: a.round() as u8 };
+    }
+    Some((Picture::new(out), r))
+}
+
+/// Rows of `across` values, each averaged three times over `window` neighbors; columns come out as
+/// rows. Two even windows lean to either side, and the third is one wider.
+fn averaged(values: &[f32], across: usize, window: usize) -> Vec<f32> {
+    let down = values.len() / across;
+    let mut out = vec![0.0; values.len()];
+    let mut sums = vec![0.0f64; across + 1];
+    for (y, row) in values.chunks(across).enumerate() {
+        let mut row = row.to_vec();
+        for (size, before) in [(window, window / 2), (window, (window - 1) / 2), (window | 1, window / 2)] {
+            for (x, v) in row.iter().enumerate() {
+                sums[x + 1] = sums[x] + f64::from(*v);
+            }
+            for (x, v) in row.iter_mut().enumerate() {
+                let (from, to) = (x.saturating_sub(before), (x + size - before).min(across));
+                *v = ((sums[to] - sums[from]) / size as f64) as f32;
+            }
+        }
+        for (x, v) in row.into_iter().enumerate() {
+            out[x * down + y] = v;
+        }
+    }
+    out
+}
+
 /// The color at a point, blended from the four pixels around it. Clear outside.
 pub fn sample(from: &Pixmap, at: Point) -> PremulRgba8 {
     let (x, y) = (at.x - 0.5, at.y - 0.5);
@@ -154,6 +207,21 @@ mod tests {
         let h = half(&p);
         assert_eq!((h.width(), h.height()), (1, 1));
         assert_eq!(h.sample(0, 0).to_u8_array(), [60, 60, 60, 255]);
+    }
+
+    #[test]
+    fn a_blur_spreads_evenly_and_loses_nothing() {
+        for window in [1, 2, 5, 6] {
+            let mut dot = vec![0.0; 21 * 3];
+            dot[21 + 10] = 1.0;
+            let out = averaged(&dot, 21, window);
+            let line: Vec<f32> = (0..21).map(|x| out[x * 3 + 1]).collect();
+            assert!((line.iter().sum::<f32>() - 1.0).abs() < 1e-5, "{window}: {line:?}");
+            assert!((0..10).all(|x| (line[x] - line[20 - x]).abs() < 1e-6), "{window}: {line:?}");
+            // Three windows reach this far from the dot.
+            let far = line.iter().rposition(|v| *v > 1e-6).unwrap() - 10;
+            assert_eq!(far, (2 * window + (window | 1) - 3) / 2, "{window}: {line:?}");
+        }
     }
 
     #[test]

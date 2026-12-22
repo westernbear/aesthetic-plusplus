@@ -1,6 +1,7 @@
 //! Every scene of `fixtures/comp` against what Chromium draws of it through Keepframe's page.
 
 use aes_comp::{Fonts, Pen, Reel, Scene, Stage};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -70,9 +71,17 @@ fn ours(stage: &Stage, frame: u32) -> Picture {
 }
 
 fn open(name: &str) -> Stage {
+    open_with(name, |_| ())
+}
+
+/// The scene after a change to its file.
+fn open_with(name: &str, change: impl FnOnce(&mut Value)) -> Stage {
+    let mut file = serde_json::from_str(&std::fs::read_to_string(dir(name).join("scene.json")).unwrap()).unwrap();
+    change(&mut file);
     let fonts = Fonts::open(&[dir("fonts"), dir("uploads")]).unwrap();
     let mut found = vec![];
-    Stage::open(read(name), &dir(name), fonts, &mut found).unwrap_or_else(|| panic!("{name}: {found:?}"))
+    let scene = Scene::from_value(file).unwrap();
+    Stage::open(scene, &dir(name), fonts, &mut found).unwrap_or_else(|| panic!("{name}: {found:?}"))
 }
 
 /// The pixels a box touches, within the frame: x0, y0, x1, y1.
@@ -187,6 +196,46 @@ fn text_effects_are_chromiums() {
     let (off, at) = worst("text_effects", &open("text_effects"), 21.0);
     println!("{at}: {off:.4}");
     assert!(off <= L1, "{at} is off by {off:.4}");
+}
+
+/// An average hides a small part, so each part of a text's looks is also taken away or changed.
+/// Where that shows, the picture has to get much farther from Chromium's.
+#[test]
+fn every_part_of_a_text_effect_counts() {
+    let effect = |n: usize, key: &str| format!("effects/{n}/{key}");
+    let changes: [(&str, &str, Value); 12] = [
+        ("stroke", "effects", json!([])),
+        ("stroke", &effect(0, "width"), json!(1.0)),
+        ("shadow", "effects", json!([])),
+        ("shadow", &effect(0, "blur"), json!(0.0)),
+        ("shadow", &effect(0, "dy"), json!(-5.0)),
+        ("glow", &effect(0, "opacity"), json!(0.0)),
+        ("glow", &effect(0, "blur"), json!(4.0)),
+        ("linear", "fill", Value::Null),
+        ("linear", "fill/angle", json!(10.0)),
+        ("radial", "fill", Value::Null),
+        ("radial", "shear_deg", json!(0.0)),
+        ("fade", "fade", Value::Null),
+    ];
+    let name = "text_effects";
+    let (theirs, whole) = (theirs(name, 0), ours(&open(name), 0));
+    for (id, part, value) in changes {
+        let changed = open_with(name, |file| {
+            let elements = file["elements"].as_array_mut().unwrap();
+            let e = elements.iter_mut().find(|e| e["id"] == id).unwrap();
+            *e["canonical"]["style"].pointer_mut(&format!("/{part}")).unwrap() = value.clone();
+        });
+        let changed = ours(&changed, 0);
+        let shows: Vec<usize> = (0..whole.rgb.len()).filter(|i| whole.rgb[*i] != changed.rgb[*i]).collect();
+        let off = |p: &Picture| {
+            let far =
+                |i: &usize| p.rgb[*i].iter().zip(theirs.rgb[*i]).map(|(a, b)| f64::from(a.abs_diff(b))).sum::<f64>();
+            shows.iter().map(far).sum::<f64>() / (shows.len() * 3) as f64 / 255.0
+        };
+        let (right, wrong) = (off(&whole), off(&changed));
+        println!("{id} {part} = {value}: {right:.4}, changed {wrong:.4}");
+        assert!(wrong > 2.5 * right, "{id} {part} = {value}: {right:.4}, changed {wrong:.4}");
+    }
 }
 
 #[test]

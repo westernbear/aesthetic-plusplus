@@ -124,7 +124,7 @@ pub(crate) fn keep(ctx: &mut RenderContext, mask: peniko::Gradient, r: Rect) {
     ctx.pop_layer();
 }
 
-fn show(ctx: &mut RenderContext, picture: &Picture, r: Rect) {
+pub(crate) fn show(ctx: &mut RenderContext, picture: &Picture, r: Rect) {
     let [a, b, c, d, _, _] = ctx.transform().as_coeffs();
     let (brush, [w, h]) = picture.brush([a.hypot(b) * r.width(), c.hypot(d) * r.height()], ImageQuality::Medium);
     ctx.set_paint(brush);

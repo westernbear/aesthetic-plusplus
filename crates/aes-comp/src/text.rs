@@ -2,15 +2,15 @@
 //! hinting, advances in fractions of a pixel, baselines on whole ones. The rules are those of
 //! Keepframe's `fonts/raster.py`, which its page follows too.
 
-use crate::draw::{color, ends, keep, paint};
+use crate::draw::{color, ends, keep, paint, show};
 use crate::fonts::{Face, Faces};
+use crate::picture::{Picture, blurred};
 use crate::scene::{Canonical, EffectKind, Font, TextStyle, rgba};
 use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag, shape};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::Size;
 use skrifa::{GlyphId, MetadataProvider};
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::filter_effects::{EdgeMode, Filter, FilterPrimitive};
 use vello_cpu::kurbo::{Affine, BezPath, Join, Point, Rect, Shape, Stroke};
 use vello_cpu::peniko;
 use vello_cpu::{PaintType, RenderContext};
@@ -39,6 +39,8 @@ struct Painted {
     width: f64,
     offset: (f64, f64),
     blur: f64,
+    /// It drawn, where it is blurred, and where that goes in the box.
+    blurred: Option<(Picture, Rect)>,
 }
 
 /// A CSS length as Blink lays it out: four decimals in the page, then 64ths of a pixel.
@@ -213,6 +215,7 @@ impl Text {
                 width: e.width.clamp(0.0, (side / 4.0).min(32.0)),
                 offset: (e.dx.clamp(-side.min(256.0), side.min(256.0)), e.dy.clamp(-side.min(256.0), side.min(256.0))),
                 blur: e.blur.clamp(0.0, side.min(128.0)),
+                blurred: None,
             })
             .collect();
         effects.sort_by_key(|e| e.kind == EffectKind::Stroke);
@@ -224,6 +227,10 @@ impl Text {
         let pad = reach.fold(0.0, f64::max).ceil();
         // Plain text in a font the page does not carry runs out of its box.
         let clip = (faces.named || c.style.is_some()).then(|| r.inflate(pad, pad));
+        for e in effects.iter_mut().filter(|e| e.kind != EffectKind::Stroke && e.blur > 0.0) {
+            let shape = Affine::translate(e.offset) * slant * glyphs.clone();
+            e.blurred = blurred(&shape, clip.unwrap_or(r), e.color.with_alpha(e.opacity as f32), e.blur / 2.0);
+        }
         let fade = style.fade.as_ref().map(|fade| {
             let mut stops: Vec<[f64; 2]> =
                 fade.stops.iter().map(|s| [s.offset, s.alpha].map(|v| v.clamp(0.0, 1.0))).collect();
@@ -254,13 +261,13 @@ impl Text {
         let clip = self.clip.map(|r| r.to_path(0.1));
         ctx.push_layer(clip.as_ref(), None, None, None, None);
         for e in &self.effects {
-            let stroke = e.kind == EffectKind::Stroke;
-            let deviation = (e.blur / 2.0) as f32;
-            let blur = (!stroke && deviation > 0.0)
-                .then(|| Filter::from_primitive(FilterPrimitive::gaussian_blur(deviation, EdgeMode::None)));
-            ctx.push_layer(None, None, Some(e.opacity as f32), None, blur);
+            if let Some((picture, r)) = &e.blurred {
+                show(ctx, picture, *r);
+                continue;
+            }
+            ctx.push_layer(None, None, Some(e.opacity as f32), None, None);
             ctx.set_paint(e.color);
-            if stroke {
+            if e.kind == EffectKind::Stroke {
                 ctx.set_transform(at * self.slant);
                 ctx.set_stroke(Stroke::new(2.0 * e.width).with_join(Join::Miter).with_miter_limit(4.0));
                 ctx.stroke_path(&self.glyphs);
