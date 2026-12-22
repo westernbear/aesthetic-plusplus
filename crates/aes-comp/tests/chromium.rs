@@ -183,6 +183,21 @@ fn sprites_move_as_in_chromium() {
     }
 }
 
+/// Half of an odd size is no whole pixel. Chromium's boxes do not tell where it draws then.
+#[test]
+fn a_box_of_an_odd_size_starts_where_chromium_draws_it() {
+    let stage = open("odd_sizes");
+    for (frame, boxes) in boxes("odd_sizes") {
+        let (a, b) = (ours(&stage, frame), theirs("odd_sizes", frame));
+        for e in &stage.scene().elements {
+            let area = area(a.size, boxes[&e.id], 2.0);
+            let off = l1(&a, &b, area);
+            let (_, apart) = alike(&ink(&a, area), &ink(&b, area));
+            assert!(off <= L1 && apart < 0.25, "frame {frame} {}: {off:.4}, {apart:.2} px apart", e.id);
+        }
+    }
+}
+
 #[test]
 fn letters_are_chromiums() {
     for name in ["text_latin", "text_turned", "text_hangul"] {
@@ -417,6 +432,17 @@ fn a_model_fits_a_box_of_any_shape_and_any_time() {
     let drawn = ours(&stage, 29);
     let shows = |y: usize| (0..320).any(|x| drawn.rgb[y * 320 + x] != drawn.rgb[0]);
     assert!(shows(90) && !shows(65) && !shows(115), "it is as high as its box");
+}
+
+/// glTF hides the backs of a material that is not `doubleSided`, and so does Three.js.
+#[test]
+fn a_model_of_one_side_is_gone_from_behind() {
+    let stage = open_with("model", |file| {
+        let tracks = &mut file["elements"][0]["tracks"];
+        (tracks["rx"], tracks["ry"]) = (json!({"keys": [{"t": 0, "v": 0}]}), json!({"keys": [{"t": 0, "v": 180}]}));
+    });
+    let drawn = ours(&stage, 0);
+    assert!(drawn.rgb.iter().all(|c| *c == drawn.rgb[0]));
 }
 
 #[test]

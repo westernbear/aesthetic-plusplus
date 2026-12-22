@@ -46,7 +46,7 @@ struct Painted {
 }
 
 /// A CSS length as Blink lays it out: four decimals in the page, then 64ths of a pixel.
-fn lu(v: f64) -> f64 {
+pub(crate) fn lu(v: f64) -> f64 {
     (round4(v) * 64.0).round_ties_even() / 64.0
 }
 

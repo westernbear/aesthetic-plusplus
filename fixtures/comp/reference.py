@@ -87,7 +87,7 @@ def assets(d):
     match d.name:
         case "bg_image":
             save("plate.png", patches(160, 90)[..., :3])
-        case "sprites" | "tilt":
+        case "sprites" | "tilt" | "odd_sizes":
             save("patch.png", patches(48, 32))
             if d.name == "sprites":
                 save("large.png", patches(480, 320))
@@ -104,6 +104,7 @@ def assets(d):
 LINEAR = {"kind": "linear", "angle": 100, "stops": stops((0.1, "#20e0ff"), (0.6, "#ffffff"), (0.9, "#ff40c0"))}
 RADIAL = {"kind": "radial", "center": [0.3, 0.6], "radius": 0.7, "stops": stops((0, "#ffffff"), (1, "#3050ff"))}
 DOWN = {"kind": "linear", "angle": 180, "stops": stops((0, "#ffffff"), (1, "#ffb000"))}
+ODD = {"family_guess": "Josefin Slab", "weight": 600, "size_px": 28, "source": "bundled"}
 patch, large = {"texture": "assets/patch.png"}, {"texture": "assets/large.png"}
 HANGUL = {"fallback": "Noto Sans KR Subset", "fallback_weight": 700, "fallback_scale": 1.08}
 STROKE = {"kind": "stroke", "color": "#ff3000", "width": 2}
@@ -135,6 +136,18 @@ SCENES = {
         el("right", 110, 80, tracks={"x": 240, "y": 90, "rx": [(0, -50), (29, 40)], "ry": 25, "rot": 15,
                                      "reveal": [(0, 0.5), (29, 1)]}, **patch),
     ], "#203040")),
+    # Half of an odd size is no whole pixel, and Chromium rounds where a box starts.
+    "odd_sizes": ([0, 29], scene("odd_sizes", [
+        el("still", 49, 33, tracks={"x": 40, "y": 30}, **patch),
+        el("part", 48.3, 32.6, tracks={"x": 110, "y": 30}, **patch),
+        el("grow", 49, 33, tracks={"x": 180, "y": 30, "sx": [(0, 0.7), (29, 1.3)], "sy": [(0, 0.7), (29, 1.3)]}, **patch),
+        el("spin", 49, 33, tracks={"x": 260, "y": 34, "rot": [(0, 10), (29, 70)]}, **patch),
+        el("corner", 49, 33, anchor=(0.25, 0.9), tracks={"x": 40.4, "y": 100.2}, **patch),
+        el("tilt", 71, 45, tracks={"x": 130, "y": 90, "ry": [(0, 20), (29, 50)]}, **patch),
+        el("text", 121, 35, "text", tracks={"x": 240, "y": 90}, text="Odd box", color="#000000", font=ODD, style={}),
+        el("turned", 121, 35, "text", tracks={"x": 80, "y": 145, "rot": [(0, 5), (29, -10)]}, text="Odd turn", color="#000000", font=ODD, style={}),
+        el("grown", 121, 35, "text", tracks={"x": 230, "y": 145, "sx": 1.2, "sy": 1.2}, text="Odd size", color="#000000", font=ODD, style={}),
+    ])),
     "text_latin": ([0], scene("text_latin", [
         text("thin", "Thin quick fox", 8, 4, 200, 34, weight=100),
         text("regular", "AVATAR Toffee", 8, 36, 220, 34, dx=2),

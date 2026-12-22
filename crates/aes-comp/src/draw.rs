@@ -313,13 +313,15 @@ impl Stage {
         let reveal = e.prop(Prop::Reveal, f).clamp(0.0, 1.0);
         let revealed = Rect { x1: r.x0 + r.width() * reveal, ..r }.to_path(0.1);
         ctx.push_layer((reveal < 1.0).then_some(&revealed), None, Some(opacity as f32), None, None);
+        // Chromium fits a picture to whole pixels.
+        let whole = r.with_size((r.width().round(), r.height().round()));
         match &self.looks[i] {
             Look::Nothing => {
                 if let Some(picture) = clips.0.get(&Some(i)) {
-                    show(ctx, picture, r);
+                    show(ctx, picture, whole);
                 }
             }
-            Look::Picture(p) => show(ctx, p, r),
+            Look::Picture(p) => show(ctx, p, whole),
             Look::Text(t) => t.draw(ctx, r.origin()),
             Look::Ui(ui) => ui.draw(ctx, r.origin(), f),
         }

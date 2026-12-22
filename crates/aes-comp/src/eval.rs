@@ -2,6 +2,7 @@
 //! `ir/gradient.py`, which its page follows.
 
 use crate::scene::{Background, Canonical, Element, Gradient, Kind, Prop, Rgb, Scene, Track};
+use crate::text::lu;
 use vello_cpu::kurbo::{Affine, Rect, Vec2};
 
 /// The stage's CSS perspective for a frame one pixel wide: a 50 mm lens on 36 mm film.
@@ -122,11 +123,22 @@ impl Element {
         self.visible[0] as f64 <= f && f <= self.visible[1] as f64
     }
 
-    /// CSS `translate(x, y) rotateX(rx) rotateY(ry) rotate(rot) skewX(skx) scale(sx, sy)`, seen
-    /// from in front of the middle of a frame of `size`.
+    /// Where it is drawn: half a pixel beside its `bbox` if a side is odd and centered. Chromium
+    /// rounds where a box starts before it moves it, but not in the box it reports.
     pub fn place(&self, f: f64, size: [u32; 2]) -> Place {
+        let c = &self.canonical;
+        let nudge = |side: f64, anchor: f64| {
+            let start = lu(-anchor * side);
+            (start + 0.5).floor() - start
+        };
+        self.place_at(f, size, [nudge(c.width, c.anchor[0]), nudge(c.height, c.anchor[1])])
+    }
+
+    /// CSS `translate(x, y) rotateX(rx) rotateY(ry) rotate(rot) skewX(skx) scale(sx, sy)`, seen
+    /// from in front of the middle of a frame of `size`, and moved by `nudge`.
+    fn place_at(&self, f: f64, size: [u32; 2], nudge: [f64; 2]) -> Place {
         let p = |prop| self.prop(prop, f);
-        let (x, y) = (p(Prop::X), p(Prop::Y));
+        let (x, y) = (p(Prop::X) + nudge[0], p(Prop::Y) + nudge[1]);
         let flat = Affine::rotate(p(Prop::Rot).to_radians())
             * Affine::skew(p(Prop::Skx).to_radians().tan(), 0.0)
             * Affine::scale_non_uniform(p(Prop::Sx), p(Prop::Sy));
@@ -151,7 +163,7 @@ impl Element {
 
     /// The smallest upright box around it: x0, y0, x1, y1.
     pub fn bbox(&self, f: f64, size: [u32; 2]) -> Option<[f64; 4]> {
-        self.place(f, size).homography().bbox(self.canonical.rect())
+        self.place_at(f, size, [0.0; 2]).homography().bbox(self.canonical.rect())
     }
 
     /// Each glyph's column in the box's pixels, and how far it has come in; empty without any or
