@@ -176,6 +176,28 @@ fn a_glb_brings_its_materials_uvs_and_images() {
     assert!(reg.image("quads#2").is_err());
 }
 
+#[test]
+fn check_accepts_an_image_inside_a_mesh_and_only_one_that_is_there() {
+    let golden = include_str!("../../../examples/golden/serum_reveal.json");
+    let mut scene = Scene::from_value(serde_json::from_str(golden).unwrap()).unwrap();
+    let mut reg = Registry::open(&temp("inside")).unwrap();
+    reg.ingest("quads", include_bytes!("../../../fixtures/meshes/quads.glb"), mesh_asset(&[])).unwrap();
+    let mut missing = |key: &str| {
+        scene.nodes[0].material = Some(Material {
+            textures: vec![Texture {
+                param: TexParam::BaseColor,
+                image: ImageKey(key.into()),
+                mapping: Mapping::Uv,
+                channel: Channel::R,
+            }],
+            ..Material::DEFAULT
+        });
+        reg.check(&scene).iter().any(|d| d.message.contains(key))
+    };
+    assert!(!missing("quads#1"));
+    assert!(missing("quads#2"));
+}
+
 fn image_asset() -> Asset {
     Asset { kind: Kind::Image, license: License::Owned, source: "test".into(), parts: vec![] }
 }

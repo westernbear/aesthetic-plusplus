@@ -238,7 +238,8 @@ impl Registry {
         let (Some(&(_, kind)), Some(key)) = (kinds.iter().find(|(d, _)| std::ptr::eq(*d, def)), v.as_str()) else {
             return;
         };
-        let found = self.entries.get(key).map(|e| e.asset.kind);
+        let inside = || (kind == Kind::Image && self.image(key).is_ok()).then_some(kind);
+        let found = self.entries.get(key).map(|e| e.asset.kind).or_else(inside);
         if found != Some(kind) {
             let msg = format!("the registry has no {} `{key}`", kind.noun());
             out.push(Diagnostic {
