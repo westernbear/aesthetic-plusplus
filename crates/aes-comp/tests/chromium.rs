@@ -198,43 +198,50 @@ fn text_effects_are_chromiums() {
     assert!(off <= L1, "{at} is off by {off:.4}");
 }
 
-/// An average hides a small part, so each part of a text's looks is also taken away or changed.
-/// Where that shows, the picture has to get much farther from Chromium's.
+/// An average hides a small part, so `change` takes one away or alters it. Where that shows, the
+/// picture has to get much farther from Chromium's.
+fn counts(name: &str, part: &str, change: impl FnOnce(&mut Value)) {
+    let (theirs, whole, changed) = (theirs(name, 0), ours(&open(name), 0), ours(&open_with(name, change), 0));
+    let shows: Vec<usize> = (0..whole.rgb.len()).filter(|i| whole.rgb[*i] != changed.rgb[*i]).collect();
+    let off = |p: &Picture| {
+        let far = |i: &usize| p.rgb[*i].iter().zip(theirs.rgb[*i]).map(|(a, b)| f64::from(a.abs_diff(b))).sum::<f64>();
+        shows.iter().map(far).sum::<f64>() / (shows.len() * 3) as f64 / 255.0
+    };
+    let (right, wrong) = (off(&whole), off(&changed));
+    println!("{part}: {right:.4}, changed {wrong:.4}");
+    assert!(wrong > 2.5 * right, "{part}: {right:.4}, changed {wrong:.4}");
+}
+
 #[test]
 fn every_part_of_a_text_effect_counts() {
-    let effect = |n: usize, key: &str| format!("effects/{n}/{key}");
-    let changes: [(&str, &str, Value); 12] = [
+    for (id, part, value) in [
         ("stroke", "effects", json!([])),
-        ("stroke", &effect(0, "width"), json!(1.0)),
+        ("stroke", "effects/0/width", json!(1.0)),
         ("shadow", "effects", json!([])),
-        ("shadow", &effect(0, "blur"), json!(0.0)),
-        ("shadow", &effect(0, "dy"), json!(-5.0)),
-        ("glow", &effect(0, "opacity"), json!(0.0)),
-        ("glow", &effect(0, "blur"), json!(4.0)),
+        ("shadow", "effects/0/blur", json!(0.0)),
+        ("shadow", "effects/0/dy", json!(-5.0)),
+        ("glow", "effects/0/opacity", json!(0.0)),
+        ("glow", "effects/0/blur", json!(4.0)),
         ("linear", "fill", Value::Null),
         ("linear", "fill/angle", json!(10.0)),
         ("radial", "fill", Value::Null),
         ("radial", "shear_deg", json!(0.0)),
         ("fade", "fade", Value::Null),
-    ];
-    let name = "text_effects";
-    let (theirs, whole) = (theirs(name, 0), ours(&open(name), 0));
-    for (id, part, value) in changes {
-        let changed = open_with(name, |file| {
+    ] {
+        counts("text_effects", &format!("{id} {part} = {value}"), |file| {
             let elements = file["elements"].as_array_mut().unwrap();
             let e = elements.iter_mut().find(|e| e["id"] == id).unwrap();
-            *e["canonical"]["style"].pointer_mut(&format!("/{part}")).unwrap() = value.clone();
+            *e["canonical"]["style"].pointer_mut(&format!("/{part}")).unwrap() = value;
         });
-        let changed = ours(&changed, 0);
-        let shows: Vec<usize> = (0..whole.rgb.len()).filter(|i| whole.rgb[*i] != changed.rgb[*i]).collect();
-        let off = |p: &Picture| {
-            let far =
-                |i: &usize| p.rgb[*i].iter().zip(theirs.rgb[*i]).map(|(a, b)| f64::from(a.abs_diff(b))).sum::<f64>();
-            shows.iter().map(far).sum::<f64>() / (shows.len() * 3) as f64 / 255.0
-        };
-        let (right, wrong) = (off(&whole), off(&changed));
-        println!("{id} {part} = {value}: {right:.4}, changed {wrong:.4}");
-        assert!(wrong > 2.5 * right, "{id} {part} = {value}: {right:.4}, changed {wrong:.4}");
+    }
+}
+
+#[test]
+fn every_part_of_an_interface_counts() {
+    for child in [2, 3] {
+        counts("ui", &format!("{child} with sharp corners"), |file| {
+            file["ui"]["components"][0]["children"][child]["props"]["radius"] = json!(0);
+        });
     }
 }
 
