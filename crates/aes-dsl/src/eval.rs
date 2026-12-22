@@ -920,10 +920,23 @@ impl<'a> Interp<'a> {
         }
     }
 
+    /// Python's `range`, built whole.
+    fn range(&mut self, start: i64, stop: i64, step: i64) -> R<Value<'a>> {
+        let [start, stop, by] = [start, stop, step].map(i128::from);
+        let count = match by {
+            0 => return Err(raise(Error::Value, "range() arg 3 must not be zero")),
+            1.. => (stop - start + by - 1) / by,
+            _ => (start - stop - by - 1) / -by,
+        };
+        let count = count.clamp(0, i128::from(MAX_SIZE) + 1);
+        self.grow(count as usize)?;
+        admit(Value::Tuple(seq((0..count).map(|i| Value::Int((start + i * by) as i64)).collect())))
+    }
+
     fn builtin(&mut self, b: Builtin, mut args: Vec<Value<'a>>, kws: Vec<(&'a str, Value<'a>)>) -> R<Value<'a>> {
         self.charge(text(&args))?;
-        if let (Builtin::Int, [("base", base)]) = (b, kws.as_slice()) {
-            args.push(base.clone());
+        if let (Builtin::Int, [("base", second)]) | (Builtin::Round, [("ndigits", second)]) = (b, kws.as_slice()) {
+            args.push(second.clone());
         } else if !kws.is_empty() {
             return Err(raise(Error::Type, format!("{b:?} takes no keyword arguments")));
         }
@@ -992,6 +1005,41 @@ impl<'a> Interp<'a> {
                     return Err(e);
                 }
                 admit(Value::List(seq(items)))?
+            }
+            (Builtin::Range, [Value::Int(stop)]) => self.range(0, *stop, 1)?,
+            (Builtin::Range, [Value::Int(start), Value::Int(stop)]) => self.range(*start, *stop, 1)?,
+            (Builtin::Range, [Value::Int(start), Value::Int(stop), Value::Int(step)]) => {
+                self.range(*start, *stop, *step)?
+            }
+            (Builtin::Min | Builtin::Max, [_, ..]) => {
+                let items = if let [x] = args.as_slice() { self.collect(x)? } else { args };
+                let wanted = if b == Builtin::Min { Ordering::Less } else { Ordering::Greater };
+                let mut best: Option<Value> = None;
+                for x in items {
+                    let better = match &best {
+                        None => true,
+                        Some(y) => {
+                            self.charge(x.shape().weight.min(y.shape().weight))?;
+                            order(&x, y)? == Some(wanted)
+                        }
+                    };
+                    if better {
+                        best = Some(x);
+                    }
+                }
+                best.ok_or_else(|| raise(Error::Value, "min() and max() need at least one value"))?
+            }
+            (Builtin::Abs, [Value::Int(i)]) => Value::Int(i.checked_abs().ok_or_else(overflow)?),
+            (Builtin::Abs, [Value::Float(f)]) => Value::Float(f.abs()),
+            (Builtin::Round, [Value::Float(f)]) => Value::Int(to_int(f.round_ties_even())?),
+            (Builtin::Round, [_, Value::Int(..0)]) => {
+                return Err(raise(Error::Value, "round() takes 0 digits or more"));
+            }
+            (Builtin::Round, [Value::Int(i)] | [Value::Int(i), Value::Int(_)]) => Value::Int(*i),
+            (Builtin::Round, [Value::Float(f), Value::Int(digits)]) => {
+                // The decimal nearest the exact value, as Python rounds; no float has more places.
+                let places = usize::try_from(*digits).unwrap_or(usize::MAX).min(1074);
+                Value::Float(format!("{f:.places$}").parse().expect("a formatted float parses"))
             }
             (Builtin::IsInstance, [x, classes]) => {
                 let classes = match classes {

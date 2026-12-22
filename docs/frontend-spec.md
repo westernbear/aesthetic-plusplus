@@ -436,11 +436,15 @@ doc table in `native.rs` says how each schema shape is read. Summary for the che
 | `all(it: Sequence[bool] \| generator) -> bool` | stops at the first false |
 | `tuple(it) -> tuple[T, ...]` | from any sequence or generator |
 | `sorted(it) -> list[T]` | ascending; comparable elements only; a stable sort |
+| `range(stop: int)`, `range(start: int, stop: int, step: int = 1) -> Sequence[int]` | built whole, so its length counts against the element budget |
+| `min(...) -> T`, `max(...) -> T` | of two or more values, or of one sequence or generator; the first of equals; no `key` or `default` |
+| `abs(x: int \| float) -> int \| float` | the type it is given |
+| `round(x: float) -> int`, `round(x: float, ndigits: int) -> float` | half to even, on the exact value; an `int` stays one; `ndigits` from 0 |
 | `isinstance(x, C) -> bool` | a class, or a `|`-free tuple of classes |
 | `ValueError`, `TypeError`, `KeyError`, `IndexError`, `ZeroDivisionError` | exception classes; `E(msg: str)` |
 | `str.startswith(prefix: str) -> bool`, `dict.items() -> Sequence[tuple[K, V]]` | the only methods |
 
-`print`, `range`, `zip`, `min`, `max`, `abs`, `round`, `sum` do not exist; a program that calls one
+`print`, `zip`, `enumerate`, `sum` do not exist; a program that calls one
 gets `DSL001` "unknown name".
 
 ## 10. Conformance
