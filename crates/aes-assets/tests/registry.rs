@@ -60,20 +60,12 @@ fn a_pinned_file_that_changed_does_not_load() {
 }
 
 #[test]
-fn a_part_list_that_does_not_match_the_mesh_is_refused() {
-    let mut mesh = TriMesh::default();
-    tri(&mut mesh, 0.0, 0.0);
-    let mut reg = Registry::open(&temp("count")).unwrap();
-    reg.ingest("thing", &write_glb(&mesh), mesh_asset(&["a", "b"])).unwrap();
-    assert!(reg.mesh("thing").is_err());
-}
-
-#[test]
 fn ofl_is_for_fonts_only() {
     let mut reg = Registry::open(&temp("ofl")).unwrap();
     let asset = Asset { license: License::Ofl { credit: "x".into() }, ..mesh_asset(&[]) };
-    assert!(reg.ingest("thing", b"x", asset).is_err());
-    assert!(reg.entries.is_empty());
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    assert!(reg.ingest("thing", &write_glb(&mesh), asset).is_err());
 }
 
 #[test]
@@ -184,12 +176,53 @@ fn a_glb_brings_its_materials_uvs_and_images() {
     assert!(reg.image("quads#2").is_err());
 }
 
-#[test]
-fn an_image_wider_than_the_engine_loads_is_refused_before_it_is_decoded() {
-    let mut reg = Registry::open(&temp("wide")).unwrap();
+fn image_asset() -> Asset {
+    Asset { kind: Kind::Image, license: License::Owned, source: "test".into(), parts: vec![] }
+}
+
+fn white(width: u32) -> Vec<u8> {
     let mut bytes = std::io::Cursor::new(vec![]);
-    image::RgbaImage::new(8193, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
-    let asset = Asset { kind: Kind::Image, license: License::Cc0, source: "test".into(), parts: vec![] };
-    reg.ingest("wide", bytes.get_ref(), asset).unwrap();
-    assert!(reg.image("wide").is_err());
+    image::RgbaImage::from_pixel(width, 1, image::Rgba([255; 4]))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+    bytes.into_inner()
+}
+
+#[test]
+fn what_the_engine_could_not_load_is_refused_at_ingest() {
+    let mut reg = Registry::open(&temp("broken")).unwrap();
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    let two_parts = (write_glb(&mesh), mesh_asset(&["a", "b"]));
+    let hdr = |header: &str| (header.as_bytes().to_vec(), Asset { kind: Kind::Hdri, ..image_asset() });
+    let cases = [
+        ("not an image", (b"junk".to_vec(), image_asset())),
+        ("too wide to load", (white(8193), image_asset())),
+        ("not a glTF", (b"junk".to_vec(), mesh_asset(&[]))),
+        ("parts it does not have", two_parts),
+        ("not a font", (b"junk".to_vec(), Asset { kind: Kind::Font, ..image_asset() })),
+        ("an HDRI without pixels", hdr("#?RADIANCE\n\n-Y 1 +X 1\n")),
+        ("an HDRI of 2^64 pixels", hdr("#?RADIANCE\n\n-Y 4294967296 +X 4294967296\n")),
+    ];
+    for (what, (bytes, asset)) in cases {
+        assert!(reg.ingest("x", &bytes, asset).is_err(), "{what}");
+    }
+    assert!(reg.entries.is_empty());
+    reg.ingest("x", &white(2), image_asset()).unwrap();
+}
+
+#[test]
+fn the_first_registry_with_a_key_wins_and_ingest_writes_only_there() {
+    let (project, shared) = (temp("project"), temp("shared"));
+    let mut both = Registry::open(&shared).unwrap();
+    both.ingest("logo", &white(1), image_asset()).unwrap();
+    both.ingest("sky", &white(2), image_asset()).unwrap();
+    Registry::open(&project).unwrap().ingest("logo", &white(3), image_asset()).unwrap();
+    let mut layered = Registry::layered(&[project.clone(), shared]).unwrap();
+    let width = |r: &Registry, key: &str| r.image(key).unwrap().width();
+    assert_eq!((width(&layered, "logo"), width(&layered, "sky")), (3, 2));
+    layered.ingest("icon", &white(4), image_asset()).unwrap();
+    assert_eq!(width(&layered, "icon"), 4);
+    let own: Vec<String> = Registry::open(&project).unwrap().entries.into_keys().collect();
+    assert_eq!(own, ["icon", "logo"]);
 }

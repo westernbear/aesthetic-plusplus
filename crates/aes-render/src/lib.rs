@@ -9,7 +9,6 @@
 
 mod bvh;
 mod grade;
-mod hdr;
 mod trace;
 
 pub use grade::{blackbody, grade};

@@ -59,6 +59,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "ureq",
 ]
 

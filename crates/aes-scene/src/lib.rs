@@ -242,6 +242,12 @@ impl Resolved {
         frame.materials.get(id).unwrap_or(&self.shapes[id].materials)
     }
 
+    /// The box around `node` in `frame`, in fractions of the frame from its top left corner:
+    /// x0, y0, x1, y1. None when any of it is behind the camera.
+    pub fn screen_box(&self, frame: &Frame, node: &NodeId) -> Option<[f64; 4]> {
+        self.rig.screen_box(node, &frame.nodes[node].0, &frame.camera, &self.scene)
+    }
+
     /// When `node` moves: from the start of the first track on it to the end of the last.
     pub fn motion(&self, node: &NodeId) -> Option<(f64, f64)> {
         let on = self.tracks.iter().filter(|k| &k.target == node);

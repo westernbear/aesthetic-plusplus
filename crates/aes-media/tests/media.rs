@@ -140,3 +140,23 @@ fn prores_holds_straight_alpha_and_h264_lies_over_black() {
         assert!(got.iter().zip(want).all(|(a, b): (&u8, i32)| (i32::from(*a) - b).abs() <= 3), "{name}: {got:?}");
     }
 }
+
+#[test]
+fn a_video_has_its_name_only_once_it_is_whole_and_ffmpegs_own_words_when_it_fails() {
+    let dir = std::env::temp_dir().join(format!("aes-media-whole-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("shot.mp4");
+    let gray = |size: [u32; 2]| Image { size, pixels: vec![[0.5, 0.5, 0.5, 1.0]; (size[0] * size[1]) as usize] };
+    let mut enc = Encoder::start(&path, Codec::H264, 30, [64, 48]).unwrap();
+    enc.push(&gray([64, 48])).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!path.exists());
+    enc.finish().unwrap();
+    assert!(path.exists());
+    // H.264 at 4:2:0 has no odd sizes; the frames fill the pipe after ffmpeg has quit.
+    let mut odd = Encoder::start(&dir.join("odd.mp4"), Codec::H264, 30, [321, 201]).unwrap();
+    let failed = (0..50).find_map(|_| odd.push(&gray([321, 201])).err()).expect("libx264 refuses odd sizes");
+    assert!(failed.to_string().contains("divisible"), "{failed}");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the whole video is left");
+    std::fs::remove_dir_all(dir).unwrap();
+}

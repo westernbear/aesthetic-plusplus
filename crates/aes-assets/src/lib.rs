@@ -15,6 +15,10 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+mod hdr;
+
+pub use hdr::Hdr;
+
 aes_ir::codes! {
     UNKNOWN_ASSET = "AST001" Error "No asset, HDRI, font or image of this kind has this key"
         "Use a key from the asset list.";
@@ -34,6 +38,8 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum License {
+    /// A file its owner brought, for their own scenes.
+    Owned,
     Cc0,
     CcBy {
         credit: String,
@@ -100,21 +106,34 @@ pub struct Imported {
     pub faces: Vec<u32>,
 }
 
-/// `registry.json` plus the files it names.
+/// `registry.json` plus the files it names, or several of them as one.
 pub struct Registry {
-    pub root: PathBuf,
+    /// Assets are ingested into the first.
+    roots: Vec<PathBuf>,
     pub entries: BTreeMap<String, Entry>,
 }
 
+/// A root without `registry.json` is an empty registry.
+fn listed(root: &Path) -> io::Result<BTreeMap<String, Entry>> {
+    match fs::read(root.join(REGISTRY)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+        Err(e) => Err(e),
+    }
+}
+
 impl Registry {
-    /// A root without `registry.json` is an empty registry.
     pub fn open(root: &Path) -> io::Result<Self> {
-        let entries = match fs::read(root.join(REGISTRY)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(invalid)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(e) => return Err(e),
-        };
-        Ok(Self { root: root.to_owned(), entries })
+        Self::layered(&[root.to_owned()])
+    }
+
+    /// Several registries read as one; the first that has a key wins.
+    pub fn layered(roots: &[PathBuf]) -> io::Result<Self> {
+        let mut entries = BTreeMap::new();
+        for root in roots.iter().rev() {
+            entries.extend(listed(root)?);
+        }
+        Ok(Self { roots: roots.to_vec(), entries })
     }
 
     /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.
@@ -126,11 +145,11 @@ impl Registry {
             }
             _ => self.file(key, Kind::Image)?,
         };
-        let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
-        let mut limits = image::Limits::default();
-        (limits.max_image_width, limits.max_image_height) = (Some(IMAGE_SIDE), Some(IMAGE_SIDE));
-        reader.limits(limits);
-        Ok(reader.decode().map_err(invalid)?.into_rgba32f())
+        Ok(decode(&bytes)?.into_rgba32f())
+    }
+
+    pub fn hdri(&self, key: &str) -> io::Result<Hdr> {
+        hdr::decode(&self.file(key, Kind::Hdri)?)
     }
 
     /// The pinned bytes of `key`, which must be an asset of `kind`. A hash mismatch is an
@@ -140,7 +159,8 @@ impl Registry {
             self.entries.get(key).filter(|e| e.asset.kind == kind).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotFound, format!("the registry has no {kind:?} `{key}`"))
             })?;
-        let bytes = fs::read(self.root.join(&entry.hash))?;
+        let paths: Vec<PathBuf> = self.roots.iter().map(|r| r.join(&entry.hash)).collect();
+        let bytes = fs::read(paths.iter().find(|p| p.exists()).unwrap_or(&paths[0]))?;
         let actual = blake3::hash(&bytes).to_hex();
         if actual.as_str() != entry.hash {
             return Err(invalid(format!("`{key}` is pinned to {} but its file hashes to {actual}", entry.hash)));
@@ -152,14 +172,7 @@ impl Registry {
     /// Components are connected through shared vertex positions and numbered by their lowest
     /// vertex index, so part numbers are stable.
     pub fn mesh(&self, key: &str) -> io::Result<Imported> {
-        let read = import(&self.file(key, Kind::Mesh)?, key)?;
-        let parts = self.entries[key].asset.parts.clone();
-        let found = read.mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
-        if !parts.is_empty() && parts.len() != found {
-            let msg = format!("`{key}` names {} parts but its mesh has {found} connected components", parts.len());
-            return Err(invalid(msg));
-        }
-        Ok(Imported { parts, ..read })
+        named(&self.file(key, Kind::Mesh)?, key, &self.entries[key].asset.parts)
     }
 
     /// Every registry key `scene` names exists as the right kind (`AST001`), and every part
@@ -236,21 +249,33 @@ impl Registry {
         }
     }
 
-    /// Stores `bytes` under their hash and records the entry. Library files must be CC0,
-    /// CC-BY or OFL, which `License` enforces.
+    /// Stores `bytes` under their hash and records the entry in the first root, once they
+    /// decode as the engine will read them.
     pub fn ingest(&mut self, key: &str, bytes: &[u8], asset: Asset) -> io::Result<()> {
         if matches!(asset.license, License::Ofl { .. }) && asset.kind != Kind::Font {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("`{key}`: OFL covers fonts only")));
         }
-        let hash = blake3::hash(bytes).to_hex().to_string();
-        fs::create_dir_all(&self.root)?;
-        fs::write(self.root.join(&hash), bytes)?;
-        let mut entries = self.entries.clone();
-        entries.insert(key.into(), Entry { hash, asset });
-        let tmp = self.root.join(format!("{REGISTRY}.tmp"));
-        fs::write(&tmp, serde_json::to_vec_pretty(&entries).map_err(invalid)?)?;
-        fs::rename(tmp, self.root.join(REGISTRY))?;
-        self.entries = entries;
+        match asset.kind {
+            Kind::Mesh => {
+                named(bytes, key, &asset.parts)?;
+                for n in 0..gltf::Gltf::from_slice(bytes).map_err(invalid)?.images().len() {
+                    decode(&embedded(bytes, n)?)?;
+                }
+            }
+            Kind::Hdri => _ = hdr::decode(bytes)?,
+            Kind::Font => _ = skrifa::FontRef::new(bytes).map_err(invalid)?,
+            Kind::Image => _ = decode(bytes)?,
+        }
+        let entry = Entry { hash: blake3::hash(bytes).to_hex().to_string(), asset };
+        let root = &self.roots[0];
+        fs::create_dir_all(root)?;
+        fs::write(root.join(&entry.hash), bytes)?;
+        let mut own = listed(root)?;
+        own.insert(key.into(), entry.clone());
+        let tmp = root.join(format!("{REGISTRY}.tmp"));
+        fs::write(&tmp, serde_json::to_vec_pretty(&own).map_err(invalid)?)?;
+        fs::rename(tmp, root.join(REGISTRY))?;
+        self.entries.insert(key.into(), entry);
         Ok(())
     }
 }
@@ -285,6 +310,26 @@ fn buffers(g: &gltf::Gltf) -> io::Result<Vec<Vec<u8>>> {
             gltf::buffer::Source::Uri(uri) => data_uri(uri),
         })
         .collect()
+}
+
+/// A mesh file with a name for each of its parts, or without names.
+fn named(bytes: &[u8], key: &str, parts: &[String]) -> io::Result<Imported> {
+    let read = import(bytes, key)?;
+    let found = read.mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
+    if !parts.is_empty() && parts.len() != found {
+        let msg = format!("`{key}` names {} parts but its mesh has {found} connected components", parts.len());
+        return Err(invalid(msg));
+    }
+    Ok(Imported { parts: parts.to_vec(), ..read })
+}
+
+/// A texture file's pixels.
+fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(IMAGE_SIDE), Some(IMAGE_SIDE));
+    reader.limits(limits);
+    reader.decode().map_err(invalid)
 }
 
 /// The file of image `n` in a glTF.

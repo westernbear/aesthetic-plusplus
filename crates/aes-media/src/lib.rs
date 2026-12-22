@@ -11,7 +11,7 @@ use parley::{
 };
 use skrifa::{FontRef, MetadataProvider, instance::LocationRef, instance::Size};
 use std::io::{self, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use vello_cpu::kurbo::{Affine, Rect};
@@ -220,13 +220,28 @@ pub enum Codec {
     ProRes4444,
     /// No alpha: what is transparent lies over black. `-c:v libx264 -pix_fmt yuv420p`
     H264,
+    /// The same on an NVIDIA GPU, where `nvenc` finds one. `-c:v h264_nvenc`
+    H264Nvenc,
 }
 
-/// Raw RGBA f32 frames on ffmpeg's stdin.
+/// Whether ffmpeg encodes H.264 on a GPU here, found by encoding one small frame.
+pub fn nvenc() -> bool {
+    Command::new("ffmpeg")
+        .args(["-loglevel", "quiet", "-f", "lavfi", "-i", "color=size=256x256", "-frames:v", "1"])
+        .args(["-c:v", "h264_nvenc", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// Raw RGBA f32 frames on ffmpeg's stdin. The video is `<name>.part.<extension>` until
+/// `finish`, so a file under its own name is whole.
 // ponytail: the ffmpeg CLI keeps codec licensing out of the binary; review it before shipping a product.
 pub struct Encoder {
     child: Child,
     codec: Codec,
+    path: PathBuf,
+    part: PathBuf,
 }
 
 impl Encoder {
@@ -234,7 +249,11 @@ impl Encoder {
         let codec_args: &[&str] = match codec {
             Codec::ProRes4444 => &["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"],
             Codec::H264 => &["-c:v", "libx264", "-pix_fmt", "yuv420p"],
+            // Without a bit rate of 0, NVENC holds 2 Mbit/s whatever the quality asked for.
+            Codec::H264Nvenc => &["-c:v", "h264_nvenc", "-pix_fmt", "yuv420p", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
         };
+        let extension = path.extension().unwrap_or_default().display();
+        let part = path.with_extension(format!("part.{extension}"));
         let child = Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-nostats", "-f", "rawvideo", "-pix_fmt", "gbrapf32le"])
             .args(["-s", &format!("{}x{}", size[0], size[1]), "-r", &fps.to_string(), "-i", "-"])
@@ -242,13 +261,13 @@ impl Encoder {
             .args(["-vf", "scale=out_color_matrix=bt709"])
             .args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
             .args(codec_args)
-            .arg(path)
+            .arg(&part)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| io::Error::new(e.kind(), format!("ffmpeg: {e}")))?;
-        Ok(Encoder { child, codec })
+        Ok(Encoder { child, codec, path: path.to_owned(), part })
     }
 
     pub fn push(&mut self, frame: &Image) -> io::Result<()> {
@@ -256,17 +275,24 @@ impl Encoder {
         let mut planes = Vec::with_capacity(frame.pixels.len() * 16);
         let pixels: Vec<[f32; 4]> = match self.codec {
             Codec::ProRes4444 => frame.pixels.iter().map(|p| straight(*p)).collect(),
-            Codec::H264 => frame.pixels.clone(),
+            Codec::H264 | Codec::H264Nvenc => frame.pixels.clone(),
         };
         for channel in [1, 2, 0, 3] {
             for p in &pixels {
                 planes.extend_from_slice(&p[channel].to_le_bytes());
             }
         }
-        self.child.stdin.as_mut().expect("stdin is piped until finish").write_all(&planes)
+        let sent = self.child.stdin.as_mut().expect("stdin is piped until the end").write_all(&planes);
+        // ffmpeg stops reading when it fails, and says why.
+        sent.or_else(|e| self.end().and(Err(e)))
     }
 
     pub fn finish(mut self) -> io::Result<()> {
+        self.end()?;
+        std::fs::rename(&self.part, &self.path)
+    }
+
+    fn end(&mut self) -> io::Result<()> {
         drop(self.child.stdin.take());
         let status = self.child.wait()?;
         if status.success() {
@@ -276,6 +302,7 @@ impl Encoder {
         if let Some(mut stderr) = self.child.stderr.take() {
             stderr.read_to_string(&mut err)?;
         }
+        let _ = std::fs::remove_file(&self.part);
         Err(io::Error::other(format!("ffmpeg {status}: {}", err.trim())))
     }
 }

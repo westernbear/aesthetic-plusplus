@@ -3,14 +3,14 @@
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
-use aes_assets::{Kind, Registry};
+use aes_assets::Registry;
 use aes_geom::{Transform, add, cross, length, normalize, scale, sub};
 use aes_ir::{LightKind, Mapping, Material, NodeId, Projection, Rgb, Sky, TexParam};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
 
-use crate::{Gpu, bvh, grade, hdr};
+use crate::{Gpu, bvh, grade};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -193,8 +193,7 @@ impl<'a> Tracer<'a> {
         }
         let (env_size, env) = match &scene.scene.look.environment.sky {
             Sky::Hdri { key, .. } => {
-                let bytes = assets.file(&key.0, Kind::Hdri).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
-                let image = hdr::decode(&bytes).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
+                let image = assets.hdri(&key.0).map_err(|e| format!("HDRI `{}`: {e}", key.0))?;
                 let (size, pixels) = shrink(image.size, image.pixels);
                 (size, pixels.iter().map(|p| Rgb::from_rec709(p.map(f64::from)).0).collect::<Vec<_>>())
             }
@@ -607,18 +606,14 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aes_assets::{Asset, Kind, License};
 
     #[test]
     fn textures_the_gpu_cannot_bind_are_an_error() {
         let dir = std::env::temp_dir().join(format!("aes-texels-{}", std::process::id()));
         let mut assets = Registry::open(&dir).unwrap();
         let png = crate::png(&Image { size: [2, 2], pixels: vec![[1.0; 4]; 4] });
-        let asset = aes_assets::Asset {
-            kind: Kind::Image,
-            license: aes_assets::License::Cc0,
-            source: "test".into(),
-            parts: vec![],
-        };
+        let asset = Asset { kind: Kind::Image, license: License::Cc0, source: "test".into(), parts: vec![] };
         assets.ingest("white", &png, asset).unwrap();
         for (room, loads) in [(3, false), (4, true)] {
             let mut table = Table { room, ..Default::default() };

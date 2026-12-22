@@ -15,7 +15,7 @@ fn bad(why: &str) -> io::Error {
 /// The largest image read: 16k by 8k.
 const MAX_PIXELS: usize = 16384 * 8192;
 
-pub fn decode(bytes: &[u8]) -> io::Result<Hdr> {
+pub(crate) fn decode(bytes: &[u8]) -> io::Result<Hdr> {
     let mut at = 0;
     let mut line = || -> io::Result<&[u8]> {
         let end = bytes[at..].iter().position(|b| *b == b'\n').ok_or_else(|| bad("header ends early"))?;
@@ -34,7 +34,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Hdr> {
         _ => return Err(bad("only -Y h +X w images")),
     };
     let (h, w) = (h.map_err(|_| bad("height"))?, w.map_err(|_| bad("width"))?);
-    if w == 0 || h == 0 || w * h > MAX_PIXELS {
+    if w == 0 || h == 0 || w.checked_mul(h).is_none_or(|n| n > MAX_PIXELS) {
         return Err(bad("size"));
     }
     let data = &bytes[at..];

@@ -13,7 +13,7 @@ fn registry() -> Registry {
     reg.ingest("Pretendard", &font, Asset { kind: Kind::Font, license: ofl, source: "fixture".into(), parts: vec![] })
         .unwrap();
     let hdri = Asset { kind: Kind::Hdri, license: License::Cc0, source: "test".into(), parts: vec![] };
-    reg.ingest("studio_small_09", b"#?RADIANCE\n", hdri).unwrap();
+    reg.ingest("studio_small_09", b"#?RADIANCE\n\n-Y 1 +X 1\n\x80\x80\x80\x80", hdri).unwrap();
     reg
 }
 
