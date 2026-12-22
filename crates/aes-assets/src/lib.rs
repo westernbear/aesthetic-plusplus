@@ -85,6 +85,9 @@ pub struct TriMesh {
     pub parts: Vec<u32>,
 }
 
+/// Most pixels a side of an image, 1 GiB once decoded.
+const IMAGE_SIDE: u32 = 8192;
+
 /// A registry mesh with its part names, in the order `mesh.parts` numbers them, and the
 /// materials its file gives it.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -115,6 +118,7 @@ impl Registry {
     }
 
     /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.
+    /// A side is at most `IMAGE_SIDE`: a small file may claim any size.
     pub fn image(&self, key: &str) -> io::Result<image::Rgba32FImage> {
         let bytes = match key.rsplit_once('#') {
             Some((mesh, n)) if !self.entries.contains_key(key) => {
@@ -122,7 +126,11 @@ impl Registry {
             }
             _ => self.file(key, Kind::Image)?,
         };
-        Ok(image::load_from_memory(&bytes).map_err(invalid)?.into_rgba32f())
+        let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        (limits.max_image_width, limits.max_image_height) = (Some(IMAGE_SIDE), Some(IMAGE_SIDE));
+        reader.limits(limits);
+        Ok(reader.decode().map_err(invalid)?.into_rgba32f())
     }
 
     /// The pinned bytes of `key`, which must be an asset of `kind`. A hash mismatch is an

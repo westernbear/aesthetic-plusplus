@@ -183,3 +183,13 @@ fn a_glb_brings_its_materials_uvs_and_images() {
     }
     assert!(reg.image("quads#2").is_err());
 }
+
+#[test]
+fn an_image_wider_than_the_engine_loads_is_refused_before_it_is_decoded() {
+    let mut reg = Registry::open(&temp("wide")).unwrap();
+    let mut bytes = std::io::Cursor::new(vec![]);
+    image::RgbaImage::new(8193, 1).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let asset = Asset { kind: Kind::Image, license: License::Cc0, source: "test".into(), parts: vec![] };
+    reg.ingest("wide", bytes.get_ref(), asset).unwrap();
+    assert!(reg.image("wide").is_err());
+}
