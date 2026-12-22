@@ -101,7 +101,8 @@ pub fn build(node: &Node, inherited: &Material, assets: &Registry, out: &mut Vec
 }
 
 enum Built {
-    /// Faces carry their material's index into the table as their one property.
+    /// Faces carry their material's index into the table, then their UV if they have one, as
+    /// properties.
     Solid(Manifold),
     Mesh(TriMesh),
     Nothing,
@@ -178,7 +179,7 @@ impl Builder<'_> {
                 }
             }
             NodeKind::Csg { op, operands } => self.csg(node, *op, operands, own, bevel)?,
-            NodeKind::Asset { key, height, parts, solidify } => {
+            NodeKind::Asset { key, height, parts, solidify, file_materials } => {
                 let imported = match self.assets.mesh(&key.0) {
                     Ok(i) => i,
                     Err(e) => return self.fail(&UNREADABLE, &node.id, format!("mesh `{}`: {e}", key.0)),
@@ -192,14 +193,15 @@ impl Builder<'_> {
                         mesh.positions.iter_mut().for_each(|p| *p = p.map(|c| c * k));
                     }
                 }
-                let slots: Vec<u32> = (0..mesh.parts.iter().max().map_or(0, |p| p + 1))
-                    .map(|c| {
-                        let name = imported.parts.get(c as usize);
-                        let m = parts.iter().find(|p| Some(&p.part) == name).map_or(own, |p| &p.material);
-                        self.slot(m) as u32
-                    })
-                    .collect();
-                mesh.parts.iter_mut().for_each(|p| *p = slots[*p as usize]);
+                let from_file = *file_materials && node.material.is_none();
+                let mut slots: HashMap<(u32, u32), u32> = HashMap::new();
+                for (part, face) in mesh.parts.iter_mut().zip(&imported.faces) {
+                    *part = *slots.entry((*part, *face)).or_insert_with(|| {
+                        let name = imported.parts.get(*part as usize);
+                        let rest = if from_file { &imported.materials[*face as usize] } else { own };
+                        self.slot(parts.iter().find(|p| Some(&p.part) == name).map_or(rest, |p| &p.material)) as u32
+                    });
+                }
                 match (*solidify, bevel) {
                     (false, Some(_)) => {
                         return self.fail(
@@ -326,6 +328,7 @@ fn bounds(m: &Manifold) -> ([f64; 3], [f64; 3]) {
 
 /// A manifold of `mesh`, its parts as material tags, if its vertices merge into a closed one.
 fn solidify_mesh(mesh: &TriMesh) -> Option<Manifold> {
+    let mapped = !mesh.uvs.is_empty();
     let props: Vec<f32> = mesh
         .triangles
         .iter()
@@ -333,12 +336,13 @@ fn solidify_mesh(mesh: &TriMesh) -> Option<Manifold> {
         .flat_map(|(t, &part)| {
             t.iter().flat_map(move |&i| {
                 let p = mesh.positions[i as usize];
-                [p[0], p[1], p[2], part as f32]
+                let uv = if mapped { &mesh.uvs[i as usize][..] } else { &[] };
+                [p[0], p[1], p[2], part as f32].into_iter().chain(uv.iter().copied())
             })
         })
         .collect();
     let tris: Vec<u32> = (0..mesh.triangles.len() as u32 * 3).collect();
-    let gl = MeshGL::new(&props, 4, &tris).ok()?.merge();
+    let gl = MeshGL::new(&props, if mapped { 6 } else { 4 }, &tris).ok()?.merge();
     let m = Manifold::from_meshgl(&gl).ok()?;
     (m.status().is_ok() && !m.is_empty()).then_some(m)
 }
@@ -377,6 +381,9 @@ fn shade(m: &Manifold, materials: Vec<Material>) -> Shape {
             *index.entry((i, n.map(f32::to_bits))).or_insert_with(|| {
                 mesh.positions.push(pos(i).map(|c| c as f32));
                 mesh.normals.push(n);
+                if np > 5 {
+                    mesh.uvs.push([4, 5].map(|k| props[i as usize * np + k]));
+                }
                 mesh.positions.len() as u32 - 1
             })
         });

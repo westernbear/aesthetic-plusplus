@@ -5,3 +5,5 @@ Test fixtures shared by several crates.
   the Hangul the tests set:
   `fonttools varLib.instancer NotoSansKR[wght].ttf wght=700`, then
   `pyftsubset --text-file=... --unicodes=U+0020-007E`.
+- `meshes/quads.glb`: two textured quads, one image a PNG in the binary chunk and one a JPEG
+  data URI. Written by `python3 meshes/quads.py meshes/quads.glb`, which needs ffmpeg.

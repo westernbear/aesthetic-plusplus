@@ -28,9 +28,14 @@ fn registry() -> Registry {
         normals: vec![[0.0, 1.0, 0.0]; 4],
         triangles: vec![[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
         parts: vec![0; 4],
+        ..Default::default()
     };
     let asset = Asset { kind: Kind::Mesh, license: License::Cc0, source: "test".into(), parts: vec!["body".into()] };
-    reg.ingest("tet", &write_glb(&mesh), asset).unwrap();
+    reg.ingest("tet", &write_glb(&mesh), asset.clone()).unwrap();
+    let mapped = TriMesh { uvs: vec![[0.25, 0.75]; 4], ..mesh };
+    reg.ingest("mapped", &write_glb(&mapped), asset.clone()).unwrap();
+    let quads = Asset { parts: vec!["left".into(), "right".into()], ..asset };
+    reg.ingest("quads", include_bytes!("../../../fixtures/meshes/quads.glb"), quads).unwrap();
     reg
 }
 
@@ -228,4 +233,40 @@ fn euler_angles_come_back_from_their_rotation() {
         let same = (0..4).all(|k| (back[k] - q[k]).abs() < 1e-9) || (0..4).all(|k| (back[k] + q[k]).abs() < 1e-9);
         assert!(same, "{xyz:?}: {q:?} vs {back:?}");
     }
+}
+
+#[test]
+fn a_files_materials_draw_only_what_neither_the_parts_nor_the_node_cover() {
+    let ns = nodes(
+        "red = ae.mat.plastic(\"#ff0000\")\n\
+         plain = ae.geo.asset(\"plain\", \"quads\")\n\
+         own = ae.geo.asset(\"own\", \"quads\", file_materials=True)\n\
+         part = ae.geo.asset(\"part\", \"quads\", file_materials=True, parts={\"right\": red})\n\
+         node = ae.geo.asset(\"node\", \"quads\", file_materials=True, material=red)",
+        "plain, own, part, node",
+    );
+    let file = registry().mesh("quads").unwrap().materials;
+    let red = ns[3].material.clone().unwrap();
+    let want = [
+        [Material::DEFAULT, Material::DEFAULT],
+        [file[0].clone(), file[1].clone()],
+        [file[0].clone(), red.clone()],
+        [red.clone(), red],
+    ];
+    for (n, want) in ns.iter().zip(want) {
+        let s = shape(n).0.unwrap();
+        let drawn: Vec<&Material> = [0, 2].map(|t| &s.materials[s.mesh.parts[t] as usize]).into();
+        assert_eq!(drawn, want.iter().collect::<Vec<_>>(), "{}", n.id.0);
+    }
+}
+
+#[test]
+fn solidifying_a_mesh_keeps_its_uvs_and_gives_its_cuts_none() {
+    let ns = nodes(
+        "a = ae.geo.carve_void(ae.geo.solidify(ae.geo.asset(\"a\", \"mapped\")), ae.geo.sphere(\"h\", cm(1)), face=\"bottom\")",
+        "a",
+    );
+    let m = shape(&ns[0]).0.unwrap().mesh;
+    assert_eq!(m.uvs.len(), m.positions.len());
+    assert!(m.uvs.contains(&[0.25, 0.75]) && m.uvs.contains(&[0.0, 0.0]));
 }

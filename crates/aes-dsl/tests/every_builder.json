@@ -54,7 +54,7 @@
   }
  ],
  "id": "main",
- "ir": 1,
+ "ir": 2,
  "look": {
   "environment": {
    "exposure": 0.0,
@@ -484,7 +484,7 @@
      1.0
     ],
     "specular_ior": 1.5,
-    "specular_roughness": 0.75,
+    "specular_roughness": 1.0,
     "specular_roughness_anisotropy": 0.0,
     "specular_weight": 1.0,
     "subsurface_color": [
@@ -502,9 +502,21 @@
     "subsurface_weight": 0.0,
     "textures": [
      {
+      "channel": "r",
       "image": "fabric_01",
-      "param": "normal",
-      "scale": 4.0
+      "mapping": {
+       "kind": "projected",
+       "scale": 4.0
+      },
+      "param": "normal"
+     },
+     {
+      "channel": "g",
+      "image": "fabric_02",
+      "mapping": {
+       "kind": "uv"
+      },
+      "param": "specular_roughness"
      }
     ],
     "thin_film_ior": 1.4,
@@ -739,6 +751,7 @@
    "bevel": null,
    "id": "bottle",
    "kind": {
+    "file_materials": true,
     "height": 0.12,
     "key": "serum_bottle",
     "kind": "asset",

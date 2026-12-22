@@ -3,7 +3,10 @@
 //! ingested like any other file, so a scene never depends on a remote service after ingest.
 
 use aes_ir::schema::{Dsl, Shape, Ty, TypeDef};
-use aes_ir::{Diagnostic, FontKey, HdriKey, ImageKey, Material, MeshKey, NodeKind, Rgb, Scene};
+use aes_ir::{
+    Channel, Diagnostic, FontKey, HdriKey, ImageKey, Mapping, Material, MeshKey, NodeKind, Rgb, Scene, TexParam,
+    Texture,
+};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -75,16 +78,23 @@ pub struct Asset {
 pub struct TriMesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// One a position, v running down the image as in glTF; empty when the mesh has none.
+    pub uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u32; 3]>,
     /// Per triangle: index into the asset's part names, or into `Shape.materials` once built.
     pub parts: Vec<u32>,
 }
 
-/// A registry mesh with its part names, in the order `mesh.parts` numbers them.
+/// A registry mesh with its part names, in the order `mesh.parts` numbers them, and the
+/// materials its file gives it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Imported {
     pub mesh: TriMesh,
     pub parts: Vec<String>,
+    /// Their images are `<mesh key>#<number in the file>`.
+    pub materials: Vec<Material>,
+    /// Per triangle: index into `materials`.
+    pub faces: Vec<u32>,
 }
 
 /// `registry.json` plus the files it names.
@@ -102,6 +112,17 @@ impl Registry {
             Err(e) => return Err(e),
         };
         Ok(Self { root: root.to_owned(), entries })
+    }
+
+    /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.
+    pub fn image(&self, key: &str) -> io::Result<image::Rgba32FImage> {
+        let bytes = match key.rsplit_once('#') {
+            Some((mesh, n)) if !self.entries.contains_key(key) => {
+                embedded(&self.file(mesh, Kind::Mesh)?, n.parse().map_err(invalid)?)?
+            }
+            _ => self.file(key, Kind::Image)?,
+        };
+        Ok(image::load_from_memory(&bytes).map_err(invalid)?.into_rgba32f())
     }
 
     /// The pinned bytes of `key`, which must be an asset of `kind`. A hash mismatch is an
@@ -123,14 +144,14 @@ impl Registry {
     /// Components are connected through shared vertex positions and numbered by their lowest
     /// vertex index, so part numbers are stable.
     pub fn mesh(&self, key: &str) -> io::Result<Imported> {
-        let mesh = read_glb(&self.file(key, Kind::Mesh)?)?;
+        let read = import(&self.file(key, Kind::Mesh)?, key)?;
         let parts = self.entries[key].asset.parts.clone();
-        let found = mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
+        let found = read.mesh.parts.iter().max().map_or(0, |p| p + 1) as usize;
         if !parts.is_empty() && parts.len() != found {
             let msg = format!("`{key}` names {} parts but its mesh has {found} connected components", parts.len());
             return Err(invalid(msg));
         }
-        Ok(Imported { mesh, parts })
+        Ok(Imported { parts, ..read })
     }
 
     /// Every registry key `scene` names exists as the right kind (`AST001`), and every part
@@ -246,14 +267,81 @@ fn invalid(e: impl std::fmt::Display) -> io::Error {
 /// The triangles of a binary or embedded glTF's default scene, node transforms applied.
 /// `parts` numbers the connected components.
 pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
-    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
-    let buffers = g
-        .buffers()
+    Ok(import(bytes, "")?.mesh)
+}
+
+fn buffers(g: &gltf::Gltf) -> io::Result<Vec<Vec<u8>>> {
+    g.buffers()
         .map(|b| match b.source() {
             gltf::buffer::Source::Bin => g.blob.clone().ok_or_else(|| invalid("the GLB has no binary chunk")),
             gltf::buffer::Source::Uri(uri) => data_uri(uri),
         })
-        .collect::<io::Result<Vec<_>>>()?;
+        .collect()
+}
+
+/// The file of image `n` in a glTF.
+fn embedded(bytes: &[u8], n: usize) -> io::Result<Vec<u8>> {
+    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
+    let missing = || invalid(format!("the glTF has no image {n}"));
+    match g.images().nth(n).ok_or_else(missing)?.source() {
+        gltf::image::Source::Uri { uri, .. } => data_uri(uri),
+        gltf::image::Source::View { view, .. } => {
+            let buffers = buffers(&g)?;
+            let data = buffers[view.buffer().index()].get(view.offset()..).and_then(|b| b.get(..view.length()));
+            data.map(<[u8]>::to_vec).ok_or_else(missing)
+        }
+    }
+}
+
+/// glTF's metallic-roughness material in OpenPBR, its images named for the mesh `key`.
+// ponytail: no KHR extensions, occlusion (the tracer finds its own) or normal scale; a masked
+// alpha blends instead of cutting. Add what a provider's files turn out to need.
+fn material(m: &gltf::Material, key: &str) -> Material {
+    let pbr = m.pbr_metallic_roughness();
+    let [r, g, b, a] = pbr.base_color_factor().map(f64::from);
+    let base = pbr.base_color_texture().map(|t| (t.texture(), t.tex_coord()));
+    let metal = pbr.metallic_roughness_texture().map(|t| (t.texture(), t.tex_coord()));
+    let normal = m.normal_texture().map(|t| (t.texture(), t.tex_coord()));
+    let glow = m.emissive_texture().map(|t| (t.texture(), t.tex_coord()));
+    let clear = m.alpha_mode() != gltf::material::AlphaMode::Opaque;
+    let bound = [
+        (TexParam::BaseColor, &base, Channel::R),
+        (TexParam::GeometryOpacity, if clear { &base } else { &None }, Channel::A),
+        (TexParam::BaseMetalness, &metal, Channel::B),
+        (TexParam::SpecularRoughness, &metal, Channel::G),
+        (TexParam::Normal, &normal, Channel::R),
+        (TexParam::Emission, &glow, Channel::R),
+    ];
+    let textures = bound.into_iter().filter_map(|(param, texture, channel)| {
+        let (texture, _) = texture.as_ref().filter(|(_, set)| *set == uv_set(m))?;
+        let image = ImageKey(format!("{key}#{}", texture.source().index()));
+        Some(Texture { param, image, mapping: Mapping::Uv, channel })
+    });
+    Material {
+        base_color: Rgb::from_rec709([r, g, b]),
+        base_metalness: pbr.metallic_factor().into(),
+        specular_roughness: pbr.roughness_factor().into(),
+        geometry_opacity: if clear { a } else { 1.0 },
+        emission_luminance: 1.0,
+        emission_color: Rgb::from_rec709(m.emissive_factor().map(f64::from)),
+        textures: textures.collect(),
+        ..Material::DEFAULT
+    }
+}
+
+/// The UV set a mesh keeps: its base color's.
+// ponytail: one set a vertex; a texture on another set is left off. Baked lightmaps, which the
+// engine does not read, are what usually has a second one.
+fn uv_set(m: &gltf::Material) -> u32 {
+    m.pbr_metallic_roughness().base_color_texture().map_or(0, |t| t.tex_coord())
+}
+
+fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
+    let g = gltf::Gltf::from_slice(bytes).map_err(invalid)?;
+    let buffers = buffers(&g)?;
+    let mut materials = vec![];
+    let mut slots: HashMap<Option<usize>, u32> = HashMap::new();
+    let mut faces = vec![];
     let scene = g.default_scene().or_else(|| g.scenes().next()).ok_or_else(|| invalid("the glTF has no scene"))?;
     let mut mesh = TriMesh::default();
     let mut seen = vec![false; g.nodes().len()];
@@ -284,6 +372,15 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
                 Some(n) => n.collect(),
                 None => vertex_normals(&positions, &triangles),
             };
+            let slot = *slots.entry(prim.material().index()).or_insert_with(|| {
+                materials.push(material(&prim.material(), key));
+                materials.len() as u32 - 1
+            });
+            faces.resize(faces.len() + triangles.len(), slot);
+            if let Some(uvs) = r.read_tex_coords(uv_set(&prim.material())) {
+                mesh.uvs.resize(base as usize, [0.0; 2]);
+                mesh.uvs.extend(uvs.into_f32());
+            }
             let cof = cofactor(&m);
             mesh.positions.extend(positions.iter().map(|p| point(&m, *p)));
             mesh.normals.extend(normals.iter().map(|n| normalize(linear(&cof, *n))));
@@ -294,8 +391,11 @@ pub fn read_glb(bytes: &[u8]) -> io::Result<TriMesh> {
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
+    if !mesh.uvs.is_empty() {
+        mesh.uvs.resize(mesh.positions.len(), [0.0; 2]);
+    }
     mesh.parts = components(&mesh);
-    Ok(mesh)
+    Ok(Imported { mesh, parts: vec![], materials, faces })
 }
 
 /// Far above any product mesh (image-to-3D tops out near 2M), low enough that a hostile file
@@ -306,7 +406,7 @@ fn data_uri(uri: &str) -> io::Result<Vec<u8>> {
     let data = uri
         .strip_prefix("data:")
         .and_then(|rest| rest.split_once(";base64,"))
-        .ok_or_else(|| invalid(format!("buffer `{uri}` is not embedded; pinned files must be self-contained")))?
+        .ok_or_else(|| invalid(format!("`{uri}` is not embedded; pinned files must be self-contained")))?
         .1;
     base64::engine::general_purpose::STANDARD.decode(data).map_err(invalid)
 }
@@ -436,6 +536,10 @@ impl Glb {
         });
         let position = self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some((lo, hi)), Some(34962));
         let normal = self.accessor(mesh.normals.as_flattened(), 5126, "VEC3", None, Some(34962));
+        let mut attributes = json!({"POSITION": position, "NORMAL": normal});
+        if !mesh.uvs.is_empty() {
+            attributes["TEXCOORD_0"] = json!(self.accessor(mesh.uvs.as_flattened(), 5126, "VEC2", None, Some(34962)));
+        }
         let parts = mesh.parts.iter().max().map_or(0, |p| p + 1);
         let primitives: Vec<Value> = (0..parts)
             .filter_map(|part| {
@@ -443,7 +547,7 @@ impl Glb {
                     mesh.triangles.iter().zip(&mesh.parts).filter(|(_, p)| **p == part).flat_map(|(t, _)| *t).collect();
                 (!idx.is_empty()).then(|| {
                     let indices = self.accessor(&idx, 5125, "SCALAR", None, Some(34963));
-                    let mut prim = json!({"attributes": {"POSITION": position, "NORMAL": normal}, "indices": indices});
+                    let mut prim = json!({"attributes": attributes, "indices": indices});
                     if let Some(m) = materials {
                         prim["material"] = json!(m[part as usize]);
                     }

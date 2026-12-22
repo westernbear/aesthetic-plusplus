@@ -1,5 +1,5 @@
 {
-  "ir": 1, "id": "shot", "nodes": [],
+  "ir": 2, "id": "shot", "nodes": [],
   "camera": {"id": "cam", "target": "hero", "azimuth": null, "elevation": null, "distance": null},
   "constraints": [], "motion": null, "overlays": [], "markers": [],
   "look": {

@@ -17,7 +17,10 @@ look = look.replace(
 lit = look.replace(environment=ae.light.hdri("studio_small_09", rotation=deg(90)))
 grey = ae.mat.DEFAULT.replace(base_color=ae.color.linear("#808080"))
 
-stage = ae.geo.stage("stage", material=ae.mat.textured(ae.mat.rubber("#333333"), "normal", "fabric_01", scale=4.0))
+stage = ae.geo.stage("stage", material=ae.mat.textured(
+    ae.mat.textured(ae.mat.rubber("#333333"), "normal", "fabric_01", scale=4.0),
+    "specular_roughness", "fabric_02", uv=True, channel="g",
+))
 base = ae.geo.subtract(
     "base",
     ae.geo.union("body", ae.geo.cylinder("c1", cm(10), cm(4)), ae.geo.torus("t1", cm(10), cm(1))),
@@ -26,7 +29,7 @@ base = ae.geo.subtract(
 )
 base = ae.lock(ae.geo.bevel(ae.place_on(base, stage), mm(1)))
 logo = ae.recess(ae.geo.text3d("logo", "AE", size=cm(2), depth=mm(3)), base, depth=mm(1), face="front", offset=(cm(0), cm(1)), yaw=deg(10))
-bottle = ae.geo.solidify(ae.geo.asset("bottle", "serum_bottle", height=cm(12), material=ae.mat.glass(thin=True)))
+bottle = ae.geo.solidify(ae.geo.asset("bottle", "serum_bottle", height=cm(12), material=ae.mat.glass(thin=True), file_materials=True))
 bottle = ae.geo.carve_void(bottle, ae.geo.round_box("slot", (cm(1), cm(1), cm(1))), face="top", offset=(cm(1), cm(0)))
 grp = ae.at(ae.geo.group(
     "grp",

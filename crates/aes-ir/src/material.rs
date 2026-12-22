@@ -107,15 +107,34 @@ impl Material {
     };
 }
 
-/// Image bound to one parameter, replacing its constant value.
+/// Image bound to one parameter, multiplying its constant value; a normal map has none.
 #[dsl]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Texture {
     pub param: TexParam,
-    /// ambientCG and friends.
     pub image: ImageKey,
-    /// UV repeats per meter.
-    pub scale: f64,
+    pub mapping: Mapping,
+    /// What a one-number parameter reads; a color or a normal map takes R, G and B.
+    pub channel: Channel,
+}
+
+/// How an image lies on a surface. It repeats past its edges.
+#[dsl]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mapping {
+    /// On the imported mesh's own UVs; other shapes have none and read one corner.
+    Uv,
+    /// Projected along the node's three axes, `scale` repeats a meter.
+    Projected { scale: f64 },
+}
+
+#[dsl]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Channel {
+    R,
+    G,
+    B,
+    A,
 }
 
 #[dsl]
@@ -127,4 +146,5 @@ pub enum TexParam {
     CoatRoughness,
     GeometryOpacity,
     Normal,
+    Emission,
 }

@@ -11,10 +11,11 @@ const FUZZ_ALBEDO: f32 = 0.25;
 
 struct Node { lo: vec3f, first: u32, hi: vec3f, count: u32 }
 struct Tri { i: vec4u }
+// w holds the UV: u in p, v in n.
 struct Vert { p: vec4f, n: vec4f }
 struct Instance { open: array<vec4f, 3>, close: array<vec4f, 3>, root: u32, op0: f32, op1: f32, pad: u32 }
 struct Material { v: array<vec4f, 12>, tex: array<vec4i, 2> }
-struct Texture { offset: u32, w: u32, h: u32, scale: f32 }
+struct Texture { offset: u32, w: u32, h: u32, scale: f32, uv: u32, channel: u32, pad: vec2u }
 // Area: a = center, b and c = the full edges, d = normal (w = area), a.w = 0.
 // Sun: a.w = 1, d = toward the sun (w = cosine of the half angle).
 struct Light { a: vec4f, b: vec4f, c: vec4f, d: vec4f, radiance: vec4f }
@@ -156,7 +157,10 @@ fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
 
 // ---- Surfaces and materials ------------------------------------------------------------
 
-struct Surface { p: vec3f, ng: vec3f, n: vec3f, t: vec3f, obj: vec3f, objn: vec3f, mat: u32, front: bool, opacity: f32 }
+struct Surface {
+    p: vec3f, ng: vec3f, n: vec3f, t: vec3f, obj: vec3f, objn: vec3f, uv: vec2f,
+    mat: u32, front: bool, opacity: f32,
+}
 
 fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     let xf = xf_at(h.inst, tau);
@@ -167,6 +171,7 @@ fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     let w = 1.0 - h.u - h.v;
     let obj = a.p.xyz * w + b.p.xyz * h.u + c.p.xyz * h.v;
     let objn = normalize(a.n.xyz * w + b.n.xyz * h.u + c.n.xyz * h.v);
+    let uv = vec2f(a.p.w, a.n.w) * w + vec2f(b.p.w, b.n.w) * h.u + vec2f(c.p.w, c.n.w) * h.v;
     let nm = transpose(inv3(xf.m));
     var ng = normalize(nm * cross(b.p.xyz - a.p.xyz, c.p.xyz - a.p.xyz));
     var n = normalize(nm * objn);
@@ -185,14 +190,25 @@ fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     }
     let t = normalize(up - n * dot(n, up));
     let inst = instances[h.inst];
-    return Surface(o + d * h.t, ng, n, t, obj, objn, tri.w, front, mix(inst.op0, inst.op1, tau));
+    return Surface(o + d * h.t, ng, n, t, obj, objn, uv, tri.w, front, mix(inst.op0, inst.op1, tau));
 }
 
+// Repeats past its edges; `uv` runs right and down the image.
 fn texel(tx: Texture, uv: vec2f) -> vec4f {
-    let f = fract(uv);
-    let x = min(u32(f.x * f32(tx.w)), tx.w - 1u);
-    let y = min(u32((1.0 - f.y) * f32(tx.h)), tx.h - 1u);
-    let q = texels[tx.offset + y * tx.w + x];
+    let size = vec2f(f32(tx.w), f32(tx.h));
+    let p = fract(uv) * size - 0.5;
+    let f = fract(p);
+    let lo = vec2u((floor(p) + size) % size);
+    let hi = vec2u((floor(p) + 1.0) % size);
+    return mix(
+        mix(load(tx, lo.x, lo.y), load(tx, hi.x, lo.y), f.x),
+        mix(load(tx, lo.x, hi.y), load(tx, hi.x, hi.y), f.x),
+        f.y,
+    );
+}
+
+fn load(tx: Texture, x: u32, y: u32) -> vec4f {
+    let q = texels[tx.offset + min(y, tx.h - 1u) * tx.w + min(x, tx.w - 1u)];
     return vec4f(unpack2x16float(q.x), unpack2x16float(q.y));
 }
 
@@ -201,27 +217,66 @@ fn blend(n: vec3f) -> vec3f {
     return w / (w.x + w.y + w.z);
 }
 
-// Box-projected in object space, `scale` repeats a meter.
-fn sample_tex(k: i32, s: Surface) -> vec4f {
-    let tx = textures[k];
-    let p = s.obj * tx.scale;
-    let w = blend(s.objn);
-    return w.x * texel(tx, p.zy) + w.y * texel(tx, p.xz) + w.z * texel(tx, p.xy);
+// The image seen along each object axis, `scale` repeats a meter, upright.
+fn project(tx: Texture, obj: vec3f) -> array<vec4f, 3> {
+    let p = obj * tx.scale;
+    return array(
+        texel(tx, vec2f(p.z, -p.y)), texel(tx, vec2f(p.x, -p.z)), texel(tx, vec2f(p.x, -p.y)),
+    );
 }
 
-// Tangent-space (OpenGL) normal map, per projection axis.
-fn sample_normal(k: i32, s: Surface) -> vec3f {
+fn sample_tex(k: i32, s: Surface) -> vec4f {
     let tx = textures[k];
-    let p = s.obj * tx.scale;
+    if tx.uv == 1u {
+        return texel(tx, s.uv);
+    }
+    let t = project(tx, s.obj);
     let w = blend(s.objn);
-    let sg = sign(s.objn);
-    let nx = texel(tx, p.zy).xyz * 2.0 - 1.0;
-    let ny = texel(tx, p.xz).xyz * 2.0 - 1.0;
-    let nz = texel(tx, p.xy).xyz * 2.0 - 1.0;
-    let ax = vec3f(sg.x * nx.z, nx.y, nx.x);
-    let ay = vec3f(ny.x, sg.y * ny.z, ny.y);
-    let az = vec3f(nz.x, nz.y, sg.z * nz.z);
-    return normalize(w.x * ax + w.y * ay + w.z * az);
+    return w.x * t[0] + w.y * t[1] + w.z * t[2];
+}
+
+fn sample_one(k: i32, s: Surface) -> f32 {
+    return sample_tex(k, s)[textures[k].channel];
+}
+
+// The world normal an OpenGL normal map gives: green points up the image.
+fn sample_normal(k: i32, s: Surface, h: Hit, tau: f32) -> vec3f {
+    let tx = textures[k];
+    let xf = xf_at(h.inst, tau);
+    let side = select(-1.0, 1.0, s.front);
+    if tx.uv == 0u {
+        // Each projection tilts the surface's own normal, so a flat map leaves it alone.
+        let t = project(tx, s.obj);
+        let w = blend(s.objn);
+        let x = t[0].xyz * 2.0 - 1.0;
+        let y = t[1].xyz * 2.0 - 1.0;
+        let z = t[2].xyz * 2.0 - 1.0;
+        let n = s.objn;
+        let m = w.x * vec3f(x.z * n.x, x.y + n.y, x.x + n.z)
+            + w.y * vec3f(y.x + n.x, y.z * n.y, y.y + n.z)
+            + w.z * vec3f(z.x + n.x, z.y + n.y, z.z * n.z);
+        return normalize(transpose(inv3(xf.m)) * m) * side;
+    }
+    let tri = tris[h.tri].i;
+    let a = verts[tri.x];
+    let b = verts[tri.y];
+    let c = verts[tri.z];
+    let e1 = b.p.xyz - a.p.xyz;
+    let e2 = c.p.xyz - a.p.xyz;
+    let d1 = vec2f(b.p.w - a.p.w, b.n.w - a.n.w);
+    let d2 = vec2f(c.p.w - a.p.w, c.n.w - a.n.w);
+    let det = d1.x * d2.y - d2.x * d1.y;
+    if abs(det) < 1e-12 {
+        return s.n;
+    }
+    // Right and up the image, along the surface. v runs down.
+    let n = s.n * side;
+    let right = xf.m * (e1 * d2.y - e2 * d1.y) * sign(det);
+    let up = xf.m * (e1 * d2.x - e2 * d1.x) * sign(det);
+    let m = texel(tx, s.uv).xyz * 2.0 - 1.0;
+    let flat_right = normalize(right - n * dot(n, right));
+    let flat_up = normalize(up - n * dot(n, up));
+    return normalize(flat_right * m.x + flat_up * m.y + n * m.z) * side;
 }
 
 struct M {
@@ -249,11 +304,13 @@ fn material(s: Surface) -> M {
     var rough = v[2].z;
     var coat_rough = v[8].x;
     var opacity = v[9].w;
-    if tex[0].x >= 0 { base = sample_tex(tex[0].x, s).xyz * v[0].w; }
-    if tex[0].y >= 0 { metal = sample_tex(tex[0].y, s).x; }
-    if tex[0].z >= 0 { rough = sample_tex(tex[0].z, s).x; }
-    if tex[0].w >= 0 { coat_rough = sample_tex(tex[0].w, s).x; }
-    if tex[1].x >= 0 { opacity = sample_tex(tex[1].x, s).x; }
+    var emission = v[9].xyz;
+    if tex[0].x >= 0 { base *= sample_tex(tex[0].x, s).xyz; }
+    if tex[0].y >= 0 { metal *= sample_one(tex[0].y, s); }
+    if tex[0].z >= 0 { rough *= sample_one(tex[0].z, s); }
+    if tex[0].w >= 0 { coat_rough *= sample_one(tex[0].w, s); }
+    if tex[1].x >= 0 { opacity *= sample_one(tex[1].x, s); }
+    if tex[1].z >= 0 { emission *= sample_tex(tex[1].z, s).xyz; }
     return M(
         base, metal, v[2].y,
         v[1].w, v[1].xyz, alphas(rough, v[2].w), v[4].x,
@@ -261,7 +318,7 @@ fn material(s: Surface) -> M {
         v[5].w, v[5].xyz,
         v[6].w, v[6].xyz, v[11].x,
         v[7].w, v[7].xyz, alphas(coat_rough, v[8].y), v[8].z,
-        v[9].xyz, opacity,
+        emission, opacity,
         v[10].x, v[10].y, v[10].z, v[10].w > 0.5,
     );
 }
@@ -715,10 +772,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
 
         var n = s.n;
         if materials[s.mat].tex[1].y >= 0 {
-            let tn = sample_normal(materials[s.mat].tex[1].y, s);
-            let base = mat3x3f(s.t, cross(s.n, s.t), s.n) * tn;
-            if dot(base, -d) > 0.0 {
-                n = normalize(base);
+            let mapped = sample_normal(materials[s.mat].tex[1].y, s, h, tau);
+            if dot(mapped, -d) > 0.0 {
+                n = mapped;
             }
         }
         let tt = normalize(s.t - n * dot(n, s.t));

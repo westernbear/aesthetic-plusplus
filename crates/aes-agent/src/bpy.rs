@@ -707,7 +707,7 @@ type Parts = (NodeId, Vec<(NodeId, MeshKey, Material)>);
 fn tree(i: usize, parts: &[Parts], children: &[Vec<usize>], poses: &[Vec<Pose>], rest: usize) -> Node {
     let asset = |(id, key, material): &(NodeId, MeshKey, Material)| Node {
         id: id.clone(),
-        kind: NodeKind::Asset { key: key.clone(), height: None, parts: vec![], solidify: false },
+        kind: NodeKind::Asset { key: key.clone(), height: None, parts: vec![], solidify: false, file_materials: false },
         material: Some(material.clone()),
         placement: None,
         bevel: None,
@@ -866,6 +866,7 @@ fn primitive(prim: &gltf::Primitive, blob: Option<&[u8]>) -> Option<TriMesh> {
         positions,
         normals,
         triangles,
+        ..Default::default()
     })
 }
 
@@ -883,6 +884,7 @@ fn ingest(mesh: &TriMesh, bake: &Affine, blender: &str, assets: &mut Registry) -
         normals: mesh.normals.iter().map(|n| normal(*n)).collect(),
         triangles: mesh.triangles.iter().map(|t| if mirrored { [t[0], t[2], t[1]] } else { *t }).collect(),
         parts: mesh.parts.clone(),
+        ..Default::default()
     };
     let bytes = aes_assets::write_glb(&baked);
     let key = format!("bpy_{}", &blake3::hash(&bytes).to_hex()[..16]);

@@ -31,7 +31,8 @@ fn cube(second: u32) -> TriMesh {
         [3, 7, 5],
     ];
     let normals = positions.iter().map(|p| p.map(|c| c * 2.0 / 3f32.sqrt())).collect();
-    TriMesh { positions, normals, triangles, parts: (0..12).map(|t| if t < 6 { 0 } else { second }).collect() }
+    let parts = (0..12).map(|t| if t < 6 { 0 } else { second }).collect();
+    TriMesh { positions, normals, triangles, parts, ..Default::default() }
 }
 
 fn sidecar(frames: i64, lights: Value, losses: Value) -> Vec<u8> {

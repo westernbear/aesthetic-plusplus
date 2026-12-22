@@ -5,7 +5,7 @@ use std::f64::consts::PI;
 
 use aes_assets::{Kind, Registry};
 use aes_geom::{Transform, add, cross, dot, length, normalize, scale, sub};
-use aes_ir::{LightKind, Material, NodeId, Rgb, Sky, TexParam};
+use aes_ir::{LightKind, Mapping, Material, NodeId, Rgb, Sky, TexParam};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
@@ -15,7 +15,9 @@ use crate::{Gpu, bvh, grade, hdr};
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vert {
+    /// Position and u.
     p: [f32; 4],
+    /// Normal and v.
     n: [f32; 4],
 }
 
@@ -44,6 +46,9 @@ struct Texture {
     w: u32,
     h: u32,
     scale: f32,
+    uv: u32,
+    channel: u32,
+    pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -140,12 +145,10 @@ pub fn production(gpu: &Gpu, scene: &Resolved, assets: &Registry, t: f64, spp: u
             let [a, b, c] = m.triangles[i as usize].map(|v| v + first_vert);
             [a, b, c, materials[m.parts[i as usize] as usize]]
         }));
-        verts.extend(
-            m.positions
-                .iter()
-                .zip(&m.normals)
-                .map(|(p, n)| Vert { p: [p[0], p[1], p[2], 1.0], n: [n[0], n[1], n[2], 0.0] }),
-        );
+        verts.extend(m.positions.iter().zip(&m.normals).enumerate().map(|(i, (p, n))| {
+            let [u, v] = m.uvs.get(i).copied().unwrap_or_default();
+            Vert { p: [p[0], p[1], p[2], u], n: [n[0], n[1], n[2], v] }
+        }));
         instances.push(Instance {
             open: rows(pose),
             close: rows(pose1),
@@ -432,10 +435,16 @@ impl Table {
                 TexParam::CoatRoughness => 3,
                 TexParam::GeometryOpacity => 4,
                 TexParam::Normal => 5,
+                TexParam::Emission => 6,
             };
-            let (offset, w, h) = self.image(&t.image.0, t.param == TexParam::BaseColor, assets)?;
+            let color = matches!(t.param, TexParam::BaseColor | TexParam::Emission);
+            let (offset, w, h) = self.image(&t.image.0, color, assets)?;
             tex[slot / 4][slot % 4] = self.textures.len() as i32;
-            self.textures.push(Texture { offset, w, h, scale: t.scale as f32 });
+            let (uv, scale) = match t.mapping {
+                Mapping::Uv => (1, 0.0),
+                Mapping::Projected { scale } => (0, scale as f32),
+            };
+            self.textures.push(Texture { offset, w, h, scale, uv, channel: t.channel as u32, pad: [0; 2] });
         }
         let c = |c: Rgb, w: f64| v4(c.0, w);
         let emission = scale(m.emission_color.0, m.emission_luminance);
@@ -469,54 +478,30 @@ impl Table {
         Ok(self.materials.len() as u32 - 1)
     }
 
-    /// A PNG from the registry: sRGB Rec.709 to linear ACEScg for colors, raw otherwise.
-    // ponytail: PNG only, sampled nearest without mips; add JPEG when a provider needs it.
+    /// A registry image: sRGB Rec.709 to linear ACEScg for colors, raw otherwise.
+    // ponytail: no mips; the samples of a pixel average what a far texture packs into it.
     fn image(&mut self, key: &str, color: bool, assets: &Registry) -> Result<(u32, u32, u32), String> {
         if let Some(found) = self.images.get(&(key.to_string(), color)) {
             return Ok(*found);
         }
-        let bytes = assets.file(key, Kind::Image).map_err(|e| format!("image `{key}`: {e}"))?;
-        let (w, h, px) = png_rgba(&bytes).map_err(|e| format!("image `{key}`: {e}"))?;
+        let image = assets.image(key).map_err(|e| format!("image `{key}`: {e}"))?;
+        let (w, h) = image.dimensions();
         let decode = |c: f32| {
             let c = f64::from(c);
             if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
         };
         let offset = self.texels.len() as u32;
-        self.texels.extend(px.iter().map(|p| {
+        self.texels.extend(image.pixels().map(|px| {
+            let p = px.0;
             if color {
                 let lin = Rgb::from_rec709([p[0], p[1], p[2]].map(decode)).0;
                 pack([lin[0] as f32, lin[1] as f32, lin[2] as f32, p[3]])
             } else {
-                pack(*p)
+                pack(p)
             }
         }));
         let found = (offset, w, h);
         self.images.insert((key.to_string(), color), found);
         Ok(found)
     }
-}
-
-fn png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<[f32; 4]>), png::DecodingError> {
-    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::EXPAND);
-    let mut reader = decoder.read_info()?;
-    let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
-    let info = reader.next_frame(&mut buf)?;
-    let (color, depth) = (info.color_type, info.bit_depth);
-    let samples: Vec<f32> = match depth {
-        png::BitDepth::Sixteen => buf[..info.buffer_size()]
-            .as_chunks()
-            .0
-            .iter()
-            .map(|b| f32::from(u16::from_be_bytes(*b)) / 65535.0)
-            .collect(),
-        _ => buf[..info.buffer_size()].iter().map(|b| f32::from(*b) / 255.0).collect(),
-    };
-    let px = match color {
-        png::ColorType::Grayscale => samples.iter().map(|g| [*g, *g, *g, 1.0]).collect(),
-        png::ColorType::GrayscaleAlpha => samples.as_chunks().0.iter().map(|&[g, a]| [g, g, g, a]).collect(),
-        png::ColorType::Rgb => samples.as_chunks().0.iter().map(|&[r, g, b]| [r, g, b, 1.0]).collect(),
-        _ => samples.as_chunks().0.to_vec(),
-    };
-    Ok((info.width, info.height, px))
 }

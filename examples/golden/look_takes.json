@@ -23,7 +23,7 @@
   }
  ],
  "id": "main",
- "ir": 1,
+ "ir": 2,
  "look": {
   "environment": {
    "exposure": -1.0,
@@ -240,6 +240,7 @@
    "bevel": null,
    "id": "watch",
    "kind": {
+    "file_materials": false,
     "height": 0.05,
     "key": "smartwatch",
     "kind": "asset",

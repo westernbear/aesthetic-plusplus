@@ -1,7 +1,7 @@
 mod mock;
 
 use aes_assets::{Asset, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb};
-use aes_ir::Scene;
+use aes_ir::{Channel, ImageKey, Mapping, Material, Rgb, Scene, TexParam, Texture};
 use std::path::PathBuf;
 
 fn temp(name: &str) -> PathBuf {
@@ -135,4 +135,51 @@ fn a_gltf_whose_nodes_loop_is_refused() {
     let gltf =
         r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"children":[1]},{"children":[0]}]}"#;
     assert!(aes_assets::read_glb(gltf.as_bytes()).is_err());
+}
+
+#[test]
+fn a_glb_brings_its_materials_uvs_and_images() {
+    let mut reg = Registry::open(&temp("quads")).unwrap();
+    reg.ingest("quads", include_bytes!("../../../fixtures/meshes/quads.glb"), mesh_asset(&[])).unwrap();
+    let got = reg.mesh("quads").unwrap();
+    assert_eq!(got.faces, [0, 0, 1, 1]);
+    // The bottom left corner sits at the bottom of the image, whose v runs down.
+    assert_eq!((got.mesh.positions[0], got.mesh.uvs[0]), ([-1.05, -0.5, 0.0], [0.0, 1.0]));
+
+    let tex =
+        |param, image: &str, channel| Texture { param, image: ImageKey(image.into()), mapping: Mapping::Uv, channel };
+    let left = Material {
+        base_color: Rgb::from_rec709([1.0; 3]),
+        specular_roughness: 1.0,
+        emission_luminance: 1.0,
+        emission_color: Rgb([0.0; 3]),
+        textures: vec![tex(TexParam::BaseColor, "quads#0", Channel::R)],
+        ..Material::DEFAULT
+    };
+    let right = Material {
+        base_color: Rgb::from_rec709([0.5; 3]),
+        base_metalness: 1.0,
+        specular_roughness: 0.5,
+        emission_luminance: 1.0,
+        emission_color: Rgb::from_rec709([1.0; 3]),
+        textures: vec![
+            tex(TexParam::BaseColor, "quads#1", Channel::R),
+            tex(TexParam::GeometryOpacity, "quads#1", Channel::A),
+            tex(TexParam::BaseMetalness, "quads#0", Channel::B),
+            tex(TexParam::SpecularRoughness, "quads#0", Channel::G),
+            tex(TexParam::Normal, "quads#0", Channel::R),
+            tex(TexParam::Emission, "quads#1", Channel::R),
+        ],
+        ..Material::DEFAULT
+    };
+    assert_eq!(got.materials, [left, right]);
+
+    // Top left texel: red in the PNG, yellow in the JPEG.
+    for (key, want) in [("quads#0", [1.0, 0.0, 0.0, 1.0]), ("quads#1", [1.0, 1.0, 0.0, 1.0])] {
+        let image = reg.image(key).unwrap();
+        assert_eq!(image.dimensions(), (32, 32));
+        let px = image.get_pixel(0, 0).0;
+        assert!(px.iter().zip(want).all(|(a, b): (&f32, f32)| (a - b).abs() < 0.03), "{key}: {px:?}");
+    }
+    assert!(reg.image("quads#2").is_err());
 }

@@ -13,3 +13,4 @@ blake3.workspace = true
 gltf.workspace = true
 ureq.workspace = true
 base64.workspace = true
+image.workspace = true

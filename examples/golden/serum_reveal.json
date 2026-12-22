@@ -17,7 +17,7 @@
   }
  ],
  "id": "main",
- "ir": 1,
+ "ir": 2,
  "look": {
   "environment": {
    "exposure": -1.4,
@@ -367,6 +367,7 @@
    "bevel": null,
    "id": "hero",
    "kind": {
+    "file_materials": false,
     "height": 0.14,
     "key": "serum_bottle",
     "kind": "asset",

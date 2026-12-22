@@ -40,7 +40,7 @@
   }
  ],
  "id": "main",
- "ir": 1,
+ "ir": 2,
  "look": {
   "environment": {
    "exposure": 0.0,
@@ -372,6 +372,7 @@
    "bevel": null,
    "id": "headphones",
    "kind": {
+    "file_materials": false,
     "height": 0.2,
     "key": "headphones_over_ear",
     "kind": "asset",
