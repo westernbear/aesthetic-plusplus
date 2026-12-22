@@ -20,12 +20,18 @@ pub(crate) struct Model {
     pub layer: usize,
     scene: Resolved,
     assets: Registry,
+    /// The first frame it shows on.
     start: f64,
-    fps: f64,
 }
 
+/// What a frame of the scene lasts in the model's own, in seconds: any number of frames a scene
+/// may have fits in the ten minutes a scene for the path tracer may last.
+const TICK: f64 = 0.001;
+/// The longest side a model is traced at.
+const LARGEST: f64 = 4096.0;
+
 /// The page's `HemisphereLight(0xffffff, 0x444444, 1.2)`, as the sky that lights matte surfaces
-/// the same.
+/// the same. docs/cli.md tells callers how to write it for a scene of their own.
 fn sky() -> Vec<u8> {
     // White under the 6500 K of the grade.
     const WHITE: [f64; 3] = [0.9955, 0.9890, 1.1292];
@@ -51,8 +57,8 @@ fn node(id: &str, position: [f64; 3], kind: Value) -> Value {
 }
 
 impl Model {
-    /// The model `path` in the folder `dir`, for the element `e` at `layer`.
-    pub fn open(layer: usize, e: &Element, path: &str, dir: &Path, fps: f64) -> Result<Model, String> {
+    /// The model `path` in the folder `dir`, for the element `e` at `layer` of a scene of `frames`.
+    pub fn open(layer: usize, e: &Element, path: &str, dir: &Path, frames: u64) -> Result<Model, String> {
         let wrong = |e: &dyn std::fmt::Display| format!("{path}: {e}");
         let file = std::fs::read(inside(dir, path)?).map_err(|e| wrong(&e))?;
         let assets = Registry::held([("model", Kind::Mesh, file), ("sky", Kind::Hdri, sky())]);
@@ -69,16 +75,16 @@ impl Model {
         let extent = (x * h / w).max(y).max(z).max(1e-6);
         let center = sides.map(|(lo, hi)| -(lo + hi) / 2.0);
 
-        let frames = e.visible[1] - e.visible[0];
+        let [first, last] = e.visible.map(|f| f.clamp(0, frames as i64 - 1));
         let turns = |id: &str, prop: Prop, axis: usize| {
             let key = |n: i64| {
                 let mut value = [0.0; 3];
-                value[axis] = e.prop(prop, (e.visible[0] + n) as f64).to_radians();
-                json!({"t": n as f64 / fps, "value": value, "bezier": null})
+                value[axis] = e.prop(prop, n as f64).to_radians();
+                json!({"t": (n - first) as f64 * TICK, "value": value, "bezier": null})
             };
             json!({
                 "kind": "keys", "id": format!("{id}_keys"), "target": id, "curve": "linear",
-                "position": [], "scale": [], "opacity": [], "rotation": (0..=frames).map(key).collect::<Vec<_>>(),
+                "position": [], "scale": [], "opacity": [], "rotation": (first..=last).map(key).collect::<Vec<_>>(),
             })
         };
         let product = json!({
@@ -107,14 +113,17 @@ impl Model {
                 },
                 "provenance": {"preset": "page", "axes": [], "reference": null, "take": null},
             },
-            "output": {"fps": 30, "resolution": [w as u32, h as u32], "duration": (frames + 1) as f64 / fps, "shutter": 0},
+            // Its size comes below: a box may be any shape, a scene of its own may not.
+            "output": {"fps": 30, "resolution": [64, 64], "duration": (last - first + 1) as f64 * TICK, "shutter": 0},
         });
         let mut found = vec![];
         let told =
             |found: &[aes_ir::Diagnostic]| found.iter().map(|d| d.message.clone()).collect::<Vec<_>>().join("; ");
         let ir = aes_ir::Scene::from_value(ir).map_err(|found| wrong(&told(&found)))?;
-        let scene = resolve(&ir, &assets, &mut found).ok_or_else(|| wrong(&told(&found)))?;
-        Ok(Model { layer, scene, assets, start: e.visible[0] as f64, fps })
+        let mut scene = resolve(&ir, &assets, &mut found).ok_or_else(|| wrong(&told(&found)))?;
+        let shrink = (LARGEST / w.max(h)).min(1.0);
+        scene.scene.output.resolution = [w, h].map(|s| (s * shrink).round().max(1.0) as u32);
+        Ok(Model { layer, scene, assets, start: first as f64 })
     }
 
     pub fn tracer<'a>(&'a self, gpu: &'a Gpu) -> io::Result<Tracer<'a>> {
@@ -125,7 +134,7 @@ impl Model {
 
     /// The model on the scene's frame `f`.
     pub fn at(&self, tracer: &Tracer, f: f64, samples: u32) -> io::Result<Arc<Picture>> {
-        let traced = tracer.frame((f - self.start).max(0.0) / self.fps, samples).map_err(io::Error::other)?;
+        let traced = tracer.frame((f - self.start).max(0.0) * TICK, samples).map_err(io::Error::other)?;
         let shown = grade(&traced, &self.scene.scene.look.grade, 0);
         let mut picture = Pixmap::new(shown.size[0] as u16, shown.size[1] as u16);
         for (to, from) in picture.data_mut().iter_mut().zip(&shown.pixels) {

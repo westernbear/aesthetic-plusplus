@@ -110,14 +110,17 @@ the one file. The options, events and exit codes are those above, with these dif
 
 | | |
 |---|---|
-| `--fonts <folder>` | Where fonts are: a project's uploads (with `index.json`) or `keepframe/fonts` (with `manifest.json`). Of several, the first that has a font wins |
+| `--fonts <folder>` | Where fonts are: a project's uploads (with `index.json`) or `keepframe/fonts` (with `manifest.json`). Of several, the first that has a font wins. A project without uploads has no such folder, and naming it does no harm |
 | `--spp N` | For `kind: "3d"` elements alone, 64 by default. Only a scene with one of those needs a GPU |
+| `--frame`, `--time` | The end of the scene, one past its last frame, is drawn as the last: nothing shows after that |
 | `--size`, `--assets` | Not used: a scene has a size of its own, and its files lie beside it. `--size` is refused |
-| `inspect` | `at[].elements` holds each element's `bbox` and `opacity` by its id, `bbox` being `null` where `visible` hides the element. There are no `markers`, `clips`, `nodes`, `texts` or `camera` |
+| `inspect` | `at[].elements` holds each element's `bbox` and `opacity` by its id, `bbox` being `null` where `visible` hides the element or it reaches behind the camera. There are no `markers`, `clips`, `nodes`, `texts` or `camera` |
 
 A file the scene names and no one can read, or an uploaded font that is gone, is an error. A
 stand-in for a font, a character no font has and a clip ffmpeg cannot play are warnings, in the
-`diagnostics` event.
+`diagnostics` event. A clip that breaks off before a frame the scene shows stops the render. Clips
+are WebM, MP4 or MOV files; a playlist in place of one is not followed, as it could name files
+outside the scene's folder.
 
 What it draws is what Chromium draws of Keepframe's page, compared pixel by pixel on one scene a
 feature (`fixtures/comp`), but for this:
@@ -125,7 +128,8 @@ feature (`fixtures/comp`), but for this:
 - Text in a font no folder has, `sans-serif` included, is set in the stand-in Keepframe's styled
   text already uses (Inter for most) with the warning `COMP004`. Chromium takes one of the
   machine's own fonts, so there the same scene looks different from machine to machine.
-- An enlarged layer is drawn at its final size. Chromium may enlarge its pixels.
+- An enlarged layer is drawn at its final size, where Chromium may enlarge its pixels. A 3D
+  element is not: it is traced at the size of its box and stretched, as on the page.
 - The labels of `ui` elements lie at fractions of a pixel, unhinted, like all other text.
 - A tilted element that reaches behind the camera is not drawn.
 

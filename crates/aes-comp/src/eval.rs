@@ -57,17 +57,21 @@ impl Homography {
         [a / w, b / w]
     }
 
-    /// The smallest upright box around `r`: x0, y0, x1, y1.
-    pub fn bbox(&self, r: Rect) -> [f64; 4] {
-        let corners = [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]].map(|p| self.apply(p));
+    /// The smallest upright box around `r`: x0, y0, x1, y1. None if any of it is behind the camera.
+    pub fn bbox(&self, r: Rect) -> Option<[f64; 4]> {
+        let corners = [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]];
+        if corners.iter().any(|c| self.depth(*c) <= 0.0) {
+            return None;
+        }
+        let corners = corners.map(|p| self.apply(p));
         let (x, y) = (corners.map(|c| c[0]), corners.map(|c| c[1]));
         let low = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
         let high = |v: [f64; 4]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-        [low(x), low(y), high(x), high(y)]
+        Some([low(x), low(y), high(x), high(y)])
     }
 
     /// Over 0 in front of the camera.
-    pub fn depth(&self, [x, y]: [f64; 2]) -> f64 {
+    fn depth(&self, [x, y]: [f64; 2]) -> f64 {
         self.0[2][0] * x + self.0[2][1] * y + self.0[2][2]
     }
 
@@ -146,7 +150,7 @@ impl Element {
     }
 
     /// The smallest upright box around it: x0, y0, x1, y1.
-    pub fn bbox(&self, f: f64, size: [u32; 2]) -> [f64; 4] {
+    pub fn bbox(&self, f: f64, size: [u32; 2]) -> Option<[f64; 4]> {
         self.place(f, size).homography().bbox(self.canonical.rect())
     }
 
@@ -276,6 +280,16 @@ mod tests {
         let h = e.place(0.0, [320, 180]).homography();
         let [x, y] = h.inverse().apply(h.apply([12.0, -7.0]));
         assert!((x - 12.0).abs() < 1e-9 && (y + 7.0).abs() < 1e-9, "{x} {y}");
+    }
+
+    #[test]
+    fn what_reaches_behind_the_camera_has_no_box() {
+        let turned = |ry: f64| {
+            element(json!({"canonical": {"width": 4000, "height": 10},
+            "tracks": {"ry": {"keys": [{"t": 0, "v": ry}]}}}))
+        };
+        assert!(turned(10.0).bbox(0.0, [320, 180]).is_some());
+        assert_eq!(turned(80.0).bbox(0.0, [320, 180]), None);
     }
 
     #[test]

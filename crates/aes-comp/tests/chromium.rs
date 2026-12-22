@@ -42,7 +42,7 @@ fn every_box_is_where_chromium_puts_it() {
         let scene = read(&name);
         for (frame, boxes) in boxes(&name) {
             for e in &scene.elements {
-                let (ours, theirs) = (e.bbox(f64::from(frame), scene.size), boxes[&e.id]);
+                let (ours, theirs) = (e.bbox(f64::from(frame), scene.size).unwrap(), boxes[&e.id]);
                 let off = ours.iter().zip(theirs).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
                 assert!(off <= BOX, "{name} frame {frame} {}: {ours:?} for {theirs:?}", e.id);
                 seen += 1;
@@ -364,5 +364,49 @@ fn an_element_without_what_its_kind_shows_is_its_texture() {
     let sprite = ours(&scene("sprite"), 0);
     for kind in ["text", "3d"] {
         assert!(ours(&scene(kind), 0).rgb == sprite.rgb, "{kind}");
+    }
+}
+
+#[test]
+fn a_model_fits_a_box_of_any_shape_and_any_time() {
+    // Wider than a scene for the path tracer may be, and on for ever.
+    let stage = open_with("model", |file| {
+        let e = &mut file["elements"][0];
+        e["visible"] = json!([i64::MIN, i64::MAX]);
+        (e["canonical"]["width"], e["canonical"]["height"]) = (json!(300.0), json!(40.0));
+        e["tracks"]["rx"] = json!({"keys": [{"t": 0, "v": 0.0}]});
+    });
+    let drawn = ours(&stage, 29);
+    let shows = |y: usize| (0..320).any(|x| drawn.rgb[y * 320 + x] != drawn.rgb[0]);
+    assert!(shows(90) && !shows(65) && !shows(115), "it is as high as its box");
+}
+
+#[test]
+fn a_poster_that_is_gone_stops_the_render_when_its_clip_is_gone_too() {
+    let open = |poster: &str| {
+        let mut file: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir("video").join("scene.json")).unwrap()).unwrap();
+        file["background"]["value"] = "assets/none.webm".into();
+        file["background"]["poster"] = poster.into();
+        let mut found = vec![];
+        let scene = Scene::from_value(file).unwrap();
+        let stage = Stage::open(scene, &dir("video"), Fonts::open(&[]).unwrap(), &mut found);
+        (stage.is_some(), found.into_iter().map(|d| d.code).collect::<Vec<_>>())
+    };
+    assert_eq!(open("assets/poster.png"), (true, vec!["COMP006".to_owned()]));
+    assert_eq!(open("assets/none.png"), (false, vec!["COMP006".to_owned(), "COMP002".to_owned()]));
+}
+
+#[test]
+fn a_scene_of_huge_numbers_is_drawn_all_the_same() {
+    for name in ["sprites", "tilt", "text_effects", "ui"] {
+        for (prop, v) in [("x", 1e300), ("y", -1e15), ("sx", 1e300), ("sy", 1e9), ("rot", 1e300), ("ry", 1e18)] {
+            let stage = open_with(name, |file| {
+                for e in file["elements"].as_array_mut().unwrap() {
+                    e["tracks"][prop] = json!({"keys": [{"t": 0, "v": v}]});
+                }
+            });
+            ours(&stage, 0);
+        }
     }
 }

@@ -295,6 +295,7 @@ follows.
 | Windows and macOS in CI | The same steps on all three systems, on the software or paravirtual adapter each runner has; text files are LF everywhere | Editors run on Windows GPUs. The goldens, the generated docs and the 32 KiB limit count bytes. |
 | The editor's scenes land within 2 px of Chromium's | One scene a feature with the pixels Chromium drew once (`fixtures/comp`); `aes-comp`'s tests compare the area of each element on its worst frame | A box comes from the numbers in the scene: a wrong font or a missing shadow left it where it was. |
 | Reference pictures of clips | `reference.py` draws until two runs in a row are the same | One run in 20 caught a clip before the frame it was sent to was up. |
+| Blurred shadows and glows from vello_cpu's Gaussian filter | Three box averages in `aes-comp`, as in Chromium | The bell curve reached farther: outside the letters a glow summed to 1.43 times Chromium's. |
 | Gradients behind a scene | Computed pixel by pixel, as the nearest color | vello_cpu paints from a table of colors, up to 2/255 off where a gradient is slow. |
 | The hemisphere light of Three.js | `Tracer::matte_sky`: the sky lights matte surfaces and shows in none that shine | As a plain sky it was reflected too, and lifted dark colors by 13 to 18 out of 255. |
 | One frame after another | `Stage::play` draws as many frames at once as there are cores, and hands them on in order | Each frame depends on nothing but its number and its clips' pictures, which one thread decodes in order. |

@@ -6,9 +6,11 @@ use aes_ir::Diagnostic;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
-pub const SCHEMA: &str = "keepframe.scene/1";
+const SCHEMA: &str = "keepframe.scene/1";
 /// The longest side of a frame or an element's box.
 const MAX_SIDE: f64 = 16384.0;
+/// Over two hours at 60 frames a second.
+const MAX_FRAMES: u64 = 500_000;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Scene {
@@ -22,9 +24,10 @@ pub struct Scene {
     pub ui: Option<UiModel>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundKind {
+    #[default]
     Color,
     Image,
     Gradient,
@@ -33,8 +36,10 @@ pub enum BackgroundKind {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Background {
+    #[serde(default)]
     pub kind: BackgroundKind,
     /// A color, or the image's or video's path.
+    #[serde(default = "black")]
     pub value: String,
     pub gradient: Option<Gradient>,
     #[serde(default)]
@@ -51,15 +56,17 @@ pub struct GradientKey {
     pub gradient: Gradient,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GradientKind {
+    #[default]
     Linear,
     Radial,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Gradient {
+    #[serde(default)]
     pub kind: GradientKind,
     pub stops: Vec<GradientStop>,
     /// CSS degrees: 0 points up, 90 right.
@@ -337,6 +344,9 @@ fn down() -> f64 {
 fn middle() -> [f64; 2] {
     [0.5, 0.5]
 }
+fn black() -> String {
+    "#000000".into()
+}
 fn zero() -> Track {
     Track { keys: vec![Key { t: 0.0, v: 0.0, ease: None }] }
 }
@@ -405,16 +415,18 @@ impl Scene {
         if !scene.size.iter().all(|s| (1..=MAX_SIDE as u32).contains(s)) {
             return Err(bad(None, format!("`size` is {:?}; a side is 1 to {MAX_SIDE} pixels", scene.size)));
         }
-        if !(scene.fps > 0.0 && scene.fps <= 1000.0) || scene.frames == 0 {
-            return Err(bad(None, format!("{} frames at {} fps", scene.frames, scene.fps)));
+        let drawable = scene.fps > 0.0 && scene.fps <= 1000.0 && (1..=MAX_FRAMES).contains(&scene.frames);
+        if !drawable {
+            let most = format!("up to {MAX_FRAMES} frames at up to 1000 fps can be drawn");
+            return Err(bad(None, format!("{} frames at {} fps: {most}", scene.frames, scene.fps)));
         }
         let bg = &scene.background;
         let background = || -> Result<(), String> {
             if bg.kind == BackgroundKind::Gradient && bg.gradient.is_none() && bg.gradient_keys.is_empty() {
                 return Err("a gradient background needs a gradient".into());
             }
-            if bg.kind == BackgroundKind::Color && rgba(&bg.value).is_none() {
-                return Err(format!("{:?} is not a color", bg.value));
+            if bg.kind == BackgroundKind::Color && rgba(&bg.value).is_none_or(|[.., a]| a < 255) {
+                return Err(format!("{:?} is not an opaque color like #102030", bg.value));
             }
             if !ascending(bg.gradient_keys.iter().map(|k| k.t)) || bg.video_rate <= 0.0 {
                 return Err("gradient keys go up in time, and `video_rate` is over 0".into());
@@ -453,6 +465,15 @@ mod tests {
     }
 
     #[test]
+    fn what_keepframe_leaves_out_is_its_default() {
+        let bg = with("/background", json!({})).unwrap().background;
+        assert_eq!((bg.kind, bg.value.as_str()), (BackgroundKind::Color, "#000000"));
+        let gradient = json!({"stops": [{"offset": 0, "color": "#000"}, {"offset": 1, "color": "#fff"}]});
+        let bg = with("/background", json!({"kind": "gradient", "gradient": gradient})).unwrap().background;
+        assert_eq!(bg.gradient.unwrap().kind, GradientKind::Linear);
+    }
+
+    #[test]
     fn a_scene_that_cannot_be_drawn_is_refused_where_it_is_wrong() {
         assert!(with("/id", json!("t")).is_ok());
         let element = "/elements/0";
@@ -462,8 +483,10 @@ mod tests {
             ("/size", json!([64, 1_000_000]), None),
             ("/fps", json!(0), None),
             ("/frames", json!(0), None),
+            ("/frames", json!(1_000_000_000_000u64), None),
             ("/background", json!({"kind": "gradient", "value": ""}), Some("#background")),
             ("/background/value", json!("url(x)"), Some("#background")),
+            ("/background/value", json!("#10203080"), Some("#background")),
             (&format!("{element}/visible"), json!([9, 3]), Some("a")),
             (&format!("{element}/canonical/width"), json!(-1), Some("a")),
             (&format!("{element}/canonical/font/size_px"), json!(0), Some("a")),

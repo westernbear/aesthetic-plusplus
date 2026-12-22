@@ -65,7 +65,7 @@ struct Axes {
 /// `index.json`: what was uploaded to a project.
 #[derive(Deserialize)]
 struct Index {
-    fonts: Vec<Upload>,
+    fonts: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -79,7 +79,8 @@ struct Upload {
 
 impl Fonts {
     /// Reads what each folder lists, a project's own (`index.json`) or Keepframe's set
-    /// (`manifest.json`). A family in two folders comes from the first.
+    /// (`manifest.json`). A family in two folders comes from the first. A project nothing was
+    /// uploaded to has no list, and no folder either.
     pub fn open(folders: &[PathBuf]) -> Result<Fonts, String> {
         let mut files = vec![];
         for folder in folders {
@@ -87,7 +88,9 @@ impl Fonts {
             let bad = |e: &dyn std::fmt::Display| format!("{}: {e}", folder.display());
             if let Ok(text) = list("index.json") {
                 let index: Index = serde_json::from_str(&text).map_err(|e| bad(&e))?;
-                files.extend(index.fonts.into_iter().map(|f| File {
+                // Keepframe skips what it cannot use too. A text that needs it says so.
+                let uploads = index.fonts.into_iter().filter_map(|f| serde_json::from_value::<Upload>(f).ok());
+                files.extend(uploads.filter(|f| folder.join(&f.file).is_file()).map(|f| File {
                     folder: folder.clone(),
                     path: f.file,
                     family: f.family,
@@ -97,8 +100,7 @@ impl Fonts {
                 }));
                 continue;
             }
-            let text =
-                list("manifest.json").map_err(|_| bad(&"no manifest.json or index.json that lists its fonts"))?;
+            let Ok(text) = list("manifest.json") else { continue };
             let manifest: Manifest = serde_json::from_str(&text).map_err(|e| bad(&e))?;
             files.extend(manifest.families.into_iter().flat_map(|family| {
                 let folder = folder.join("files");
@@ -153,10 +155,13 @@ impl Fonts {
         let weight = font.weight.round().clamp(100.0, 900.0);
         let name = &font.family_guess;
         let mut say = |code, message: String| found.push(Diagnostic::new(code, Some(at.into()), message));
-        let mut category = String::new();
+        let category;
         let mut named = true;
-        let primary = if let Some(file) = &font.file {
-            self.face(dir, file, weight)
+        // A file of its own that cannot be read gives way to the family, as on the page.
+        let own = font.file.as_ref().and_then(|file| self.face(dir, file, weight).ok());
+        let primary = if let Some(face) = own {
+            category = self.find(name, weight).map(|file| file.category).unwrap_or_default();
+            Ok(face)
         } else {
             let mut file = self.find(name, weight);
             if file.is_none() {
@@ -268,7 +273,7 @@ impl Face {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn resolve(font: serde_json::Value, text: &str) -> (Option<Faces>, Vec<String>) {
         let comp = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/comp"));
@@ -296,7 +301,41 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_without_a_list_is_refused() {
-        assert!(Fonts::open(&[PathBuf::from(env!("CARGO_MANIFEST_DIR"))]).is_err());
+    fn a_project_without_uploads_has_no_fonts_of_its_own() {
+        // Keepframe makes the folder, and the list in it, with the first upload.
+        let comp = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/comp"));
+        let mut fonts = Fonts::open(&[comp.join("none"), comp.join("ui"), comp.join("fonts")]).unwrap();
+        assert!(fonts.find("Josefin Slab", 400.0).is_some());
+        assert!(fonts.resolve("e", &Font::default(), "a", comp, &mut vec![]).is_some());
+    }
+
+    #[test]
+    fn uploads_are_found_as_keepframe_finds_them() {
+        let comp = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/comp"));
+        let project = std::env::temp_dir().join(format!("aes-comp-fonts-{}", std::process::id()));
+        std::fs::create_dir_all(project.join("fonts")).unwrap();
+        let copy = |from: &str, to: &str| std::fs::copy(comp.join(from), project.join(to)).unwrap();
+        copy("fonts/files/JosefinSlab.woff2", "fonts/slab.woff2");
+        copy("fonts/files/JosefinSlab.woff2", "pinned.woff2");
+        copy("uploads/ac6428f632e97e3ced22a68341f8ac35840c09237649a3262b97c00725c511d0.ttf", "fonts/kr.ttf");
+        // One entry is broken, and one lists a file that is gone.
+        let index = json!({"fonts": [
+            {"family": "House Slab"},
+            {"family": "House Slab", "file": "gone.woff2", "weight_range": [100, 700], "category": "slab"},
+            {"family": "House Slab", "file": "slab.woff2", "weight_range": [100, 700], "category": "slab"},
+            {"family": "Noto Serif KR", "file": "kr.ttf", "weight_range": [700, 700]},
+        ]});
+        std::fs::write(project.join("fonts/index.json"), index.to_string()).unwrap();
+        let mut fonts = Fonts::open(&[project.join("fonts")]).unwrap();
+        // A pinned file that is gone gives way to the family; one that is there keeps the
+        // family's kind, so Hangul comes from the serif font.
+        for file in [Value::Null, json!("gone.woff2"), json!("pinned.woff2")] {
+            let font = json!({"family_guess": "House Slab", "source": "uploaded", "file": file});
+            let mut found = vec![];
+            let faces = fonts.resolve("e", &serde_json::from_value(font).unwrap(), "가", &project, &mut found);
+            let faces = faces.unwrap_or_else(|| panic!("{file}: {found:?}"));
+            assert!(faces.named && faces.fallback.is_some() && found.is_empty(), "{file}: {found:?}");
+        }
+        std::fs::remove_dir_all(project).unwrap();
     }
 }

@@ -13,9 +13,8 @@ mod ui;
 mod video;
 
 pub use draw::{Pen, Stage};
-pub use eval::Homography;
 pub use fonts::Fonts;
-pub use scene::{Element, Prop, SCHEMA, Scene};
+pub use scene::{Element, Prop, Scene};
 pub use video::{Pictures, Reel};
 
 aes_ir::codes! {

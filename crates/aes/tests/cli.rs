@@ -460,6 +460,10 @@ fn a_keepframe_scene_is_drawn_from_its_own_folder_and_fonts() {
     render("video", "one.png", &["--frame", "5"]);
     let file = |at: &str| std::fs::read(d.join(at)).unwrap();
     assert!(file("one.png") == file("frames/f_00005.png") && file("one.png") != file("frames/f_00004.png"));
+    // The end is one frame past the last, where nothing shows any more.
+    render("video", "last.png", &["--frame", "29"]);
+    render("video", "end.png", &["--time", "1"]);
+    assert!(file("end.png") == file("last.png"));
     // The labels name no font, so they get a stand-in, and the render says so.
     let said = render("ui", "ui.mp4", &["--fonts", fonts.to_str().unwrap()]);
     assert_eq!((&said[0]["event"], &said[0]["diagnostics"][0]["code"]), (&json!("diagnostics"), &json!("COMP004")));
@@ -486,6 +490,8 @@ fn inspect_boxes_the_elements_of_a_keepframe_scene_as_chromium_does() {
         compared += 1;
     }
     assert!(compared > 3, "{elements:?}");
+    let at = |more: &[&str]| -> Value { serde_json::from_slice(&on_comp("inspect", "sprites", more).stdout).unwrap() };
+    assert_eq!(at(&["--time", "1"])["at"], at(&["--frame", "29"])["at"]);
 }
 
 #[test]

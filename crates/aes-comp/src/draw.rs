@@ -158,7 +158,9 @@ impl Stage {
         let bg = &scene.background;
         let background = match bg.kind {
             BackgroundKind::Video if !play(None, "#background", &bg.value, bg.video_rate, found) => {
-                bg.poster.as_ref().and_then(|poster| open("#background", poster, found))
+                let poster = bg.poster.as_ref().map(|poster| open("#background", poster, found));
+                whole &= !matches!(poster, Some(None));
+                poster.flatten()
             }
             BackgroundKind::Image => {
                 let picture = open("#background", &bg.value, found);
@@ -185,7 +187,7 @@ impl Stage {
             let c = &e.canonical;
             // What the page puts into the element's box.
             let look = if let (Kind::Model, Some(path)) = (e.kind, &c.model) {
-                let model = Model::open(i, e, path, dir, scene.fps);
+                let model = Model::open(i, e, path, dir, scene.frames);
                 let missing = |why| found.push(Diagnostic::new(&MISSING_ASSET, Some(e.id.clone()), why));
                 model.map(|m| models.push(m)).map_err(missing).ok().map(|()| Look::Nothing)
             } else if e.kind == Kind::Ui {
@@ -342,7 +344,10 @@ impl Stage {
         };
         let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| [x, y]);
         // ponytail: an element that reaches behind the camera is not drawn; clip it there if one ever does.
-        if corners.iter().any(|c| h.depth(*c) <= 0.0) {
+        let [x0, y0, x1, y1] = h.bbox(r)?;
+        let frame = Rect::new(0.0, 0.0, f64::from(self.scene.size[0]), f64::from(self.scene.size[1]));
+        let at = Rect::new(x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0).expand().intersect(frame);
+        if at.area() <= 0.0 {
             return None;
         }
         // Drawn as large as its nearest corner shows it, so that it is sharp there.
@@ -363,12 +368,6 @@ impl Stage {
         let mut drawn = Pixmap::new(w, h_);
         ctx.render(&mut drawn, &mut Resources::new());
 
-        let [x0, y0, x1, y1] = h.bbox(r);
-        let frame = Rect::new(0.0, 0.0, f64::from(self.scene.size[0]), f64::from(self.scene.size[1]));
-        let at = Rect::new(x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0).expand().intersect(frame);
-        if at.area() <= 0.0 {
-            return None;
-        }
         let back = h.inverse();
         let mut seen = Pixmap::new(at.width() as u16, at.height() as u16);
         let across = at.width() as usize;

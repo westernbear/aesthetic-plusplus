@@ -17,6 +17,8 @@ use vello_cpu::{PaintType, RenderContext};
 
 /// The largest font, in pixels, and how many times its line's height it may be.
 const LARGEST: (f64, f64) = (4096.0, 8.0);
+/// The largest Chromium itself sets.
+const LARGEST_PLAIN: f64 = 10_000.0;
 
 /// Laid out text, in pixels from its box's corner.
 pub struct Text {
@@ -192,11 +194,14 @@ impl Setting<'_> {
 impl Text {
     pub fn set(c: &Canonical, text: &str, font: &Font, faces: &Faces) -> Text {
         let r = Rect::new(0.0, 0.0, c.width, c.height);
-        let plain = TextStyle::default();
-        let style = c.style.as_ref().unwrap_or(&plain);
+        // A text without a style in a font it does not carry is plain text to the page.
+        let plain = !faces.named && c.style.is_none();
+        let none = TextStyle::default();
+        let style = c.style.as_ref().unwrap_or(&none);
         let side = r.width().max(r.height()).max(1.0);
-        let line_h = round4(r.height() / text.split('\n').count() as f64);
-        let px = round4(font.size_px.min(LARGEST.0).min((LARGEST.1 * line_h).max(LARGEST.1)));
+        let line_h = round4(r.height() / if plain { 1 } else { text.split('\n').count() } as f64);
+        let largest = if plain { LARGEST_PLAIN } else { LARGEST.0.min((LARGEST.1 * line_h).max(LARGEST.1)) };
+        let px = round4(font.size_px.min(largest));
         let tracking = px * style.tracking_em.clamp(-0.5, 2.0);
         let first = faces.primary.baseline(px, line_h);
         let (dx, dy) = (lu(style.dx.clamp(-side, side)), lu(style.dy.clamp(-side, side)));
@@ -225,8 +230,8 @@ impl Text {
             _ => e.offset.0.abs().max(e.offset.1.abs()) + 2.0 * e.blur + 1.0,
         });
         let pad = reach.fold(0.0, f64::max).ceil();
-        // Plain text in a font the page does not carry runs out of its box.
-        let clip = (faces.named || c.style.is_some()).then(|| r.inflate(pad, pad));
+        // Plain text runs out of its box.
+        let clip = (!plain).then(|| r.inflate(pad, pad));
         for e in effects.iter_mut().filter(|e| e.kind != EffectKind::Stroke && e.blur > 0.0) {
             let shape = Affine::translate(e.offset) * slant * glyphs.clone();
             e.blurred = blurred(&shape, clip.unwrap_or(r), e.color.with_alpha(e.opacity as f32), e.blur / 2.0);
@@ -286,5 +291,32 @@ impl Text {
         }
         ctx.pop_layer();
         ctx.set_transform(before);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Fonts;
+    use serde_json::json;
+    use std::path::Path;
+
+    #[test]
+    fn a_line_is_as_high_as_the_page_makes_it() {
+        // Text the page has a font for shares its box among its lines. Any other it sets as plain
+        // text, each line as high as the box and as large as asked.
+        let comp = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/comp"));
+        let mut fonts = Fonts::open(&[comp.join("fonts")]).unwrap();
+        let mut height = |family: &str, px: f64| {
+            let canonical = json!({"width": 100, "height": 2, "font": {"family_guess": family, "size_px": px}});
+            let c: Canonical = serde_json::from_value(canonical).unwrap();
+            let font = c.font.as_ref().unwrap();
+            let faces = fonts.resolve("e", font, "x\nx", comp, &mut vec![]).unwrap();
+            Text::set(&c, "x\nx", font, &faces).glyphs.bounding_box().height()
+        };
+        let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+        let (named, plain) = (height("Josefin Slab", 4.0), height("sans-serif", 4.0));
+        assert!(near(plain - named, 1.0), "{named} {plain}");
+        assert!(height("sans-serif", 60.0) > 2.0 * height("Josefin Slab", 60.0));
     }
 }

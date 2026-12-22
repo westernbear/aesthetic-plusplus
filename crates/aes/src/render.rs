@@ -132,13 +132,19 @@ impl Shot {
         if is_comp(&file) { self.inspect_comp(file) } else { self.inspect_ir(file) }
     }
 
+    /// The frames asked for. A Keepframe scene shows nothing past its last, so its end is that one.
+    fn comp_frames(&self, scene: &aes_comp::Scene) -> Result<Vec<f64>, Fail> {
+        let last = (scene.frames - 1) as f64;
+        Ok(self.pick.of(scene.frames, scene.fps)?.into_iter().map(|f| f.min(last)).collect())
+    }
+
     fn inspect_comp(&self, file: Value) -> Result<Value, Fail> {
         let scene = self.load_comp(file)?;
         let total = scene.frames;
         let mut at = vec![];
-        for f in self.pick.of(total, scene.fps)? {
+        for f in self.comp_frames(&scene)? {
             let element = |e: &aes_comp::Element| {
-                let bbox = e.shows(f).then(|| round(e.bbox(f, scene.size)));
+                let bbox = if e.shows(f) { e.bbox(f, scene.size).map(round) } else { None };
                 (e.id.clone(), json!({"bbox": bbox, "opacity": e.prop(Prop::Opacity, f)}))
             };
             let elements: Map<String, Value> = scene.elements.iter().map(element).collect();
@@ -286,7 +292,7 @@ impl Render {
             self.say_found(&found)?;
         }
         let scene = stage.scene();
-        let frames = self.shot.pick.of(scene.frames, scene.fps)?;
+        let frames = self.shot.comp_frames(scene)?;
         let sink = self.sink(&frames, |codec| Encoder::start_bytes(&self.out, codec, scene.fps, scene.size))?;
         let mut delivery = self.delivery(sink, frames.len());
         stage.play(&frames, |f, drawn| delivery.push(f, &Shown::Drawn(scene.size, drawn.data_as_u8_slice())))?;
