@@ -110,6 +110,16 @@ impl Canonical {
         let [x, y] = [-self.anchor[0] * self.width, -self.anchor[1] * self.height];
         Rect::new(x, y, x + self.width, y + self.height)
     }
+
+    /// What the text says on frame `f`: the last step at or before it (holding the first before
+    /// that), or the static text when there are no steps.
+    pub fn text_at(&self, f: f64) -> &str {
+        if self.text_steps.is_empty() {
+            return self.text.as_deref().unwrap_or("");
+        }
+        let next = self.text_steps.partition_point(|s| s.t <= f).max(1);
+        &self.text_steps[next - 1].text
+    }
 }
 
 /// A CSS length as Blink lays it out: four decimals in the page, then 64ths of a pixel.
@@ -129,6 +139,18 @@ impl Element {
 
     pub fn shows(&self, f: f64) -> bool {
         self.visible[0] as f64 <= f && f <= self.visible[1] as f64
+    }
+
+    /// Letter spacing in em on frame `f`: the element's own track, else its canonical track,
+    /// else the style's fixed value.
+    pub fn tracking_em(&self, f: f64) -> f64 {
+        if let Some(t) = self.tracks.get(&Prop::Tracking) {
+            t.at(f)
+        } else if let Some(t) = &self.canonical.tracking {
+            t.at(f)
+        } else {
+            self.canonical.style.as_ref().map_or(0.0, |s| s.tracking_em)
+        }
     }
 
     /// Where it is drawn: half a pixel beside its `bbox` if a side is odd and centered. Chromium
@@ -317,5 +339,37 @@ mod tests {
         assert_eq!([0.0, 1.0, 2.0, 3.0].map(|f| source_frame(f, 0.5)), [0, 0, 1, 1]);
         assert_eq!([-1.0, 0.0, 3.0].map(|f| source_frame(f, 2.0)), [0, 0, 6]);
         assert_eq!(source_frame(30.0, 0.1), 3);
+    }
+
+    #[test]
+    fn text_steps_hold_the_last_step_and_tracking_prefers_the_element_track() {
+        let stepped = element(json!({
+            "kind": "text",
+            "canonical": {"width": 40, "height": 20, "text": "final",
+                "text_steps": [{"t": 5.0, "text": ""}, {"t": 10.0, "text": "5"}, {"t": 15.0, "text": "10"}],
+                "style": {"tracking_em": 0.1}},
+        }));
+        let want = ["", "", "", "", "5", "5", "10", "10"];
+        assert_eq!([0.0, 4.9, 5.0, 9.9, 10.0, 14.9, 15.0, 99.0].map(|f| stepped.canonical.text_at(f)), want);
+        let plain = element(json!({"canonical": {"width": 10, "height": 10, "text": "hi"}}));
+        assert_eq!(plain.canonical.text_at(12.0), "hi");
+
+        // Style, then canonical.tracking, then the element's own track wins.
+        assert_eq!(stepped.tracking_em(0.0), 0.1);
+        let canon = element(json!({
+            "canonical": {"width": 10, "height": 10, "text": "a",
+                "style": {"tracking_em": 0.1},
+                "tracking": {"keys": [{"t": 0, "v": 0.2}, {"t": 10, "v": 0.4}]}},
+        }));
+        assert!((canon.tracking_em(5.0) - 0.3).abs() < 1e-9);
+        assert_eq!([0.0, 10.0].map(|f| canon.tracking_em(f)), [0.2, 0.4]);
+        let own = element(json!({
+            "canonical": {"width": 10, "height": 10, "text": "a",
+                "tracking": {"keys": [{"t": 0, "v": 0.2}]}},
+            "tracks": {"tracking": {"keys": [{"t": 0, "v": 0.7}, {"t": 10, "v": -0.1}]}},
+        }));
+        assert!((own.tracking_em(5.0) - 0.3).abs() < 1e-9);
+        assert_eq!(own.prop(Prop::Tracking, 0.0), 0.7);
+        assert_eq!(plain.prop(Prop::Tracking, 0.0), 0.0);
     }
 }

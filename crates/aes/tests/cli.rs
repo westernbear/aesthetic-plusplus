@@ -517,3 +517,116 @@ fn a_keepframe_scene_that_would_be_drawn_wrong_is_not_drawn() {
     assert!(code == Some(1) && said.contains("COMP002"), "{said}");
     assert!(!out.exists());
 }
+
+#[test]
+fn a_launch_scene_inspect_reports_qc_and_effective_text_size() {
+    let d = dir("comp2-inspect");
+    let scene = json!({
+        "schema": "keepframe.scene/2", "id": "t", "size": [320, 180], "fps": 30, "frames": 10,
+        "background": {"kind": "color", "value": "#000000"},
+        "elements": [{
+            "id": "title", "kind": "text", "visible": [0, 9],
+            "canonical": {"width": 200, "height": 40, "anchor": [0.0, 0.0], "text": "Hello",
+                "color": "#ffffff", "font": {"family_guess": "Josefin Slab", "weight": 700, "size_px": 30.0}},
+            "tracks": {
+                "x": {"keys": [{"t": 0, "v": 10.0}]},
+                "y": {"keys": [{"t": 0, "v": 10.0}]},
+                "sx": {"keys": [{"t": 0, "v": 1.0}, {"t": 5, "v": 1.5}]},
+                "sy": {"keys": [{"t": 0, "v": 1.0}, {"t": 5, "v": 0.8}]},
+            },
+            "z": {"keys": [{"t": 0, "v": 1}]},
+            "qc": {"text": true, "words": 1, "size_px": 34.123},
+        }],
+    });
+    let path = d.join("scene.json");
+    std::fs::write(&path, scene.to_string()).unwrap();
+    let ran =
+        Command::new(env!("CARGO_BIN_EXE_aes")).arg("inspect").arg(&path).args(["--frame", "5"]).output().unwrap();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stderr));
+    let seen: Value = serde_json::from_slice(&ran.stdout).unwrap();
+    let e = &seen["at"][0]["elements"]["title"];
+    assert_eq!((&e["qc"]["text"], &e["qc"]["words"]), (&json!(true), &json!(1)), "{e}");
+    assert!((e["qc"]["size_px"].as_f64().unwrap() - 34.12).abs() < 0.001, "{e}");
+    assert!((e["size_px"].as_f64().unwrap() - 45.0).abs() < 0.001, "30 * max(1.5, 0.8): {e}");
+    assert!(e["bbox"].is_array(), "{e}");
+    assert_eq!(e["opacity"], 1.0);
+}
+
+#[test]
+fn a_launch_render_reports_motion_blur_and_its_overrides() {
+    let d = dir("comp2-render");
+    std::fs::create_dir_all(d.join("assets")).unwrap();
+    let patch = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/comp/sprites/assets/patch.png");
+    std::fs::copy(patch, d.join("assets/patch.png")).unwrap();
+    let scene = json!({
+        "schema": "keepframe.scene/2", "id": "t", "size": [64, 36], "fps": 30, "frames": 30,
+        "background": {"kind": "color", "value": "#000000"},
+        "post": {
+            "grain": {"amount": 0.1, "seed": 1234567, "variants": 6, "blend": "overlay"},
+            "vignette": {"amount": 0.2},
+        },
+        "motion_blur": {"shutter": 0.5, "max_samples": 8, "start_threshold": 0.002, "split_threshold": 0.004},
+        "elements": [{
+            "id": "box", "kind": "sprite", "visible": [0, 29],
+            "canonical": {"width": 6.0, "height": 10.0, "anchor": [0.0, 0.0], "texture": "assets/patch.png"},
+            "tracks": {
+                "x": {"keys": [{"t": 0, "v": -60.0}, {"t": 10, "v": 120.0}]},
+                "y": {"keys": [{"t": 0, "v": 13.0}]},
+            },
+            "z": {"keys": [{"t": 0, "v": 1}]},
+        }],
+    });
+    let path = d.join("scene.json");
+    std::fs::write(&path, scene.to_string()).unwrap();
+    let run = |more: &[&str]| {
+        let out = d.join("shot.png");
+        let args =
+            [&["render", path.to_str().unwrap(), "--json", "--frame", "5", "--out", out.to_str().unwrap()], more]
+                .concat();
+        let ran = Command::new(env!("CARGO_BIN_EXE_aes")).args(&args).output().unwrap();
+        assert!(
+            ran.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&ran.stdout),
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        json_lines(&ran.stdout)
+    };
+    let said = run(&["--shutter", "0.5", "--samples", "8"]);
+    let frame = said.iter().find(|e| e["event"] == "frame").unwrap();
+    let (samples, blurred) = (frame["samples"].as_u64().unwrap(), &frame["blurred"]);
+    assert!((3..=8).contains(&samples) && *blurred == json!(true), "{frame}");
+    let done = said.last().unwrap();
+    assert_eq!(
+        (done["event"].as_str(), done["frames"].as_u64(), done["samples"].as_u64(), done["blurred"].as_u64()),
+        (Some("done"), Some(1), Some(samples), Some(1)),
+        "{done}"
+    );
+    let said = run(&["--samples", "1"]);
+    let frame = said.iter().find(|e| e["event"] == "frame").unwrap();
+    assert_eq!((frame["samples"].as_u64(), &frame["blurred"]), (Some(1), &json!(false)), "{frame}");
+    let done = said.last().unwrap();
+    assert_eq!(
+        (done["frames"].as_u64(), done["samples"].as_u64(), done["blurred"].as_u64()),
+        (Some(1), Some(1), Some(0)),
+        "{done}"
+    );
+    let bad = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args(["render", path.to_str().unwrap(), "--shutter", "nan", "--out", d.join("bad.png").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2), "an invalid shutter is a usage error");
+    let too_many = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args(["render", path.to_str().unwrap(), "--samples", "257", "--out", d.join("many.png").to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(too_many.status.code(), Some(2), "over 256 samples is a usage error");
+    let ir_scene = ir(&d, (64, 36));
+    let out = d.join("ir.png");
+    let ran = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args(["render", ir_scene.to_str().unwrap(), "--spp", "1", "--shutter", "0.5", "--out", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(2), "{}", String::from_utf8_lossy(&ran.stderr));
+    assert!(String::from_utf8_lossy(&ran.stderr).contains("--shutter"));
+}

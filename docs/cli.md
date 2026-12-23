@@ -99,7 +99,7 @@ report them where nothing is wrong.
 ## Keepframe scenes
 
 `render` and `inspect` also take a Keepframe `scene.json`, told by its `"schema":
-"keepframe.scene/1"`, and draw it without a browser:
+"keepframe.scene/1"` or `"keepframe.scene/2"`, and draw it without a browser:
 
 ```sh
 aes render project/scene.json --fonts project/fonts --fonts keepframe/fonts --out out.mp4 --json
@@ -121,6 +121,24 @@ stand-in for a font, a character no font has and a clip ffmpeg cannot play are w
 `diagnostics` event. A clip that breaks off before a frame the scene shows stops the render. Clips
 are WebM, MP4 or MOV files; a playlist in place of one is not followed, as it could name files
 outside the scene's folder.
+
+### Launch scenes (`keepframe.scene/2`)
+
+A Keepframe launch lowerer saves `"schema": "keepframe.scene/2"`, which adds the launch page's
+effects to the same scene. `inspect` and `render` read it as they do `/1`; a `/1` scene draws
+unchanged:
+
+| Field or option | |
+|---|---|
+| `post` | `grain` (`amount`, seeded `seed`, `variants`, `blend`) and `vignette` (`amount`), drawn once over each finished frame. Grain tiles are deterministic and cycle one per frame |
+| `motion_blur` | `shutter`, `max_samples` (1 to 256), `start_threshold`, `split_threshold`: adaptive sub-frame supersampling. Still frames take one sample; moving frames take two or more up to `max_samples`, averaged with trapezoid weights and a single post pass |
+| `--shutter F`, `--samples N` | Override the scene's `motion_blur`. `--samples 1` turns motion blur off; `--samples` is 1 to 256; either option only goes with a Keepframe scene and exits 2 on an IR |
+| `inspect` | Also emits each element's `qc` block (`text`, `words`, `size_px`) when the scene has one, and a text element's effective rendered `size_px` (its font size scaled by the larger of `|sx|` and `|sy|`) |
+| `render --json` | Each `frame` event adds `samples` and `blurred`; the final `done` event adds `frames`, `samples` and `blurred` totals |
+
+Sound events (`events.json`) and the QC manifest (`launch_qc.json`) belong to the caller that
+lowers the storyboard, not to `aes`: the engine draws what the scene says and reports only frames,
+boxes and blur statistics.
 
 What it draws is what Chromium draws of Keepframe's page, compared pixel by pixel on one scene a
 feature (`fixtures/comp`), but for this:

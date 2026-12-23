@@ -25,6 +25,11 @@ impl Picture {
         Picture::new(Pixmap::from_parts(rgba, w, h, PixelMetadata::new(ImageAlphaType::Alpha, true)))
     }
 
+    /// The pixels themselves.
+    pub(crate) fn pixmap(&self) -> &Pixmap {
+        &self.full
+    }
+
     /// A paint of the picture and the size it has in it, for drawing `to` pixels wide and high. A
     /// picture shrunk by more than about a third is painted from a smaller copy, whose pixels each
     /// stand for all they cover.
@@ -97,17 +102,56 @@ fn half(from: &Pixmap) -> Pixmap {
     out
 }
 
+/// The largest window three box passes use, so a wild deviation cannot overflow arithmetic.
+const MAX_BLUR_WINDOW: usize = 1 << 20;
+
+/// Most pixels a temporary picture may have, so hostile spreads and blurs cannot exhaust memory.
+pub(crate) const MAX_PIXELS: u64 = 64_000_000;
+
+/// Most pixels one blur pass may touch, so a huge blur or offscreen cannot exhaust memory.
+pub(crate) const MAX_BLUR_PIXELS: u64 = 16_000_000;
+
+/// A whole width and height as pixmap dimensions, refusing degenerate, non-finite and
+/// unreasonably large pictures.
+pub(crate) fn whole_size(w: f64, h: f64) -> Option<(u16, u16)> {
+    if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 || w > f64::from(u16::MAX) || h > f64::from(u16::MAX) {
+        return None;
+    }
+    let (w, h) = (w as u16, h as u16);
+    (w > 0 && h > 0 && u64::from(w) * u64::from(h) <= MAX_PIXELS).then_some((w, h))
+}
+
+/// Like `whole_size`, also refusing pictures larger than a blur can afford.
+pub(crate) fn blur_size(w: f64, h: f64) -> Option<(u16, u16)> {
+    let (w, h) = whole_size(w, h)?;
+    (u64::from(w) * u64::from(h) <= MAX_BLUR_PIXELS).then_some((w, h))
+}
+
+/// The box window of Chromium's three box passes for a Gaussian `deviation`.
+fn blur_window(deviation: f64) -> usize {
+    if !deviation.is_finite() || deviation <= 0.0 {
+        return 1;
+    }
+    let window = deviation * 3.0 * (2.0 * PI).sqrt() / 4.0 + 0.5;
+    if window >= MAX_BLUR_WINDOW as f64 { MAX_BLUR_WINDOW } else { (window as usize).max(1) }
+}
+
+/// How far a blur of `deviation` reaches from what it blurs.
+pub fn blur_reach(deviation: f64) -> f64 {
+    1.5 * blur_window(deviation) as f64 + 1.0
+}
+
 /// `shape` filled with `color` and blurred by `deviation`, as far as it shows inside `clip`, and
 /// where that is. The blur is Chromium's: three box averages that come close to a bell curve but
 /// end sooner.
 pub fn blurred(shape: &BezPath, clip: Rect, color: AlphaColor<Srgb>, deviation: f64) -> Option<(Picture, Rect)> {
-    let window = ((deviation * 3.0 * (2.0 * PI).sqrt() / 4.0 + 0.5) as usize).max(1);
-    let reach = 1.5 * window as f64 + 1.0;
-    let r = shape.bounding_box().inflate(reach, reach).intersect(clip.inflate(reach, reach)).expand();
-    if r.area() <= 0.0 {
+    if !deviation.is_finite() || deviation < 0.0 {
         return None;
     }
-    let (w, h) = (r.width() as u16, r.height() as u16);
+    let window = blur_window(deviation);
+    let reach = blur_reach(deviation);
+    let r = shape.bounding_box().inflate(reach, reach).intersect(clip.inflate(reach, reach)).expand();
+    let (w, h) = blur_size(r.width(), r.height())?;
     let mut ctx = RenderContext::new(w, h);
     ctx.set_transform(Affine::translate(-r.origin().to_vec2()));
     ctx.set_paint(color);
@@ -115,8 +159,12 @@ pub fn blurred(shape: &BezPath, clip: Rect, color: AlphaColor<Srgb>, deviation: 
     ctx.flush();
     let mut out = Pixmap::new(w, h);
     ctx.render(&mut out, &mut Resources::new());
-    let alpha: Vec<f32> = out.data().iter().map(|p| f32::from(p.a)).collect();
-    let alpha = averaged(&averaged(&alpha, w.into(), window), h.into(), window);
+    let n = usize::from(w) * usize::from(h);
+    let mut alpha = Vec::with_capacity(n);
+    alpha.extend(out.data().iter().map(|p| f32::from(p.a)));
+    let mut scratch = vec![0.0f32; n];
+    averaged_into(&alpha, w.into(), window, &mut scratch);
+    averaged_into(&scratch, h.into(), window, &mut alpha);
     let full = color.to_rgba8();
     for (pixel, a) in out.data_mut().iter_mut().zip(alpha) {
         let [r, g, b] = [full.r, full.g, full.b].map(|c| (f32::from(c) * a / 255.0).round() as u8);
@@ -125,27 +173,118 @@ pub fn blurred(shape: &BezPath, clip: Rect, color: AlphaColor<Srgb>, deviation: 
     Some((Picture::new(out), r))
 }
 
+/// `pic` blurred by `deviation`, with the same three box passes on every premultiplied channel.
+pub fn blur_picture(pic: &Picture, deviation: f64) -> Picture {
+    let src = &pic.full;
+    let (w, h) = (usize::from(src.width()), usize::from(src.height()));
+    if !deviation.is_finite() || deviation <= 0.0 || w == 0 || h == 0 {
+        return Picture::new(src.as_ref().clone());
+    }
+    let n = w * h;
+    if n as u64 > MAX_BLUR_PIXELS {
+        return Picture::new(src.as_ref().clone());
+    }
+    let window = blur_window(deviation);
+    // Two buffers serve all four channels one at a time, not four channel copies plus four outputs.
+    let mut channel = vec![0.0f32; n];
+    let mut scratch = vec![0.0f32; n];
+    let mut out = Pixmap::new(src.width(), src.height());
+    for c in 0..4 {
+        for (dst, pixel) in channel.iter_mut().zip(src.data()) {
+            *dst = f32::from(match c {
+                0 => pixel.r,
+                1 => pixel.g,
+                2 => pixel.b,
+                _ => pixel.a,
+            });
+        }
+        averaged_into(&channel, w, window, &mut scratch);
+        averaged_into(&scratch, h, window, &mut channel);
+        for (pixel, v) in out.data_mut().iter_mut().zip(channel.iter()) {
+            let v = v.round().clamp(0.0, 255.0) as u8;
+            match c {
+                0 => pixel.r = v,
+                1 => pixel.g = v,
+                2 => pixel.b = v,
+                _ => pixel.a = v,
+            }
+        }
+    }
+    Picture::new(out)
+}
+
+/// CSS `brightness(b)` and `saturate(s)` on `pic`, keeping its alpha. Works on straight colors and
+/// premultiplies them back; does nothing when both are 1.
+pub fn filter_color(pic: &mut Picture, brightness: f64, saturate: f64) {
+    if brightness == 1.0 && saturate == 1.0 {
+        return;
+    }
+    let src = &pic.full;
+    let brightness = brightness.max(0.0);
+    let saturate = saturate.max(0.0);
+    let mut out = Pixmap::new(src.width(), src.height());
+    for (to, from) in out.data_mut().iter_mut().zip(src.data()) {
+        if from.a == 0 {
+            *to = PremulRgba8 { r: 0, g: 0, b: 0, a: 0 };
+            continue;
+        }
+        let alpha = f64::from(from.a) / 255.0;
+        let r = f64::from(from.r) / 255.0 / alpha * brightness;
+        let g = f64::from(from.g) / 255.0 / alpha * brightness;
+        let b = f64::from(from.b) / 255.0 / alpha * brightness;
+        // W3C Filter Effects `saturate` with Rec. 709 luma coefficients.
+        let red =
+            ((0.2126 + 0.7874 * saturate) * r + (0.7152 - 0.7152 * saturate) * g + (0.0722 - 0.0722 * saturate) * b)
+                .clamp(0.0, 1.0);
+        let green =
+            ((0.2126 - 0.2126 * saturate) * r + (0.7152 + 0.2848 * saturate) * g + (0.0722 - 0.0722 * saturate) * b)
+                .clamp(0.0, 1.0);
+        let blue =
+            ((0.2126 - 0.2126 * saturate) * r + (0.7152 - 0.7152 * saturate) * g + (0.0722 + 0.9278 * saturate) * b)
+                .clamp(0.0, 1.0);
+        let premul = |v: f64| (v * alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        *to = PremulRgba8 { r: premul(red), g: premul(green), b: premul(blue), a: from.a };
+    }
+    pic.full = Arc::new(out);
+    pic.halves = OnceLock::new();
+}
+
 /// Rows of `across` values, each averaged three times over `window` neighbors; columns come out as
 /// rows. Two even windows lean to either side, and the third is one wider.
-fn averaged(values: &[f32], across: usize, window: usize) -> Vec<f32> {
+fn averaged_into(values: &[f32], across: usize, window: usize, out: &mut [f32]) {
+    out.fill(0.0);
+    if across == 0 || values.len() < across || out.len() != values.len() {
+        return;
+    }
     let down = values.len() / across;
-    let mut out = vec![0.0; values.len()];
+    let window = window.clamp(1, MAX_BLUR_WINDOW);
     let mut sums = vec![0.0f64; across + 1];
-    for (y, row) in values.chunks(across).enumerate() {
-        let mut row = row.to_vec();
+    let mut row = vec![0.0f32; across];
+    for (y, src) in values.chunks(across).enumerate() {
+        if y >= down {
+            break;
+        }
+        row.copy_from_slice(src);
         for (size, before) in [(window, window / 2), (window, (window - 1) / 2), (window | 1, window / 2)] {
             for (x, v) in row.iter().enumerate() {
                 sums[x + 1] = sums[x] + f64::from(*v);
             }
             for (x, v) in row.iter_mut().enumerate() {
-                let (from, to) = (x.saturating_sub(before), (x + size - before).min(across));
+                let (from, to) = (x.saturating_sub(before), x.saturating_add(size).saturating_sub(before).min(across));
                 *v = ((sums[to] - sums[from]) / size as f64) as f32;
             }
         }
-        for (x, v) in row.into_iter().enumerate() {
-            out[x * down + y] = v;
+        for (x, v) in row.iter().enumerate() {
+            out[x * down + y] = *v;
         }
     }
+}
+
+/// `averaged_into`, allocating its output.
+#[cfg(test)]
+fn averaged(values: &[f32], across: usize, window: usize) -> Vec<f32> {
+    let mut out = vec![0.0; values.len()];
+    averaged_into(values, across, window, &mut out);
     out
 }
 
@@ -247,5 +386,60 @@ mod tests {
         for out in ["../ui/scene.json", "assets/../../ui/scene.json", "/etc/hostname", "assets/none.png"] {
             assert!(inside(dir, out).is_err(), "{out}");
         }
+    }
+
+    #[test]
+    fn wild_blur_parameters_do_not_overflow_or_panic() {
+        assert!(blur_reach(1e300).is_finite());
+        assert_eq!(blur_window(1e300), MAX_BLUR_WINDOW);
+        assert_eq!(blur_window(f64::NAN), 1);
+        let out = averaged(&[1.0, 2.0, 3.0, 4.0], 2, usize::MAX);
+        assert_eq!(out.len(), 4);
+        let shape = Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.1);
+        let color = AlphaColor::<Srgb>::from_rgba8(0, 0, 0, 255);
+        assert!(blurred(&shape, Rect::ZERO, color, f64::INFINITY).is_none());
+        let degenerate = Rect::new(10.0, 10.0, 0.0, 0.0);
+        assert!(blurred(&shape, degenerate, color, 1.0).is_none());
+        let pic = Picture::straight([2, 2], vec![255; 16]);
+        let soft = blur_picture(&pic, 1e300);
+        assert_eq!((soft.pixmap().width(), soft.pixmap().height()), (2, 2));
+        assert_eq!(averaged(&[], 0, 1), Vec::<f32>::new());
+    }
+
+    #[test]
+    fn a_picture_blurs_and_color_filters_keep_alpha() {
+        // One opaque white pixel in the middle spreads symmetrically.
+        let side = 7usize;
+        let mut rgba = vec![0u8; side * side * 4];
+        let center = (3 * side + 3) * 4;
+        rgba[center..center + 4].copy_from_slice(&[255, 255, 255, 255]);
+        let pic = Picture::straight([side as u16, side as u16], rgba);
+        let blurred = blur_picture(&pic, 1.0);
+        let at = |x: u16, y: u16| {
+            let p = blurred.pixmap().sample(x, y);
+            [p.r, p.g, p.b, p.a]
+        };
+        assert!(at(3, 3)[3] < 255, "{:?}", at(3, 3));
+        assert!(at(2, 3)[3] > 0 && at(4, 3)[3] > 0, "{:?} {:?}", at(2, 3), at(4, 3));
+        assert_eq!(at(2, 3), at(4, 3));
+        assert_eq!(at(3, 2), at(3, 4));
+        assert_eq!(at(0, 0), [0, 0, 0, 0]);
+
+        // Saturate removes color and brightness scales it; alpha stays as it was.
+        let mut red = Picture::straight([1, 1], vec![255, 0, 0, 255]);
+        filter_color(&mut red, 1.0, 0.0);
+        let p = red.pixmap().sample(0, 0);
+        assert_eq!((p.r, p.g, p.b, p.a), (54, 54, 54, 255));
+        let mut half = Picture::straight([1, 1], vec![255, 0, 0, 128]);
+        filter_color(&mut half, 0.5, 1.0);
+        let p = half.pixmap().sample(0, 0);
+        assert_eq!((p.r, p.g, p.b, p.a), (64, 0, 0, 128));
+
+        // A no-op filter leaves the bytes alone.
+        let mut same = Picture::straight([1, 1], vec![10, 20, 30, 40]);
+        let before = same.pixmap().sample(0, 0);
+        filter_color(&mut same, 1.0, 1.0);
+        let after = same.pixmap().sample(0, 0);
+        assert_eq!((before.r, before.g, before.b, before.a), (after.r, after.g, after.b, after.a));
     }
 }

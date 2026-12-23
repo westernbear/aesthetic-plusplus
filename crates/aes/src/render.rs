@@ -2,7 +2,7 @@
 
 use crate::{Assets, Fail, found, io, read_json};
 use aes_assets::{Registry, write_whole};
-use aes_comp::{Fonts, Prop, Stage};
+use aes_comp::{Fonts, FrameStats, Kind, Prop, Stage};
 use aes_ir::{Diagnostic, RevealUnit, Scene};
 use aes_media::{Codec, Encoder, Image, nvenc};
 use aes_render::{Gpu, Tracer, grade};
@@ -61,9 +61,24 @@ pub struct Render {
     /// Encode `.mp4` on an NVIDIA GPU, or on the CPU where there is none.
     #[arg(long)]
     nvenc: bool,
+    /// Motion-blur shutter in frames, overriding the Keepframe scene's `motion_blur`.
+    #[arg(long, value_parser = shutter)]
+    shutter: Option<f64>,
+    /// Most motion-blur samples a frame may take, 1 to 256; `1` turns motion blur off.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
+    samples: Option<u32>,
     /// Print what happens as one JSON object a line.
     #[arg(long)]
     json: bool,
+}
+
+fn shutter(s: &str) -> Result<f64, String> {
+    let value: f64 = s.parse().map_err(|_| "a shutter is a number of frames, 0 or more")?;
+    if value.is_finite() && value >= 0.0 {
+        Ok(value)
+    } else {
+        Err("a shutter is a finite number of frames, 0 or more".into())
+    }
 }
 
 fn size(s: &str) -> Result<[u32; 2], String> {
@@ -99,6 +114,18 @@ fn is_comp(file: &Value) -> bool {
 /// To hundredths of a pixel.
 fn round(b: [f64; 4]) -> [f64; 4] {
     b.map(|c| (c * 100.0).round() / 100.0)
+}
+
+/// To hundredths; a value whose hundreds overflow stays whole rather than becoming JSON null.
+fn hundredths(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let scaled = v * 100.0;
+    if !scaled.is_finite() {
+        return v;
+    }
+    scaled.round() / 100.0
 }
 
 /// `2`, or `2.5` between frames.
@@ -145,7 +172,25 @@ impl Shot {
         for f in self.comp_frames(&scene)? {
             let element = |e: &aes_comp::Element| {
                 let bbox = if e.shows(f) { e.bbox(f, scene.size).map(round) } else { None };
-                (e.id.clone(), json!({"bbox": bbox, "opacity": e.prop(Prop::Opacity, f)}))
+                let mut said = Map::new();
+                said.insert("bbox".into(), json!(bbox));
+                said.insert("opacity".into(), json!(e.prop(Prop::Opacity, f)));
+                if let Some(qc) = &e.qc {
+                    said.insert(
+                        "qc".into(),
+                        json!({"text": qc.text, "words": qc.words, "size_px": hundredths(qc.size_px)}),
+                    );
+                }
+                if e.kind == Kind::Text
+                    && let Some(font) = &e.canonical.font
+                {
+                    let scale = e.prop(Prop::Sx, f).abs().max(e.prop(Prop::Sy, f).abs());
+                    let px = font.size_px * scale;
+                    if px.is_finite() && px > 0.0 {
+                        said.insert("size_px".into(), json!(hundredths(px)));
+                    }
+                }
+                (e.id.clone(), Value::Object(said))
             };
             let elements: Map<String, Value> = scene.elements.iter().map(element).collect();
             at.push(json!({"frame": number(f), "time": f / scene.fps, "elements": elements}));
@@ -232,23 +277,46 @@ impl Sink {
     }
 }
 
+/// What a Keepframe render reports in its `done` event.
+struct RenderStats {
+    frames: u64,
+    samples: u64,
+    blurred: u64,
+}
+
 /// Takes a render's frames, and tells of each.
 struct Delivery<'a> {
     render: &'a Render,
     sink: Sink,
     done: usize,
     total: usize,
+    samples: u64,
+    blurred: u64,
     last: Instant,
 }
 
 impl Delivery<'_> {
     fn push(&mut self, f: f64, shown: &Shown) -> Result<(), Fail> {
+        self.send(f, shown, None)
+    }
+
+    fn push_stats(&mut self, f: f64, shown: &Shown, stats: FrameStats) -> Result<(), Fail> {
+        self.samples += u64::from(stats.samples);
+        self.blurred += u64::from(stats.blurred);
+        self.send(f, shown, Some(stats))
+    }
+
+    fn send(&mut self, f: f64, shown: &Shown, stats: Option<FrameStats>) -> Result<(), Fail> {
         io(self.sink.push(f, shown), &self.render.out)?;
         let ms = self.last.elapsed().as_secs_f64() * 1000.0;
         self.last = Instant::now();
         self.done += 1;
         let (done, total) = (self.done, self.total);
-        let event = json!({"event": "frame", "frame": number(f), "done": done, "total": total, "ms": ms});
+        let mut event = json!({"event": "frame", "frame": number(f), "done": done, "total": total, "ms": ms});
+        if let Some(stats) = stats {
+            event["samples"] = json!(stats.samples);
+            event["blurred"] = json!(stats.blurred);
+        }
         self.render.say(event, &format!("frame {done}/{total}"))
     }
 }
@@ -256,9 +324,18 @@ impl Delivery<'_> {
 impl Render {
     pub fn run(self) -> Result<(), Fail> {
         let file = read_json(&self.shot.ir)?;
-        let rendered = if is_comp(&file) { self.draw(file) } else { self.trace(file) };
+        let rendered: Result<Option<RenderStats>, Fail> =
+            if is_comp(&file) { self.draw(file).map(Some) } else { self.trace(file).map(|()| None) };
         match rendered {
-            Ok(()) => self.say(json!({"event": "done", "out": self.out}), "done"),
+            Ok(stats) => {
+                let mut done = json!({"event": "done", "out": self.out});
+                if let Some(stats) = stats {
+                    done["frames"] = json!(stats.frames);
+                    done["samples"] = json!(stats.samples);
+                    done["blurred"] = json!(stats.blurred);
+                }
+                self.say(done, "done")
+            }
             Err(Fail::Found(errors)) => {
                 self.say_found(&errors)?;
                 Err(Fail::Told)
@@ -281,13 +358,14 @@ impl Render {
         said.map_err(|e| Fail::Io(format!("no one hears how the render goes: {e}")))
     }
 
-    fn draw(&self, file: Value) -> Result<(), Fail> {
+    fn draw(&self, file: Value) -> Result<RenderStats, Fail> {
         let scene = self.shot.load_comp(file)?;
         let fonts = Fonts::open(&self.fonts).map_err(Fail::Io)?;
         let mut found = vec![];
         let dir = self.shot.ir.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let Some(mut stage) = Stage::open(scene, dir, fonts, &mut found) else { return Err(Fail::Found(found)) };
         stage.samples = self.spp.unwrap_or(stage.samples);
+        stage.with_motion_blur(self.shutter, self.samples);
         if !found.is_empty() {
             self.say_found(&found)?;
         }
@@ -295,15 +373,22 @@ impl Render {
         let frames = self.shot.comp_frames(scene)?;
         let sink = self.sink(&frames, |codec| Encoder::start_bytes(&self.out, codec, scene.fps, scene.size))?;
         let mut delivery = self.delivery(sink, frames.len());
-        stage.play(&frames, |f, drawn| delivery.push(f, &Shown::Drawn(scene.size, drawn.data_as_u8_slice())))?;
-        io(delivery.sink.finish(), &self.out)
+        stage.play_with_stats(&frames, |f, stats, drawn| {
+            delivery.push_stats(f, &Shown::Drawn(scene.size, drawn.data_as_u8_slice()), stats)
+        })?;
+        let stats = RenderStats { frames: delivery.done as u64, samples: delivery.samples, blurred: delivery.blurred };
+        io(delivery.sink.finish(), &self.out)?;
+        Ok(stats)
     }
 
     fn delivery(&self, sink: Sink, total: usize) -> Delivery<'_> {
-        Delivery { render: self, sink, done: 0, total, last: Instant::now() }
+        Delivery { render: self, sink, done: 0, total, samples: 0, blurred: 0, last: Instant::now() }
     }
 
     fn trace(&self, file: Value) -> Result<(), Fail> {
+        if self.shutter.is_some() || self.samples.is_some() {
+            return Err(Fail::Io("--shutter and --samples go with a Keepframe scene; an IR has no motion blur".into()));
+        }
         if !self.fonts.is_empty() {
             return Err(Fail::Io("--fonts goes with a Keepframe scene; an IR's fonts are in its registry".into()));
         }
