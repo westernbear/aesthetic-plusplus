@@ -4,11 +4,15 @@
 mod asset;
 mod render;
 
-use aes_agent::{Anthropic, BlenderBpy, Brief, Budget, DslEngine, Engine, SceneBackend, direct, distance, metrics};
+use aes_agent::{
+    BlenderBpy, Brief, Budget, DslEngine, Endpoint, Engine, LlmClient, Provider, SceneBackend, direct, distance,
+    metrics,
+};
 use aes_assets::{Glb, Registry};
 use aes_ir::{Diagnostic, Projection, Scene, Severity, canonical_json};
 use aes_render::Gpu;
 use aes_scene::Resolved;
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -52,9 +56,8 @@ enum Cmd {
         #[command(flatten)]
         assets: Assets,
     },
-    /// Direct a brief (a text file) with the LLM loop on Claude (`ant auth login` or
-    /// `ANTHROPIC_API_KEY`). Each take, best first, goes to `--out/<rank>/`: its program,
-    /// IR, diagnostics and draft views. The metrics go to stdout.
+    /// Direct a brief (a text file) with the LLM loop. Each take, best first, goes to
+    /// `--out/<rank>/`: its program, IR, diagnostics and draft views. The metrics go to stdout.
     Agent {
         brief: PathBuf,
         #[arg(long)]
@@ -65,6 +68,8 @@ enum Cmd {
         /// Tokens, in and out, the takes may spend between them.
         #[arg(long, default_value_t = 2_000_000)]
         tokens: u64,
+        #[command(flatten)]
+        llm: Llm,
         #[command(flatten)]
         assets: Assets,
     },
@@ -80,12 +85,42 @@ enum Cmd {
         #[arg(long, default_value_t = 2_000_000)]
         tokens: u64,
         #[command(flatten)]
+        llm: Llm,
+        #[command(flatten)]
         assets: Assets,
         /// The Blender the bpy condition runs. It runs what the LLM writes with your rights:
         /// give it a container or VM.
         #[arg(long, default_value = "blender")]
         blender: PathBuf,
     },
+}
+
+#[derive(clap::Args)]
+struct Llm {
+    /// The LLM endpoint
+    #[arg(long, default_value = "anthropic",
+        value_parser = PossibleValuesParser::new(Provider::names()).try_map(|s| s.parse::<Provider>()))]
+    provider: Provider,
+    /// The model to ask. Only `anthropic` has a default
+    #[arg(long)]
+    model: Option<String>,
+    /// Where the API is, instead of the provider's own address
+    #[arg(long, value_name = "URL")]
+    base_url: Option<String>,
+    /// The environment variable that holds the API key, instead of the provider's own
+    #[arg(long, value_name = "NAME")]
+    api_key_env: Option<String>,
+}
+
+impl Llm {
+    /// Fails before any work when the endpoint or the credential does not answer.
+    fn open(self) -> Result<Box<dyn LlmClient>, Fail> {
+        let Llm { provider, model, base_url, api_key_env } = self;
+        let endpoint = Endpoint { provider, model, base_url, api_key_env };
+        let client = endpoint.client(|k| std::env::var(k).ok()).map_err(Fail::Io)?;
+        client.check().map_err(|e| Fail::Io(format!("{provider}: {e}")))?;
+        Ok(client)
+    }
 }
 
 #[derive(clap::Args)]
@@ -126,13 +161,6 @@ fn verdict(diagnostics: Vec<Diagnostic>) -> Result<(), Fail> {
 
 fn read(path: &Path) -> Result<String, Fail> {
     std::fs::read_to_string(path).map_err(|e| Fail::Io(format!("{}: {e}", path.display())))
-}
-
-/// Fails before any work when the credential is missing or no longer works.
-fn claude() -> Result<Anthropic, Fail> {
-    let claude = Anthropic::from_env().map_err(Fail::Io)?;
-    claude.check().map_err(|e| Fail::Io(format!("Claude API: {e}")))?;
-    Ok(claude)
 }
 
 /// One entry of an `aes eval` task file. Paths are relative to the file.
@@ -236,12 +264,12 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             }
             io(std::fs::write(&out, export(&resolved)), &out)?;
         }
-        Cmd::Agent { brief, out, turns, tokens, assets } => {
-            let claude = claude()?;
+        Cmd::Agent { brief, out, turns, tokens, llm, assets } => {
+            let client = llm.open()?;
             let brief = Brief { text: read(&brief)?, reference: None, predicates: vec![], start: None };
             let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()? };
             let mut budget = Budget { turns, tokens };
-            let takes = direct(&claude, &claude, &mut DslEngine, &mut engine, &brief, &mut budget);
+            let takes = direct(client.as_ref(), client.as_ref(), &mut DslEngine, &mut engine, &brief, &mut budget);
             for (rank, take) in takes.iter().enumerate() {
                 let dir = out.join((rank + 1).to_string());
                 io(std::fs::create_dir_all(&dir), &dir)?;
@@ -265,10 +293,10 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             let best = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
             println!("{}", json!({"best": best, "clean_takes": m.clean_takes, "turns": m.turns, "tokens": m.tokens}));
         }
-        Cmd::Eval { tasks: file, turns, tokens, assets, blender } => {
+        Cmd::Eval { tasks: file, turns, tokens, llm, assets, blender } => {
             let tasks: Vec<Task> =
                 serde_json::from_str(&read(&file)?).map_err(|e| Fail::Io(format!("{}: {e}", file.display())))?;
-            let claude = claude()?;
+            let client = llm.open()?;
             let dir = file.parent().unwrap_or(Path::new("."));
             let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()? };
             let mut bpy = io(BlenderBpy::spawn(&blender), &blender)?;
@@ -307,7 +335,14 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
                         predicates: task.predicates.clone(),
                         start,
                     };
-                    let takes = direct(&claude, &claude, backend, &mut engine, &brief, &mut Budget { turns, tokens });
+                    let takes = direct(
+                        client.as_ref(),
+                        client.as_ref(),
+                        backend,
+                        &mut engine,
+                        &brief,
+                        &mut Budget { turns, tokens },
+                    );
                     let m = metrics(&takes);
                     let best = takes.first().and_then(|t| t.attempt.scene.as_ref());
                     let reached = match (&goal, best) {
