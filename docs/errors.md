@@ -74,12 +74,14 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 
 | Code | Severity | Meaning | Repair hint |
 |---|---|---|---|
-| `COMP001` | error | Scene does not match keepframe.scene/1 | Save the scene again with Keepframe; this engine reads the schema named in docs/cli.md. |
+| `COMP001` | error | Scene does not match keepframe.scene/1 or /2 | Save the scene again with Keepframe; this engine reads the schema named in docs/cli.md. |
 | `COMP002` | error | File of the scene cannot be read | Put it back beside the scene: paths in a scene are relative to its folder and stay inside it. |
 | `COMP003` | error | No font to draw a text with | Name the folders that hold the scene's fonts with --fonts: the project's own first, then Keepframe's. |
 | `COMP004` | warning | Text is drawn with another font | The scene names a font no folder has. Give the element one of the fonts listed there to choose its looks. |
 | `COMP005` | warning | Characters are missing from the font | Give the element a font, or a fallback font, that has them. |
 | `COMP006` | warning | Clip cannot be played; its poster stays on | Clips are read by the ffmpeg on PATH, WebM ones with libvpx. Check that `ffmpeg -i` plays the file. |
+| `COMP007` | error | Filter cannot be drawn | Give a filter's blur, brightness and saturate finite keys: blur is 0 or over, brightness and saturate are 0 or over. |
+| `COMP008` | error | SVG cannot be drawn | Give an SVG element a view box and paths with finite geometry. |
 
 ## Checkers: physics, composition, motion, text (`aes-check`)
 

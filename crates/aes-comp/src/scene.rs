@@ -1,16 +1,26 @@
-//! `keepframe.scene/1` as Keepframe `f897b18` saves it (`keepframe/ir/schema.py`), as far as the
-//! picture depends on it. Fields that only its editor reads are ignored.
+//! `keepframe.scene/1` as Keepframe `f897b18` saves it (`keepframe/ir/schema.py`), and the
+//! additive `/2` compositor fields, as far as the picture depends on it. Fields that
+//! only its editor reads are ignored.
 
-use crate::BAD_SCENE;
+use crate::{BAD_FILTER, BAD_SCENE, BAD_SVG};
 use aes_ir::Diagnostic;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use vello_cpu::kurbo::{BezPath, PathEl, Point};
 
-const SCHEMA: &str = "keepframe.scene/1";
+/// `/1` is the base scene schema; `/2` adds optional compositor fields, and both draw the same
+/// when none of them are used.
+const SCHEMAS: [&str; 2] = ["keepframe.scene/1", "keepframe.scene/2"];
 /// The longest side of a frame or an element's box.
 const MAX_SIDE: f64 = 16384.0;
 /// Over two hours at 60 frames a second.
 const MAX_FRAMES: u64 = 500_000;
+/// Most adaptive motion-blur samples a frame may take.
+pub(crate) const MAX_SAMPLES: u32 = 256;
+/// How far a path may reach from its view box's corner, in view box diagonals.
+const PATH_REACH: f64 = 1e6;
+/// Most dashes one path may be cut into, so a tiny dash pattern cannot stall drawing.
+pub(crate) const MAX_DASHES: f64 = 20_000.0;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Scene {
@@ -22,6 +32,37 @@ pub struct Scene {
     /// Lowest first where `z` ties.
     pub elements: Vec<Element>,
     pub ui: Option<UiModel>,
+    /// Grain and vignette, drawn after the elements (parsed here, drawn by the post pass).
+    pub post: Option<Post>,
+    /// Adaptive supersampling settings for motion blur (parsed here, run by the renderer).
+    pub motion_blur: Option<MotionBlur>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Post {
+    pub grain: Option<Grain>,
+    pub vignette: Option<Vignette>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Grain {
+    pub amount: f64,
+    pub seed: u64,
+    pub variants: u32,
+    pub blend: Option<Blend>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Vignette {
+    pub amount: f64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MotionBlur {
+    pub shutter: f64,
+    pub max_samples: u32,
+    pub start_threshold: f64,
+    pub split_threshold: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -127,6 +168,129 @@ pub struct Element {
     pub z: Track,
     /// `"3d"`: a sprite whose model is still to be made. Until then it does not tilt.
     pub pending_asset: Option<String>,
+    /// CSS `filter`: blur, brightness and saturate tracks.
+    pub filter: Option<Filter>,
+    /// CSS `box-shadow` list; outer shadows behind the element, inset ones behind its content.
+    #[serde(default)]
+    pub shadow: Vec<Shadow>,
+    /// CSS `mix-blend-mode`.
+    pub blend: Option<Blend>,
+    /// CSS `clip-path`: a static stage-space box or a circle with a track radius.
+    pub clip: Option<Clip>,
+    /// CSS `backdrop-filter: blur(px)`.
+    pub backdrop_blur: Option<f64>,
+    /// SVG view box and paths (`Kind::Svg`).
+    #[serde(default)]
+    pub svg: Option<Svg>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Svg {
+    /// `[min_x, min_y, width, height]`, with width and height over 0.
+    pub view_box: [f64; 4],
+    pub paths: Vec<SvgPath>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SvgPath {
+    pub d: String,
+    /// `"none"` or a hex color of 3, 4, 6 or 8 digits.
+    #[serde(default)]
+    pub stroke: Option<String>,
+    #[serde(default = "one")]
+    pub stroke_width: f64,
+    #[serde(default)]
+    pub line_cap: LineCap,
+    #[serde(default)]
+    pub line_join: LineJoin,
+    /// `"none"` (default) or a hex color of 3, 4, 6 or 8 digits.
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default = "one")]
+    pub opacity: f64,
+    #[serde(default)]
+    pub dash: Option<SvgDash>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SvgDash {
+    /// A single SVG `stroke-dasharray` length: drawn as `[len, len]`.
+    #[serde(default)]
+    pub len: f64,
+    /// The gap after `len`; defaults to `len` when absent.
+    #[serde(default)]
+    pub gap: Option<f64>,
+    /// An explicit `stroke-dasharray`; overrides `len` and `gap` when present.
+    #[serde(default)]
+    pub pattern: Option<Vec<f64>>,
+    /// Animated `stroke-dashoffset` in view box units.
+    #[serde(default)]
+    pub offset: Option<Track>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Filter {
+    pub blur: Option<Track>,
+    pub brightness: Option<Track>,
+    pub saturate: Option<Track>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Shadow {
+    #[serde(default)]
+    pub dx: f64,
+    #[serde(default)]
+    pub dy: f64,
+    #[serde(default)]
+    pub blur: f64,
+    #[serde(default)]
+    pub spread: f64,
+    pub color: String,
+    #[serde(default)]
+    pub inset: bool,
+    #[serde(default = "one")]
+    pub opacity: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blend {
+    #[default]
+    Normal,
+    Screen,
+    Overlay,
+    Multiply,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Clip {
+    /// `[x, y, width, height]` in stage pixels, optionally rounded.
+    Inset {
+        rect: [f64; 4],
+        #[serde(default)]
+        round: f64,
+    },
+    /// A circle in stage pixels with an animated radius.
+    Circle { cx: f64, cy: f64, radius: Track },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -138,6 +302,7 @@ pub enum Kind {
     #[serde(rename = "3d")]
     Model,
     Group,
+    Svg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
@@ -155,14 +320,16 @@ pub enum Prop {
     Reveal,
     Rx,
     Ry,
+    /// Letter spacing in em; rest is 0.
+    Tracking,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Track {
     pub keys: Vec<Key>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Key {
     /// In frames.
     pub t: f64,
@@ -189,6 +356,17 @@ pub struct Canonical {
     #[serde(default = "one")]
     pub video_rate: f64,
     pub glyphs: Option<Glyphs>,
+    /// Text that changes over time: the last step at or before a frame is what it says.
+    #[serde(default)]
+    pub text_steps: Vec<TextStep>,
+    /// Letter spacing in em as a track.
+    pub tracking: Option<Track>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TextStep {
+    pub t: f64,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -363,12 +541,158 @@ impl Track {
         }
         Ok(())
     }
+
+    /// `/2` fields: their keys must also be finite numbers.
+    fn check_finite(&self) -> Result<(), String> {
+        self.check()?;
+        if !self.keys.iter().all(|k| k.t.is_finite() && k.v.is_finite()) {
+            return Err("a track's keys are finite numbers".into());
+        }
+        Ok(())
+    }
 }
 
 impl Gradient {
     fn check(&self) -> Result<(), String> {
         if self.stops.len() < 2 || self.stops.windows(2).any(|w| w[0].offset > w[1].offset) || self.radius <= 0.0 {
             return Err("a gradient has two stops or more, in order, and a radius over 0".into());
+        }
+        Ok(())
+    }
+}
+
+/// Reads `d` as a path whose points stay finite and within a million view box diagonals of
+/// `view_box`'s corner, and returns it with its control polygon's length: an upper bound on the
+/// curve's length that is cheap enough for hostile input.
+pub(crate) fn load_path(d: &str, view_box: [f64; 4]) -> Result<(BezPath, f64), String> {
+    let path = BezPath::from_svg(d).map_err(|e| format!("path data {d:?}: {e}"))?;
+    let [vx, vy, vw, vh] = view_box;
+    let reach = PATH_REACH * vw.hypot(vh).max(1.0);
+    let inside =
+        |p: Point| p.x.is_finite() && p.y.is_finite() && (p.x - vx).abs() <= reach && (p.y - vy).abs() <= reach;
+    let outside = || format!("path data {d:?} is not finite or reaches over {PATH_REACH:.0} view boxes away");
+    let chord = |a: Point, b: Point| (b - a).hypot();
+    let mut length = 0.0;
+    let (mut last, mut start) = (Point::ZERO, Point::ZERO);
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(p) => {
+                if !inside(p) {
+                    return Err(outside());
+                }
+                last = p;
+                start = p;
+            }
+            PathEl::LineTo(p) => {
+                if !inside(p) {
+                    return Err(outside());
+                }
+                length += chord(last, p);
+                last = p;
+            }
+            PathEl::QuadTo(c, p) => {
+                if !inside(c) || !inside(p) {
+                    return Err(outside());
+                }
+                length += chord(last, c) + chord(c, p);
+                last = p;
+            }
+            PathEl::CurveTo(c1, c2, p) => {
+                if !inside(c1) || !inside(c2) || !inside(p) {
+                    return Err(outside());
+                }
+                length += chord(last, c1) + chord(c1, c2) + chord(c2, p);
+                last = p;
+            }
+            PathEl::ClosePath => {
+                length += chord(last, start);
+                last = start;
+            }
+        }
+    }
+    if !length.is_finite() {
+        return Err(format!("path data {d:?} is too long"));
+    }
+    Ok((path, length))
+}
+
+impl Svg {
+    fn check(&self) -> Result<(), String> {
+        let [_, _, w, h] = self.view_box;
+        if !self.view_box.iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
+            return Err(format!(
+                "`view_box` is [min_x, min_y, width, height] with finite sides over 0 (got {:?})",
+                self.view_box
+            ));
+        }
+        self.paths.iter().try_for_each(|p| p.check(self.view_box))
+    }
+}
+
+impl SvgPath {
+    fn check(&self, view_box: [f64; 4]) -> Result<(), String> {
+        let (_, length) = load_path(&self.d, view_box)?;
+        for (name, color) in [("stroke", &self.stroke), ("fill", &self.fill)] {
+            if let Some(s) = color
+                && s != "none"
+                && rgba(s).is_none()
+            {
+                return Err(format!("`{name}` is \"none\" or a hex color like #5b6cff (got {s:?})"));
+            }
+        }
+        if !self.stroke_width.is_finite() || self.stroke_width < 0.0 {
+            return Err(format!("`stroke_width` is a finite number 0 or more (got {})", self.stroke_width));
+        }
+        if !self.opacity.is_finite() {
+            return Err(format!("`opacity` is a finite number (got {})", self.opacity));
+        }
+        if let Some(dash) = &self.dash {
+            dash.check(length)?;
+        }
+        Ok(())
+    }
+}
+
+impl SvgDash {
+    /// The pattern and its period, refusing lengths that would cut a path `length` long into more
+    /// than `MAX_DASHES` dashes.
+    pub(crate) fn resolved(&self, length: f64) -> Result<(Vec<f64>, f64), String> {
+        if let Some(gap) = self.gap
+            && (!gap.is_finite() || gap < 0.0)
+        {
+            return Err(format!("a dash `gap` is a finite number 0 or more (got {gap})"));
+        }
+        let pattern = match &self.pattern {
+            Some(pattern) if !pattern.is_empty() => {
+                if !pattern.iter().all(|v| v.is_finite() && *v >= 0.0) {
+                    return Err("a dash `pattern` has finite lengths, none negative".into());
+                }
+                pattern.clone()
+            }
+            Some(_) => return Err("a dash `pattern` has at least one length".into()),
+            None => {
+                if !self.len.is_finite() || self.len <= 0.0 {
+                    return Err(format!("a dash `len` is a finite number over 0 (got {})", self.len));
+                }
+                vec![self.len, self.gap.unwrap_or(self.len)]
+            }
+        };
+        let period: f64 = pattern.iter().sum();
+        if !period.is_finite() || period <= 0.0 {
+            return Err("a dash pattern sums to a finite number over 0".into());
+        }
+        if length / period > MAX_DASHES {
+            return Err(format!(
+                "a dash pattern of period {period} cuts a path {length} long into over {MAX_DASHES:.0} dashes"
+            ));
+        }
+        Ok((pattern, period))
+    }
+
+    fn check(&self, length: f64) -> Result<(), String> {
+        self.resolved(length)?;
+        if let Some(offset) = &self.offset {
+            offset.check_finite()?;
         }
         Ok(())
     }
@@ -387,6 +711,38 @@ impl Element {
             return Err("`video_rate` is not over 0".into());
         }
         self.tracks.values().chain([&self.z]).try_for_each(Track::check)?;
+        if let Some(t) = self.tracks.get(&Prop::Tracking) {
+            t.check_finite()?;
+        }
+        if let Some(t) = &c.tracking {
+            t.check_finite()?;
+        }
+        if !c.text_steps.iter().all(|s| s.t.is_finite()) || c.text_steps.windows(2).any(|w| w[0].t > w[1].t) {
+            return Err("`text_steps` have finite times in order".into());
+        }
+        for s in &self.shadow {
+            let finite = [s.dx, s.dy, s.blur, s.spread, s.opacity].iter().all(|v| v.is_finite());
+            if !finite || rgba(&s.color).is_none() {
+                return Err(format!("a shadow has finite numbers and a color like #00000073 (got {:?})", s.color));
+            }
+        }
+        if let Some(clip) = &self.clip {
+            match clip {
+                Clip::Inset { rect: [x, y, w, h], round } => {
+                    let finite =
+                        [x, y, w, h, round].iter().all(|v| v.is_finite()) && (x + w).is_finite() && (y + h).is_finite();
+                    if !finite || *w < 0.0 || *h < 0.0 || *round < 0.0 {
+                        return Err("an inset clip has a finite rect [x, y, w, h] with w, h and round 0 or more".into());
+                    }
+                }
+                Clip::Circle { cx, cy, radius } => {
+                    if !cx.is_finite() || !cy.is_finite() {
+                        return Err("a circle clip has a finite center".into());
+                    }
+                    radius.check_finite()?;
+                }
+            }
+        }
         if c.font.as_ref().is_some_and(|f| f.size_px <= 0.0) {
             return Err("`size_px` is not over 0".into());
         }
@@ -403,14 +759,44 @@ impl Element {
         }
         Ok(())
     }
+
+    /// Filter and backdrop blur, reported under `COMP007`.
+    fn check_filter(&self) -> Result<(), String> {
+        if let Some(b) = self.backdrop_blur
+            && (!b.is_finite() || b < 0.0)
+        {
+            return Err("`backdrop_blur` is a finite number of pixels, 0 or more".into());
+        }
+        let Some(f) = &self.filter else { return Ok(()) };
+        for (name, track, least) in
+            [("blur", &f.blur, 0.0), ("brightness", &f.brightness, 0.0), ("saturate", &f.saturate, 0.0)]
+        {
+            if let Some(t) = track {
+                t.check_finite()?;
+                if t.keys.iter().any(|k| k.v < least) {
+                    return Err(format!("filter `{name}` keys are {least} or more"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The SVG payload, reported under `COMP008`.
+    fn check_svg(&self) -> Result<(), String> {
+        match &self.svg {
+            Some(svg) => svg.check(),
+            None if self.kind == Kind::Svg => Err("an `svg` element needs an `svg` object".into()),
+            None => Ok(()),
+        }
+    }
 }
 
 impl Scene {
     pub fn from_value(value: serde_json::Value) -> Result<Scene, Vec<Diagnostic>> {
         let bad = |at: Option<String>, why: String| vec![Diagnostic::new(&BAD_SCENE, at, why)];
         let scene: Scene = serde_json::from_value(value).map_err(|e| bad(None, e.to_string()))?;
-        if scene.schema != SCHEMA {
-            return Err(bad(None, format!("the schema is {:?}, not {SCHEMA:?}", scene.schema)));
+        if !SCHEMAS.contains(&scene.schema.as_str()) {
+            return Err(bad(None, format!("the schema is {:?}, not one of {SCHEMAS:?}", scene.schema)));
         }
         if !scene.size.iter().all(|s| (1..=MAX_SIDE as u32).contains(s)) {
             return Err(bad(None, format!("`size` is {:?}; a side is 1 to {MAX_SIDE} pixels", scene.size)));
@@ -434,9 +820,43 @@ impl Scene {
             bg.gradient.iter().chain(bg.gradient_keys.iter().map(|k| &k.gradient)).try_for_each(Gradient::check)
         };
         background().map_err(|e| bad(Some("#background".into()), e))?;
+        let post = || -> Result<(), String> {
+            let Some(post) = &scene.post else { return Ok(()) };
+            if let Some(g) = &post.grain
+                && (!g.amount.is_finite() || g.amount < 0.0 || g.variants == 0)
+            {
+                return Err("`grain` has a finite amount 0 or more and at least one variant".into());
+            }
+            if let Some(v) = &post.vignette
+                && (!v.amount.is_finite() || v.amount < 0.0)
+            {
+                return Err("`vignette` has a finite amount 0 or more".into());
+            }
+            Ok(())
+        };
+        post().map_err(|e| bad(Some("#post".into()), e))?;
+        let motion = || -> Result<(), String> {
+            let Some(m) = &scene.motion_blur else { return Ok(()) };
+            let fine = m.shutter.is_finite()
+                && m.shutter >= 0.0
+                && (1..=MAX_SAMPLES).contains(&m.max_samples)
+                && m.start_threshold.is_finite()
+                && m.start_threshold >= 0.0
+                && m.split_threshold.is_finite()
+                && m.split_threshold >= 0.0;
+            if !fine {
+                return Err(format!(
+                    "motion blur has a finite shutter and thresholds 0 or more, and 1 to {MAX_SAMPLES} samples"
+                ));
+            }
+            Ok(())
+        };
+        motion().map_err(|e| bad(Some("#motion_blur".into()), e))?;
         let mut ids = std::collections::BTreeSet::new();
         for e in &scene.elements {
             e.check().map_err(|why| bad(Some(e.id.clone()), why))?;
+            e.check_filter().map_err(|why| vec![Diagnostic::new(&BAD_FILTER, Some(e.id.clone()), why)])?;
+            e.check_svg().map_err(|why| vec![Diagnostic::new(&BAD_SVG, Some(e.id.clone()), why)])?;
             if !ids.insert(&e.id) {
                 return Err(bad(Some(e.id.clone()), "two elements have this id".into()));
             }
@@ -452,7 +872,7 @@ mod tests {
 
     fn with(at: &str, value: Value) -> Result<Scene, Vec<Diagnostic>> {
         let mut scene = json!({
-            "schema": SCHEMA, "id": "s", "size": [64, 36], "fps": 29.97, "frames": 30,
+            "schema": SCHEMAS[0], "id": "s", "size": [64, 36], "fps": 29.97, "frames": 30,
             "background": {"kind": "color", "value": "#102030"},
             "elements": [{
                 "id": "a", "kind": "text", "visible": [0, 29],
@@ -478,7 +898,7 @@ mod tests {
         assert!(with("/id", json!("t")).is_ok());
         let element = "/elements/0";
         for (at, value, blamed) in [
-            ("/schema", json!("keepframe.scene/2"), None),
+            ("/schema", json!("keepframe.scene/3"), None),
             ("/size", json!([0, 36]), None),
             ("/size", json!([64, 1_000_000]), None),
             ("/fps", json!(0), None),
@@ -496,5 +916,216 @@ mod tests {
             let found = with(at, value.clone()).err().unwrap_or_else(|| panic!("{at} = {value} is taken"));
             assert_eq!((found[0].code.as_str(), found[0].at.as_deref()), ("COMP001", blamed), "{at} = {value}");
         }
+    }
+
+    fn put(root: &mut Value, at: &str, value: Value) {
+        let parts: Vec<&str> = at.trim_start_matches('/').split('/').collect();
+        let mut cur = root;
+        for (i, part) in parts.iter().enumerate() {
+            if i + 1 == parts.len() {
+                match cur {
+                    Value::Object(map) => {
+                        map.insert((*part).into(), value);
+                    }
+                    Value::Array(arr) => {
+                        arr[part.parse::<usize>().unwrap()] = value;
+                    }
+                    _ => panic!("{at} has no container at {part}"),
+                }
+                return;
+            }
+            let key = *part;
+            cur = match cur {
+                Value::Object(map) => map.entry(key.to_owned()).or_insert_with(|| json!({})),
+                Value::Array(arr) => &mut arr[key.parse::<usize>().unwrap()],
+                _ => panic!("{at} has a container at {key}"),
+            };
+        }
+    }
+
+    fn with2(at: &str, value: Value) -> Result<Scene, Vec<Diagnostic>> {
+        let mut scene = json!({
+            "schema": "keepframe.scene/2", "id": "s", "size": [64, 36], "fps": 29.97, "frames": 30,
+            "background": {"kind": "color", "value": "#102030"},
+            "elements": [{
+                "id": "a", "kind": "text", "visible": [0, 29],
+                "canonical": {"width": 10, "height": 10, "text": "a", "font": {"size_px": 9}},
+                "tracks": {"x": {"keys": [{"t": 0, "v": 1.0}, {"t": 9, "v": 2.0}]}},
+            }],
+        });
+        put(&mut scene, at, value);
+        Scene::from_value(scene)
+    }
+
+    #[test]
+    fn a_scene_two_parses_the_compositor_fields() {
+        let element = json!({
+            "id": "e", "kind": "sprite", "visible": [0, 29],
+            "canonical": {
+                "width": 100, "height": 50, "text": "5", "font": {"family_guess": "Inter", "size_px": 20},
+                "text_steps": [{"t": 5, "text": "0"}, {"t": 10, "text": "5"}],
+                "tracking": {"keys": [{"t": 0, "v": 0.0}, {"t": 10, "v": 0.2}]},
+            },
+            "tracks": {"tracking": {"keys": [{"t": 0, "v": 0.0}, {"t": 10, "v": 0.1}]}},
+            "filter": {
+                "blur": {"keys": [{"t": 0, "v": 0.0}, {"t": 10, "v": 8.0}]},
+                "brightness": {"keys": [{"t": 0, "v": 1.0}]},
+                "saturate": {"keys": [{"t": 0, "v": 0.5}]},
+            },
+            "shadow": [
+                {"dx": 0, "dy": 4, "blur": 8, "spread": 1, "color": "#00000080", "inset": false, "opacity": 0.5},
+                {"dx": 1, "dy": -1, "blur": 2, "spread": 0, "color": "#00000040", "inset": true},
+            ],
+            "blend": "screen",
+            "clip": {"kind": "inset", "rect": [10, 12, 30, 20], "round": 6.0},
+            "backdrop_blur": 12.0,
+        });
+        let circle = json!({
+            "id": "c", "kind": "sprite", "visible": [0, 29],
+            "canonical": {"width": 10, "height": 10},
+            "clip": {"kind": "circle", "cx": 32.0, "cy": 18.0,
+                     "radius": {"keys": [{"t": 0, "v": 0.0}, {"t": 10, "v": 12.0}]}},
+        });
+        let file = json!({
+            "schema": "keepframe.scene/2", "id": "s", "size": [64, 36], "fps": 30, "frames": 30,
+            "background": {"kind": "color", "value": "#102030"},
+            "post": {"grain": {"amount": 0.05, "seed": 1234567, "variants": 6, "blend": "overlay"},
+                     "vignette": {"amount": 0.35}},
+            "motion_blur": {"shutter": 0.5, "max_samples": 16, "start_threshold": 0.002, "split_threshold": 0.004},
+            "elements": [element, circle],
+        });
+        let scene = Scene::from_value(file).unwrap();
+        let post = scene.post.unwrap();
+        assert_eq!(
+            post.grain.as_ref().map(|g| (g.amount, g.seed, g.variants, g.blend)),
+            Some((0.05, 1234567, 6, Some(Blend::Overlay)))
+        );
+        assert_eq!(post.vignette.unwrap().amount, 0.35);
+        let mb = scene.motion_blur.unwrap();
+        assert_eq!((mb.shutter, mb.max_samples, mb.start_threshold, mb.split_threshold), (0.5, 16, 0.002, 0.004));
+        let e = &scene.elements[0];
+        assert!(e.filter.as_ref().unwrap().blur.is_some());
+        assert_eq!(e.shadow.len(), 2);
+        assert!(!e.shadow[0].inset && e.shadow[0].opacity == 0.5);
+        assert!(e.shadow[1].inset && e.shadow[1].opacity == 1.0);
+        assert_eq!(e.blend, Some(Blend::Screen));
+        assert!(matches!(e.clip, Some(Clip::Inset { rect: [10.0, 12.0, 30.0, 20.0], round: 6.0 })));
+        assert_eq!(e.backdrop_blur, Some(12.0));
+        assert_eq!(e.canonical.text_steps.len(), 2);
+        assert!(e.canonical.tracking.is_some());
+        assert!(e.tracks.contains_key(&Prop::Tracking));
+        assert!(matches!(scene.elements[1].clip, Some(Clip::Circle { cx: 32.0, cy: 18.0, .. })));
+    }
+
+    #[test]
+    fn a_bad_filter_is_refused_under_its_own_code() {
+        use crate::BAD_FILTER;
+        for (at, value) in [
+            ("/elements/0/filter", json!({"blur": {"keys": [{"t": 0, "v": -1.0}]}})),
+            ("/elements/0/filter", json!({"brightness": {"keys": [{"t": 0, "v": -0.5}]}})),
+            ("/elements/0/filter", json!({"saturate": {"keys": []}})),
+            ("/elements/0/backdrop_blur", json!(-2.0)),
+        ] {
+            let found = with2(at, value.clone()).err().unwrap_or_else(|| panic!("{at} = {value} is taken"));
+            assert_eq!((found[0].code.as_str(), found[0].at.as_deref()), (BAD_FILTER.id, Some("a")), "{at} = {value}");
+        }
+    }
+
+    #[test]
+    fn scene_two_fields_are_checked_where_they_are_wrong() {
+        for (at, value, blamed) in [
+            ("/elements/0/shadow", json!([{"dx": 0, "dy": 1, "blur": 2, "spread": 0, "color": "not-a-color"}]), "a"),
+            ("/elements/0/clip", json!({"kind": "inset", "rect": [0, 0, -1, 5]}), "a"),
+            ("/elements/0/clip", json!({"kind": "inset", "rect": [0, 0, 5, 5], "round": -1}), "a"),
+            ("/elements/0/clip", json!({"kind": "circle", "cx": 1, "cy": 2, "radius": {"keys": []}}), "a"),
+            ("/elements/0/canonical/text_steps", json!([{"t": 5, "text": "a"}, {"t": 3, "text": "b"}]), "a"),
+            ("/elements/0/tracks/tracking", json!({"keys": []}), "a"),
+            ("/post", json!({"grain": {"amount": -1, "seed": 1, "variants": 6}}), "#post"),
+            ("/post", json!({"grain": {"amount": 0.1, "seed": 1, "variants": 0}}), "#post"),
+            ("/post", json!({"vignette": {"amount": -0.1}}), "#post"),
+            (
+                "/motion_blur",
+                json!({"shutter": 0.5, "max_samples": 0, "start_threshold": 0.0, "split_threshold": 0.0}),
+                "#motion_blur",
+            ),
+            (
+                "/motion_blur",
+                json!({"shutter": -0.5, "max_samples": 4, "start_threshold": 0.0, "split_threshold": 0.0}),
+                "#motion_blur",
+            ),
+            (
+                "/motion_blur",
+                json!({"shutter": 0.5, "max_samples": 257, "start_threshold": 0.0, "split_threshold": 0.0}),
+                "#motion_blur",
+            ),
+        ] {
+            let found = with2(at, value.clone()).err().unwrap_or_else(|| panic!("{at} = {value} is taken"));
+            assert_eq!((found[0].code.as_str(), found[0].at.as_deref()), ("COMP001", Some(blamed)), "{at} = {value}");
+        }
+    }
+
+    #[test]
+    fn a_bad_svg_is_refused_under_its_own_code() {
+        let scene = |svg: Option<Value>| {
+            let mut element = json!({
+                "id": "a", "kind": "svg", "visible": [0, 29],
+                "canonical": {"width": 10, "height": 10},
+            });
+            if let Some(svg) = svg {
+                element["svg"] = svg;
+            }
+            Scene::from_value(json!({
+                "schema": "keepframe.scene/2", "id": "s", "size": [64, 36], "fps": 30, "frames": 30,
+                "background": {"kind": "color", "value": "#102030"},
+                "elements": [element],
+            }))
+        };
+        let good = json!({"view_box": [0, 0, 24, 24], "paths": [{"d": "M0 0L10 10", "stroke": "#fff"}]});
+        assert!(scene(Some(good)).is_ok());
+        for (why, svg) in [
+            ("missing svg", None),
+            ("bad path data", Some(json!({"view_box": [0, 0, 24, 24], "paths": [{"d": "M 0 0 L"}]}))),
+            ("zero width view box", Some(json!({"view_box": [0, 0, 0, 24], "paths": [{"d": "M0 0L1 1"}]}))),
+            (
+                "invalid stroke color",
+                Some(json!({"view_box": [0, 0, 24, 24], "paths": [{"d": "M0 0L1 1", "stroke": "red"}]})),
+            ),
+            (
+                "negative dash len",
+                Some(json!({"view_box": [0, 0, 24, 24],
+                    "paths": [{"d": "M0 0L1 1", "dash": {"len": -5.0}}]})),
+            ),
+        ] {
+            let found = scene(svg).err().unwrap_or_else(|| panic!("{why} is accepted"));
+            assert_eq!((found[0].code.as_str(), found[0].at.as_deref()), (BAD_SVG.id, Some("a")), "{why}");
+        }
+    }
+
+    #[test]
+    fn hostile_dashes_and_paths_are_refused_quickly() {
+        let scene = |path: Value| {
+            Scene::from_value(json!({
+                "schema": "keepframe.scene/2", "id": "s", "size": [64, 36], "fps": 30, "frames": 30,
+                "background": {"kind": "color", "value": "#102030"},
+                "elements": [{
+                    "id": "a", "kind": "svg", "visible": [0, 29],
+                    "canonical": {"width": 10, "height": 10},
+                    "svg": {"view_box": [0, 0, 24, 24], "paths": [path]},
+                }],
+            }))
+        };
+        for (why, path) in [
+            ("tiny dash len", json!({"d": "M0 0L10 0", "stroke": "#fff", "dash": {"len": 1e-300}})),
+            ("huge path", json!({"d": "M0 0L1000000000000 0", "stroke": "#fff"})),
+            ("huge quadratic control", json!({"d": "M0 0Q1000000000 1000000000 10 0", "stroke": "#fff"})),
+            ("long path with tiny dash", json!({"d": "M0 0L1000000 0", "stroke": "#fff", "dash": {"len": 0.01}})),
+            ("tiny dash pattern", json!({"d": "M0 0L100 0", "stroke": "#fff", "dash": {"pattern": [1e-300, 0.0]}})),
+        ] {
+            let found = scene(path).err().unwrap_or_else(|| panic!("{why} is accepted"));
+            assert_eq!((found[0].code.as_str(), found[0].at.as_deref()), (BAD_SVG.id, Some("a")), "{why}");
+        }
+        // A pattern alone is a valid dash, even without a `len`.
+        let good = json!({"d": "M0 0L10 0", "stroke": "#fff", "dash": {"pattern": [4.0, 2.0]}});
+        assert!(scene(good).is_ok(), "a pattern-only dash is accepted");
     }
 }

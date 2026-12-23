@@ -185,6 +185,12 @@ impl Setting<'_> {
 
 impl Text {
     pub fn set(c: &Canonical, text: &str, font: &Font, faces: &Faces) -> Text {
+        let tracking_em = c.style.as_ref().map_or(0.0, |s| s.tracking_em);
+        Text::set_with(c, text, font, faces, tracking_em)
+    }
+
+    /// Like `set`, with letter spacing in em supplied by the caller (a tracking track can move it).
+    pub fn set_with(c: &Canonical, text: &str, font: &Font, faces: &Faces, tracking_em: f64) -> Text {
         let r = Rect::new(0.0, 0.0, c.width, c.height);
         // A text without a style in a font it does not carry is plain text to the page.
         let plain = !faces.named && c.style.is_none();
@@ -194,20 +200,21 @@ impl Text {
         let line_h = round4(r.height() / if plain { 1 } else { text.split('\n').count() } as f64);
         let largest = if plain { LARGEST_PLAIN } else { LARGEST.0.min((LARGEST.1 * line_h).max(LARGEST.1)) };
         let px = round4(font.size_px.min(largest));
-        let tracking = px * style.tracking_em.clamp(-0.5, 2.0);
+        let tracking = px * tracking_em.clamp(-0.5, 2.0);
         let first = faces.primary.baseline(px, line_h);
         let (dx, dy) = (lu(style.dx.clamp(-side, side)), lu(style.dy.clamp(-side, side)));
         let glyphs = Setting { faces, px, tracking, baseline: first, line_h }.glyphs(text, dy, |_| dx);
         let k = style.shear_deg.clamp(-60.0, 60.0).to_radians().tan();
         let slant = Affine::new([1.0, 0.0, -k, 1.0, k * (dy + first), 0.0]);
 
-        let opaque = |c: &str| color(rgba(c).map_or([0, 0, 0, 255], |[r, g, b, _]| [r, g, b, 255]));
+        // Keep an 8-digit color's alpha: muted text is translucent, not forced opaque.
+        let painted = |c: &str| color(rgba(c).unwrap_or([0, 0, 0, 255]));
         let mut effects: Vec<Painted> = style
             .effects
             .iter()
             .map(|e| Painted {
                 kind: e.kind,
-                color: opaque(&e.color),
+                color: painted(&e.color),
                 opacity: e.opacity.clamp(0.0, 1.0),
                 width: e.width.clamp(0.0, (side / 4.0).min(32.0)),
                 offset: (e.dx.clamp(-side.min(256.0), side.min(256.0)), e.dy.clamp(-side.min(256.0), side.min(256.0))),
@@ -226,7 +233,8 @@ impl Text {
         let clip = (!plain).then(|| r.inflate(pad, pad));
         for e in effects.iter_mut().filter(|e| e.kind != EffectKind::Stroke && e.blur > 0.0) {
             let shape = Affine::translate(e.offset) * slant * glyphs.clone();
-            e.blurred = blurred(&shape, clip.unwrap_or(r), e.color.with_alpha(e.opacity as f32), e.blur / 2.0);
+            let alpha = e.color.split().1 * e.opacity as f32;
+            e.blurred = blurred(&shape, clip.unwrap_or(r), e.color.with_alpha(alpha), e.blur / 2.0);
         }
         let fade = style.fade.as_ref().map(|fade| {
             let mut stops: Vec<[f64; 2]> =
@@ -239,7 +247,7 @@ impl Text {
         Text {
             fill: match &style.fill {
                 Some(gradient) => gradient.paint(r).into(),
-                None => opaque(c.color.as_deref().unwrap_or("#000")).into(),
+                None => painted(c.color.as_deref().unwrap_or("#000")).into(),
             },
             extent: clip.unwrap_or_else(|| r.union((slant * glyphs.clone()).bounding_box())),
             glyphs,
