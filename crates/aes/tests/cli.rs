@@ -346,7 +346,7 @@ fn the_brief_suite_reads_as_tasks() {
         .unwrap();
     // The file is read before credentials are looked for.
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.starts_with("Claude API: ") && stderr.contains("no credential"), "{out:?}");
+    assert!(stderr.starts_with("anthropic: ") && stderr.contains("no credential"), "{out:?}");
     let tasks: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&briefs).unwrap()).unwrap();
     assert_eq!(tasks.len(), 30);
 }

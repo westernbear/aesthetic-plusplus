@@ -21,10 +21,10 @@ better product hero shots than the same LLM writing Blender `bpy` directly.
 | IR (`aes-ir`): types, canonical JSON, validation, diff | Works |
 | Assets, geometry, scene resolution, checkers, media | Works. The example meshes are primitive stand-ins (`cargo xtask assets`). |
 | Rendering: draft views, AgX grade, GPU path tracer | Works. Tested on lavapipe (software Vulkan); speed on a real GPU is unmeasured. |
-| LLM loop (`aes-agent`): Claude and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model. |
+| LLM loop (`aes-agent`): Anthropic, OpenAI, Gemini and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model's API. |
 | bpy baseline: Blender over stdin, glTF import into the IR | Works with Blender 4.2.23 |
 | CLI: `compile`, `validate`, `check`, `inspect`, `render`, `asset`, `export`, `diff`, `agent`, `eval` | Works |
-| H1 evaluation: 30 briefs, BlenderGym placement and lighting subset | Ready to run; no results yet. 10 of the 20 BlenderGym tasks fit the DSL's 32 KiB limit; `aes eval` skips the rest |
+| H1 evaluation: 30 briefs, BlenderGym placement and lighting subset | Runs end to end on BlenderGym ([below](#blendergym)); no H1 result yet. 10 of the 20 BlenderGym tasks fit the DSL's 32 KiB limit; `aes eval` skips the rest |
 
 ## A program
 
@@ -90,14 +90,72 @@ cargo run -q --bin aes -- render serum.json --out frames/ --spp 64  # PNGs with 
 cargo run -q --bin aes -- export serum.json --out serum.glb
 ```
 
-`aes agent <brief.txt> --out takes/` directs a brief with Claude. Sign in with `ant auth login`,
-or set `ANTHROPIC_API_KEY`; both commands check the credential before any work. `aes eval eval/briefs.json` runs the H1 evaluation: each brief under
-both conditions with the same budget, one JSON line per brief and condition. The bpy condition
-needs Blender 4.2 LTS (`--blender`). It runs code the model writes with your rights, so run it
-in a container or VM: Blender starts without this process's environment, API keys included, but
-can still read your files and reach the network. `--blender` also takes a wrapper script that
-starts Blender inside a sandbox such as `bwrap`. `eval/blendergym/fetch.sh` fetches the BlenderGym subset into
-`eval/blendergym/data/tasks.json`.
+`aes agent <brief.txt> --out takes/` directs a brief, and `aes eval eval/briefs.json` runs the H1
+evaluation: each brief under both conditions with the same budget, one JSON line per brief and
+condition. Both ask Claude unless `--provider` names another API, and check the endpoint and its
+key before any work:
+
+| `--provider` | API | Key |
+|---|---|---|
+| `anthropic` (default) | Anthropic Messages | `ant auth login`, or `ANTHROPIC_API_KEY` |
+| `openai` | OpenAI Chat Completions | `OPENAI_API_KEY` |
+| `openai-responses` | OpenAI Responses | `OPENAI_API_KEY` |
+| `gemini` | Gemini `generateContent` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` |
+| `openrouter`, `deepseek`, `xai`, `groq`, `together` | Chat Completions | `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `GROQ_API_KEY`, `TOGETHER_API_KEY` |
+| `ollama` | Chat Completions at `http://localhost:11434/v1` | none |
+| `openai-compatible` | Chat Completions at `--base-url` | none, or the variable `--api-key-env` names |
+
+Every provider but `anthropic` needs `--model`, and the model must take images: the loop shows it
+draft views. `--base-url`, or a variable such as `OPENAI_BASE_URL`, points a provider at another
+server, and `--api-key-env` names another variable to read the key from:
+
+```sh
+aes agent brief.txt --out takes/ --provider gemini --model <model>
+aes eval eval/briefs.json --provider openai-compatible --base-url http://localhost:8000 --model <model>
+```
+
+The bpy condition of `aes eval` needs Blender 4.2 LTS (`--blender`). It runs code the model writes
+with your rights, so run it in a container or VM: Blender starts without this process's
+environment, API keys included, but can still read your files and reach the network. `--blender`
+also takes a wrapper script that starts Blender inside a sandbox such as `bwrap`.
+`eval/blendergym/fetch.sh` fetches the BlenderGym subset into `eval/blendergym/data/tasks.json`.
+
+### BlenderGym
+
+`aes eval` ran the BlenderGym subset on 2026-12-23 with Blender 4.2.23 and Claude Code (Opus 5.6)
+sitting in for the model: a local `openai-compatible` endpoint passed it each request and returned
+what it wrote. This tests the pipeline. It is not evidence for or against H1:
+
+- Each task was answered once, and the answer written in both languages, so the conditions could
+  not differ by more than the import does. They agree to every digit shown.
+- The answers came from measuring the reference image with scripts, which a model behind an API
+  cannot do. The four takes of a task replay one conversation, and tokens were not counted.
+
+| Task | Distance from the goal | Start scene | aesthetic++ | bpy |
+|---|---|---|---|---|
+| placement1 | the ball, cm | 139 | 2.4 | 2.4 |
+| placement2 | | 167 | 2.4 | 2.4 |
+| placement3 | | 78 | 2.4 | 2.4 |
+| placement4 | | 131 | 14.6 | 14.6 |
+| placement5 | | 87 | 16.8 | 16.8 |
+| lighting6 | exposure, stops, mean of 5 lights | 0.51 | 1.12 | 1.12 |
+| lighting7 | | 0.46 | 0.53 | 0.53 |
+| lighting8 | | 1.09 | 0.52 | 0.52 |
+| lighting9 | | 0.44 | 0.13 | 0.13 |
+| lighting10 | | 1.28 | 1.58 | 1.58 |
+
+What it showed:
+
+- Placement works. In placement4 and placement5 the ball is under the table and ends 15 and 17 cm
+  off, all of it along the view: the goals hold the ball 5 cm above the floor, and the answers put
+  it on the floor, which looks the same from the camera.
+- Lighting does not: three of five tasks ended further from the goal than they began. Draft views
+  are lit from the camera, not by the scene's lights, so the loop shows the writer nothing of what
+  it changed. The goals' pink lights also have no equal here, where a light has only a color
+  temperature, and the distance leaves color out.
+- No take was clean. The scenes come with 12 to 18 errors, nearly all parts that intersect
+  (`PHY001`), and the brief forbids fixing them, so every take spends all its turns.
+- placement6 to 10 (60 KiB as programs) and lighting1 to 5 (245 KiB) were skipped.
 
 ## Documentation
 

@@ -1,9 +1,11 @@
 //! The HTTP clients against a local server that records each request.
 
-use aesthetic_plusplus_agent::{Anthropic, LlmClient, Message, OpenAiCompatible, Part, Role};
+use aesthetic_plusplus_agent::{
+    Anthropic, Endpoint, Gemini, LlmClient, Message, OpenAiCompatible, OpenAiResponses, Part, Provider, Role,
+};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
+use std::net::{Shutdown, TcpListener};
 use std::thread::JoinHandle;
 
 /// Answers one connection per reply (status, extra header lines, body), then stops.
@@ -38,7 +40,12 @@ fn serve(replies: Vec<(u16, &'static str, &'static str)>) -> (String, JoinHandle
                     reply.len()
                 )
                 .unwrap();
-                (head, serde_json::from_slice(&body).unwrap())
+                // Closing before the client has read the reply can reset the connection on
+                // Windows; the client then asks again and gets the next reply.
+                stream.shutdown(Shutdown::Write).unwrap();
+                let _ = reader.read_to_end(&mut vec![]);
+                let parsed = if body.is_empty() { Value::Null } else { serde_json::from_slice(&body).unwrap() };
+                (head, parsed)
             })
             .collect()
     });
@@ -132,4 +139,130 @@ fn openai_compatible_requests_put_the_system_first_and_images_in_data_urls() {
     assert_eq!((&messages[0]["role"], &messages[0]["content"]), (&"system".into(), &"the system".into()));
     assert_eq!(messages[2]["content"], "a program");
     assert_eq!(messages[3]["content"][1]["image_url"]["url"], "data:image/png;base64,AQID");
+}
+
+#[test]
+fn openai_compatible_keeps_the_path_of_its_base_url_and_check_fails_on_a_bad_key() {
+    let ok = r#"{"choices": [{"message": {"role": "assistant", "content": "a reply", "refusal": ""}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 4, "completion_tokens": 5}}"#;
+    let (url, server) = serve(vec![(200, "", ok), (404, "", "{}"), (401, "", r#"{"error":"unauthorized"}"#)]);
+    let client = OpenAiCompatible { base_url: format!("{url}/api/v1/"), api_key: Some("k".into()), model: "m".into() };
+    let reply = client.send("sys", &conversation()).unwrap();
+    assert_eq!((reply.text.as_str(), reply.input_tokens, reply.output_tokens), ("a reply", 4, 5));
+    client.check().unwrap();
+    let err = client.check().unwrap_err();
+    assert!(err.contains("HTTP 401"), "{err}");
+
+    let reqs = server.join().unwrap();
+    assert!(reqs[0].0.contains("post /api/v1/chat/completions "), "{}", reqs[0].0);
+    assert!(reqs[1].0.contains("get /api/v1/models "), "{}", reqs[1].0);
+    assert!(reqs[2].0.contains("get /api/v1/models "), "{}", reqs[2].0);
+}
+
+#[test]
+fn openai_responses_sends_instructions_and_images_and_skips_reasoning() {
+    let ok = r#"{"status": "completed", "output": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": "hello "},
+            {"type": "output_text", "text": "world"}
+        ]}
+    ], "usage": {"input_tokens": 11, "output_tokens": 6}}"#;
+    let refused = r#"{"status": "completed", "output": [
+        {"type": "message", "role": "assistant", "content": [{"type": "refusal", "refusal": "policy"}]}
+    ]}"#;
+    let truncated = r#"{"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "output": []}"#;
+    let (url, server) =
+        serve(vec![(200, "", ok), (200, "", refused), (200, "", truncated), (200, "", r#"{"data":[]}"#)]);
+    let client = OpenAiResponses { base_url: format!("{url}/v1"), api_key: Some("k".into()), model: "gpt-5".into() };
+
+    let reply = client.send("the system", &conversation()).unwrap();
+    assert_eq!((reply.text.as_str(), reply.input_tokens, reply.output_tokens), ("hello world", 11, 6));
+    assert!(client.send("s", &conversation()).unwrap_err().starts_with("refused"), "refusal should fail");
+    assert!(client.send("s", &conversation()).unwrap_err().contains("max_output_tokens"));
+    client.check().unwrap();
+
+    let reqs = server.join().unwrap();
+    assert!(
+        reqs[0].0.contains("post /v1/responses ") && reqs[0].0.contains("authorization: bearer k"),
+        "{}",
+        reqs[0].0
+    );
+    assert_eq!(reqs[0].1["instructions"], "the system");
+    assert_eq!(reqs[0].1["input"][2]["content"][0]["type"], "input_text");
+    assert_eq!(reqs[0].1["input"][2]["content"][1]["type"], "input_image");
+    assert_eq!(reqs[0].1["input"][2]["content"][1]["image_url"], "data:image/png;base64,AQID");
+    assert!(reqs[3].0.contains("get /v1/models "), "{}", reqs[3].0);
+}
+
+#[test]
+fn gemini_sends_system_instruction_and_inline_png_and_skips_thoughts() {
+    let ok = r#"{"candidates": [{"content": {"role": "model", "parts": [
+        {"text": "hidden thought", "thought": true},
+        {"text": "hello "},
+        {"text": "gemini"}
+    ]}, "finishReason": "STOP"}],
+    "usageMetadata": {"promptTokenCount": 9, "candidatesTokenCount": 4, "thoughtsTokenCount": 3}}"#;
+    let blocked = r#"{"candidates": [{"content": {"parts": []}, "finishReason": "SAFETY"}]}"#;
+    let (url, server) = serve(vec![(200, "", ok), (200, "", blocked), (200, "", r#"{"models":[]}"#)]);
+    let client =
+        Gemini { base_url: format!("{url}/v1beta"), api_key: Some("gkey".into()), model: "gemini-2.5-pro".into() };
+
+    let reply = client.send("the system", &conversation()).unwrap();
+    assert_eq!((reply.text.as_str(), reply.input_tokens, reply.output_tokens), ("hello gemini", 9, 7));
+    assert!(client.send("s", &conversation()).unwrap_err().starts_with("refused"));
+    client.check().unwrap();
+
+    let reqs = server.join().unwrap();
+    assert!(
+        reqs[0].0.contains("post /v1beta/models/gemini-2.5-pro:generatecontent ")
+            && reqs[0].0.contains("x-goog-api-key: gkey"),
+        "{}",
+        reqs[0].0
+    );
+    assert_eq!(reqs[0].1["systemInstruction"]["parts"][0]["text"], "the system");
+    assert_eq!(reqs[0].1["contents"][1]["role"], "model");
+    assert_eq!(reqs[0].1["contents"][2]["parts"][1]["inlineData"]["mimeType"], "image/png");
+    assert_eq!(reqs[0].1["contents"][2]["parts"][1]["inlineData"]["data"], "AQID");
+    assert!(reqs[2].0.contains("get /v1beta/models?pagesize=1 "), "{}", reqs[2].0);
+}
+
+fn endpoint(provider: &str) -> Endpoint {
+    Endpoint { provider: provider.parse().unwrap(), model: Some("m".into()), base_url: None, api_key_env: None }
+}
+
+#[test]
+fn an_endpoint_says_what_it_is_missing() {
+    assert!("unknown".parse::<Provider>().unwrap_err().contains("openai-compatible"));
+    let missing = |e: Endpoint| e.client(|_| None).err().unwrap();
+    assert!(missing(Endpoint { model: None, ..endpoint("ollama") }).contains("needs a model"));
+    assert!(missing(endpoint("openai")).contains("OPENAI_API_KEY"));
+    assert!(missing(endpoint("openai-compatible")).contains("needs a base URL"));
+    assert!(missing(Endpoint { api_key_env: Some("MINE".into()), ..endpoint("ollama") }).contains("`MINE`"));
+    assert!(endpoint("ollama").client(|_| None).is_ok());
+}
+
+#[test]
+fn an_endpoint_sends_only_the_key_meant_for_it() {
+    let ok = r#"{"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}"#;
+    let (url, server) = serve(vec![(200, "", ok); 3]);
+    let env = |k: &str| match k {
+        "GROQ_BASE_URL" => Some(url.clone()),
+        "GROQ_API_KEY" => Some("groq".into()),
+        "OPENAI_API_KEY" => Some("openai".into()),
+        "MINE" => Some("mine".into()),
+        _ => None,
+    };
+    let named = Some("MINE".to_owned());
+    for e in [
+        endpoint("groq"),
+        Endpoint { api_key_env: named, ..endpoint("groq") },
+        Endpoint { base_url: Some(url.clone()), ..endpoint("openai-compatible") },
+    ] {
+        assert_eq!(e.client(env).unwrap().send("s", &conversation()).unwrap().text, "ok");
+    }
+    let heads: Vec<String> = server.join().unwrap().into_iter().map(|(head, _)| head).collect();
+    assert!(heads[0].contains("authorization: bearer groq"), "{}", heads[0]);
+    assert!(heads[1].contains("authorization: bearer mine"), "{}", heads[1]);
+    assert!(!heads[2].contains("authorization"), "{}", heads[2]);
 }
