@@ -4,26 +4,35 @@ use crate::{NO_SCENE, NON_FINITE, RUNTIME_ERROR};
 use aes_ir::Diagnostic;
 use serde_json::{Map, Number, Value as Json};
 
-/// IR generation: runs a checked program and returns the JSON of its `scene` value, which
-/// `aes_ir::Scene::from_value` reads (`docs/frontend-spec.md` §7 and §8).
+/// What a program's `scene` is, as JSON.
+pub enum Lowered {
+    /// For `aes_ir::Scene::from_value`.
+    Scene(Json),
+    /// `aes_ir::Edits`.
+    Edits(Json),
+}
+
+/// IR generation: runs a checked program and returns the JSON of its `scene` value
+/// (`docs/frontend-spec.md` §7 and §8).
 /// `DSL003` runtime error, `DSL004` budget, `DSL005` no `scene`, `DSL006` NaN or infinity.
-pub fn lower(checked: &Checked, source: &str) -> Result<Json, Vec<Diagnostic>> {
+pub fn lower(checked: &Checked, source: &str) -> Result<Lowered, Vec<Diagnostic>> {
     let mut run = Interp::new(checked.prelude, source);
     let main = run.run(checked.main).map_err(|f| vec![f.into()])?;
     let scene = main.names.borrow().get("scene").cloned();
     match scene {
-        Some(scene @ Value::Instance(_)) if is_scene(&scene) => json(&scene, &mut "scene".into(), None),
+        Some(v) if is(&v, "Scene") => json(&v, &mut "scene".into(), None).map(Lowered::Scene),
+        Some(v) if is(&v, "Edits") => json(&v, &mut "scene".into(), None).map(Lowered::Edits),
         Some(other) => Err(vec![Diagnostic::new(
             &NO_SCENE,
             None,
-            format!("`scene` is {}, not the result of ae.scene(...)", type_name(&other)),
+            format!("`scene` is {}, not the result of ae.scene(...) or ae.edit(...)", type_name(&other)),
         )]),
         None => Err(vec![Diagnostic::new(&NO_SCENE, None, "the program binds no module-level `scene`")]),
     }
 }
 
-fn is_scene(v: &Value) -> bool {
-    matches!(v, Value::Instance(i) if i.class.native.is_some_and(|n| n.name == "Scene"))
+fn is(v: &Value, class: &str) -> bool {
+    matches!(v, Value::Instance(i) if i.class.native.is_some_and(|n| n.name == class))
 }
 
 /// One value as the IR's JSON (§8). `path` names it for a message, `id` is the id of the

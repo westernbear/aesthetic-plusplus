@@ -1,6 +1,6 @@
 //! Distances and overlaps between placed shapes, for the solver and the checkers.
 
-use crate::{Shape, Transform};
+use crate::{Shape, Transform, dot};
 use manifold3d::{Manifold, MeshGL};
 
 /// A shape as a closed volume: a Solid as it is, an imported mesh as the convex hulls of its
@@ -66,10 +66,29 @@ impl Collider {
 }
 
 impl Collider {
-    /// The vertices of its convex hull: what bounds its silhouette from any view.
+    /// The vertices of its convex hull: what bounds its silhouette from any view. Of a hull with
+    /// more than `HULL`, as a finely divided ball has, those farthest out in `HULL` directions,
+    /// which bound it to about a thousandth of its size.
     pub fn hull_points(&self) -> Vec<[f64; 3]> {
+        const HULL: usize = 2048;
         let gl = self.0.hull().to_meshgl();
         let np = gl.num_prop();
-        gl.vert_properties().chunks_exact(np).map(|p| [p[0], p[1], p[2]].map(f64::from)).collect()
+        let points: Vec<[f64; 3]> =
+            gl.vert_properties().chunks_exact(np).map(|p| [p[0], p[1], p[2]].map(f64::from)).collect();
+        if points.len() <= HULL {
+            return points;
+        }
+        // A Fibonacci spiral: directions spread evenly over the sphere.
+        let golden = std::f64::consts::PI * (3.0 - 5.0_f64.sqrt());
+        let far = (0..HULL).filter_map(|i| {
+            let y = 1.0 - 2.0 * (i as f64 + 0.5) / HULL as f64;
+            let (sin, cos) = (golden * i as f64).sin_cos();
+            let r = (1.0 - y * y).sqrt();
+            (0..points.len()).max_by(|a, b| {
+                let along = |p: &usize| dot(points[*p], [r * cos, y, r * sin]);
+                along(a).total_cmp(&along(b))
+            })
+        });
+        far.collect::<std::collections::BTreeSet<_>>().into_iter().map(|i| points[i]).collect()
     }
 }

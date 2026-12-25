@@ -1,6 +1,6 @@
 //! Units, nodes, placement, constraints, camera, lights, overlays, the scene.
 
-use crate::{Clip, Look, Material, dsl};
+use crate::{Clip, Look, Material, Modifier, dsl};
 
 /// Length in meters. Write `cm(30)`, `mm(4)` or `m(1.2)`, never a bare number. Axes are
 /// right-handed: +Y up, +Z toward the front, +X to the right of a camera at rest on +Z.
@@ -59,6 +59,9 @@ pub const AP1_TO_REC709: [[f64; 3]; 3] = [
     [-0.1302564175, 1.1408047366, -0.0105483191],
     [-0.0240033568, -0.1289689761, 1.1529723329],
 ];
+
+/// What each ACEScg channel gives of a color's luminance.
+pub const AP1_LUMA: [f64; 3] = [0.2722287168, 0.6740817658, 0.0536895174];
 
 impl Rgb {
     pub fn to_rec709(self) -> [f64; 3] {
@@ -181,6 +184,73 @@ pub enum NodeKind {
         size: [Length; 3],
         curve: Length,
     },
+    /// Cone along Y; a `top` above zero cuts its tip off.
+    Cone {
+        bottom: Length,
+        top: Length,
+        height: Length,
+    },
+    /// Sphere of flat triangles of about one size: 20 at `subdivisions` 0, four times as many
+    /// at each level.
+    Icosphere {
+        radius: Length,
+        subdivisions: u32,
+    },
+    /// Turned on a lathe: `profile`, points (distance from the axis, height), swept about Y by
+    /// `sweep`. The outline closes along the axis.
+    Lathe {
+        profile: Vec<[Length; 2]>,
+        sweep: Angle,
+    },
+    /// `outlines`, polygons of points (x, y), pushed `depth` along Z. An outline inside another
+    /// is a hole. The front is turned by `twist` and scaled by `taper`; `fillet` rounds the
+    /// edges of a front that is neither.
+    Extrude {
+        outlines: Vec<Vec<[Length; 2]>>,
+        depth: Length,
+        fillet: Length,
+        twist: Angle,
+        taper: f64,
+    },
+    /// `section`, a polygon of points (x, y) about the origin, carried along `path`: a pipe, a
+    /// handle, a cable. `scales`, one a path point or one for all, scale it.
+    Sweep {
+        path: Vec<[Length; 3]>,
+        /// A round section, in place of `section`.
+        radius: Option<Length>,
+        section: Vec<[Length; 2]>,
+        scales: Vec<f64>,
+        /// Joins the last point to the first.
+        closed: bool,
+        /// Passes through the points in a curve, not in straight lines.
+        smooth: bool,
+    },
+    /// Skin over horizontal `sections`, from the lowest up.
+    Loft {
+        sections: Vec<Section>,
+    },
+    /// Balls of `radius` at `points`, melted together where they come within `blend`.
+    Blob {
+        points: Vec<[Length; 3]>,
+        radius: Length,
+        blend: Length,
+    },
+    /// Any mesh: each face lists its corners counter-clockwise as seen from outside. A Solid if
+    /// its faces close, else like an imported mesh.
+    Polyhedron {
+        vertices: Vec<[Length; 3]>,
+        faces: Vec<Vec<u32>>,
+    },
+    /// `count` copies of the second of `operands` over the surface of the first, which is not
+    /// drawn. Each stands on its lowest point, scaled by a random factor within `size` and
+    /// turned at random about its own Y, which points along the surface normal, or up for
+    /// `upright`. Not a Solid.
+    Scatter {
+        operands: Vec<Node>,
+        count: u32,
+        size: [f64; 2],
+        upright: bool,
+    },
     /// Extruded 3D text; `size` is the cap height. Screen text is a `TextOverlay`.
     Text3d {
         text: String,
@@ -208,12 +278,31 @@ pub enum NodeKind {
         /// Draw faces that neither `parts` nor the node's own material covers with the mesh
         /// file's materials and textures, not the container's material.
         file_materials: bool,
+        /// The mesh file's blend shapes that are not at rest.
+        morphs: Vec<Morph>,
     },
     /// Container; children share its material, and those without a support of their own its
     /// placement and motion.
     Group {
         children: Vec<Node>,
     },
+}
+
+/// One horizontal slice of a loft: a polygon of points (x, z).
+#[dsl]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub height: Length,
+    pub outline: Vec<[Length; 2]>,
+}
+
+/// How far a mesh is moved toward one of its blend shapes: 0 is at rest and 1 all the way.
+/// Weights below 0 and above 1 overshoot, and several add up.
+#[dsl]
+#[derive(Debug, Clone, PartialEq)]
+pub struct Morph {
+    pub name: String,
+    pub weight: f64,
 }
 
 /// Material for one named connected component of an imported mesh.
@@ -237,6 +326,8 @@ pub struct Node {
     /// leaves out.
     pub material: Option<Material>,
     pub placement: Option<Placement>,
+    /// Changes to the shape, in order, before `voids` are carved.
+    pub modifiers: Vec<Modifier>,
     /// Feature-edge bevel width, applied after CSG (Solids only). Shrinks where edges are short.
     pub bevel: Option<Length>,
     /// Cutters carved into this Solid, each placed with `Carve`. Anchors on a cutter address
@@ -247,8 +338,8 @@ pub struct Node {
     pub locked: bool,
 }
 
-/// The camera. It has no roll, so horizons are level. Angles or distance left None are solved
-/// from the framing constraints.
+/// A camera. The scene camera's angles and distance left None are solved from the framing
+/// constraints; one of `Scene.views` takes the scene camera's.
 #[dsl]
 #[derive(Debug, Clone, PartialEq)]
 pub struct Camera {
@@ -260,6 +351,13 @@ pub struct Camera {
     pub elevation: Option<Angle>,
     pub distance: Option<Length>,
     pub projection: Projection,
+    /// Turn about the line of sight; a positive one tips the camera to its right. None keeps
+    /// the horizon level.
+    pub roll: Option<Angle>,
+    /// Lens shift (right, up) in frame widths: moves the picture without turning the camera.
+    pub shift: Option<[f64; 2]>,
+    /// Focal length, when not `Look.lens`.
+    pub lens: Option<Length>,
 }
 
 #[dsl]
@@ -280,6 +378,11 @@ pub enum LightKind {
     Area { size: [Length; 2], distance: Length, target: Option<NodeId> },
     /// Distant light; `angle` is its angular diameter (bigger = softer shadows).
     Sun { angle: Angle },
+    /// Bulb shining all around: a sphere of `radius`, `distance` from `target`.
+    Point { radius: Length, distance: Length, target: Option<NodeId> },
+    /// Spotlight facing `target`: a cone `cone` wide in all, fading over the outer `blend` (0 to
+    /// 1) of it.
+    Spot { radius: Length, distance: Length, target: Option<NodeId>, cone: Angle, blend: f64 },
 }
 
 /// A light. Azimuth is measured from the camera's rest direction, so a rig survives the
@@ -295,6 +398,11 @@ pub struct Light {
     pub exposure: f64,
     /// Color temperature in kelvin.
     pub kelvin: f64,
+    /// Gel: a color its light is multiplied by.
+    pub color: Option<Rgb>,
+    /// Where it stands in the world, in place of its distance from its target. Azimuth and
+    /// elevation then only say which way it faces: back along them.
+    pub position: Option<[Length; 3]>,
 }
 
 #[dsl]
@@ -314,6 +422,9 @@ pub struct Environment {
     pub exposure: f64,
     /// False lights the scene without being seen.
     pub visible: bool,
+    /// A color behind the scene in the sky's place, before the grade. It gives no light, and no
+    /// mirror or glass shows it.
+    pub backdrop: Option<Rgb>,
 }
 
 #[dsl]
@@ -449,6 +560,9 @@ pub struct Scene {
     pub id: NodeId,
     pub nodes: Vec<Node>,
     pub camera: Camera,
+    /// More cameras on the same scene, for seeing it from elsewhere. `camera` alone moves and
+    /// shoots.
+    pub views: Vec<Camera>,
     pub constraints: Vec<Constraint>,
     /// All motion, camera moves included.
     pub motion: Option<Clip>,
@@ -462,13 +576,23 @@ impl Node {
     /// Structural children: group members, CSG operands, void cutters.
     pub fn children(&self) -> impl Iterator<Item = &Node> {
         let nested: &[Node] = match &self.kind {
-            NodeKind::Group { children: c } | NodeKind::Csg { operands: c, .. } => c,
+            NodeKind::Group { children: c }
+            | NodeKind::Csg { operands: c, .. }
+            | NodeKind::Scatter { operands: c, .. } => c,
             NodeKind::RoundBox { .. }
             | NodeKind::Cylinder { .. }
             | NodeKind::Sphere { .. }
             | NodeKind::Capsule { .. }
             | NodeKind::Torus { .. }
             | NodeKind::Cyclorama { .. }
+            | NodeKind::Cone { .. }
+            | NodeKind::Icosphere { .. }
+            | NodeKind::Lathe { .. }
+            | NodeKind::Extrude { .. }
+            | NodeKind::Sweep { .. }
+            | NodeKind::Loft { .. }
+            | NodeKind::Blob { .. }
+            | NodeKind::Polyhedron { .. }
             | NodeKind::Text3d { .. }
             | NodeKind::Asset { .. } => &[],
         };
@@ -480,13 +604,23 @@ impl Node {
     pub(crate) fn shallow(&self) -> Node {
         let mut n = self.clone();
         match &mut n.kind {
-            NodeKind::Group { children: c } | NodeKind::Csg { operands: c, .. } => c.clear(),
+            NodeKind::Group { children: c }
+            | NodeKind::Csg { operands: c, .. }
+            | NodeKind::Scatter { operands: c, .. } => c.clear(),
             NodeKind::RoundBox { .. }
             | NodeKind::Cylinder { .. }
             | NodeKind::Sphere { .. }
             | NodeKind::Capsule { .. }
             | NodeKind::Torus { .. }
             | NodeKind::Cyclorama { .. }
+            | NodeKind::Cone { .. }
+            | NodeKind::Icosphere { .. }
+            | NodeKind::Lathe { .. }
+            | NodeKind::Extrude { .. }
+            | NodeKind::Sweep { .. }
+            | NodeKind::Loft { .. }
+            | NodeKind::Blob { .. }
+            | NodeKind::Polyhedron { .. }
             | NodeKind::Text3d { .. }
             | NodeKind::Asset { .. } => {}
         }

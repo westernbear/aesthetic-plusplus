@@ -1,5 +1,6 @@
 from aesthetic.color import linear
-from aesthetic._ir import DEFAULT_MATERIAL, Channel, Material, Projected, Rgb, TexParam, Texture, Uv
+from aesthetic._ir import DEFAULT_MATERIAL, Channel, Field, Length, Material, Projected, Rgb, TexParam, Texture, Uv, Varying, VaryParam
+from aesthetic.units import mm
 
 DEFAULT = DEFAULT_MATERIAL
 
@@ -55,3 +56,17 @@ def textured(
         material = material.replace(geometry_opacity=1.0)
     mapping = Uv() if uv else Projected(scale=scale)
     return material.replace(textures=(*material.textures, Texture(param=param, image=image, mapping=mapping, channel=channel)))
+
+
+def vary(material: Material, param: VaryParam, field: Field) -> Material:
+    """`field` (`ae.tex`) in place of a parameter's constant; "height" is relief in meters."""
+    rest = tuple(v for v in material.varying if v.param != param)
+    return material.replace(varying=(*rest, Varying(param=param, field=field)))
+
+
+def skin(color: str, roughness: float = 0.5, depth: Length = mm(4)) -> Material:
+    """Light passes under the surface: skin, wax, marble, milk."""
+    return DEFAULT.replace(
+        base_color=linear(color), subsurface_weight=1.0, subsurface_color=linear(color), subsurface_radius=depth,
+        specular_roughness=roughness,
+    )

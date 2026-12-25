@@ -108,6 +108,18 @@ pub struct Imported {
     pub faces: Vec<u32>,
     /// Whether the file shows the back of any of them. Those of the others are to be hidden.
     pub double_sided: bool,
+    /// The file's blend shapes (morph targets).
+    pub morphs: Vec<BlendShape>,
+}
+
+/// One way a mesh can deform.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct BlendShape {
+    pub name: String,
+    /// How far the file itself applies it.
+    pub weight: f32,
+    /// How far it moves each vertex at weight 1. Vertices past the end stay.
+    pub by: Vec<[f32; 3]>,
 }
 
 /// `registry.json` plus the files it names, or several of them as one.
@@ -353,8 +365,8 @@ fn named(bytes: &[u8], key: &str, parts: &[String]) -> io::Result<Imported> {
     Ok(Imported { parts: parts.to_vec(), ..read })
 }
 
-/// A texture file's pixels.
-fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
+/// The pixels of an image file, at most `IMAGE_SIDE` a side.
+pub fn decode(bytes: &[u8]) -> io::Result<image::DynamicImage> {
     let mut reader = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(IMAGE_SIDE), Some(IMAGE_SIDE));
@@ -458,6 +470,7 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
     let scene = g.default_scene().or_else(|| g.scenes().next()).ok_or_else(|| invalid("the glTF has no scene"))?;
     let mut mesh = TriMesh::default();
     let mut seen = vec![false; g.nodes().len()];
+    let mut morphs: Vec<BlendShape> = vec![];
     let mut todo: Vec<(gltf::Node, [[f32; 4]; 4])> = scene.nodes().map(|n| (n, IDENTITY)).collect();
     while let Some((node, parent)) = todo.pop() {
         // glTF nodes form a strict tree; a node reached twice would repeat or never end.
@@ -465,6 +478,7 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
             return Err(invalid(format!("node {} is reached twice; glTF nodes must form a tree", node.index())));
         }
         let m = mul(&parent, &node.transform().matrix());
+        let shapes = node.mesh().map(|m| shape_names(&m)).unwrap_or_default();
         for prim in node.mesh().iter().flat_map(|m| m.primitives()) {
             if prim.mode() != gltf::mesh::Mode::Triangles {
                 return Err(invalid(format!("a primitive is drawn as {:?}, not triangles", prim.mode())));
@@ -488,8 +502,25 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
             if mesh.positions.len().saturating_add(count).max(mesh.triangles.len() + corners / 3) > MAX_ELEMENTS {
                 return Err(invalid(format!("the mesh has over {MAX_ELEMENTS} triangles or vertices")));
             }
+            for a in prim.morph_targets().filter_map(|t| t.positions()) {
+                sound(&a, &buffers, count, Dimensions::Vec3, &[DataType::F32])?;
+            }
+            let moved = (mesh.positions.len() + count).saturating_mul(prim.morph_targets().len());
+            if moved > MAX_ELEMENTS {
+                return Err(invalid(format!("the blend shapes move over {MAX_ELEMENTS} vertices")));
+            }
             let r = prim.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
             let base = mesh.positions.len() as u32;
+            for (i, (by, _, _)) in r.read_morph_targets().enumerate() {
+                let (name, weight) = shapes.get(i).cloned().unwrap_or((format!("shape {i}"), 0.0));
+                let at = morphs.iter().position(|m| m.name == name).unwrap_or_else(|| {
+                    morphs.push(BlendShape { name, weight, by: vec![] });
+                    morphs.len() - 1
+                });
+                let linear = [m[0], m[1], m[2]].map(|c| [c[0], c[1], c[2]]);
+                morphs[at].by.resize(base as usize, [0.0; 3]);
+                morphs[at].by.extend(by.into_iter().flatten().map(|d| self::linear(&linear, d)));
+            }
             let positions: Vec<[f32; 3]> =
                 r.read_positions().ok_or_else(|| invalid("a primitive has no positions"))?.collect();
             let indices: Vec<u32> = match r.read_indices() {
@@ -522,7 +553,8 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
         }
         todo.extend(node.children().map(|c| (c, m)));
     }
-    if !mesh.positions.iter().chain(&mesh.normals).flatten().all(|c| c.is_finite()) {
+    let moved = morphs.iter().flat_map(|m| &m.by);
+    if !mesh.positions.iter().chain(&mesh.normals).chain(moved).flatten().all(|c| c.is_finite()) {
         return Err(invalid("a vertex is not at a finite place"));
     }
     if !mesh.uvs.is_empty() {
@@ -530,7 +562,23 @@ fn import(bytes: &[u8], key: &str) -> io::Result<Imported> {
     }
     mesh.parts = components(&mesh);
     let double_sided = g.materials().any(|m| m.double_sided());
-    Ok(Imported { mesh, parts: vec![], materials, faces, double_sided })
+    Ok(Imported { mesh, parts: vec![], materials, faces, double_sided, morphs })
+}
+
+/// The names and weights of a mesh's blend shapes: `extras.targetNames`, as Blender writes them.
+pub fn shape_names(m: &gltf::Mesh) -> Vec<(String, f32)> {
+    #[derive(Deserialize)]
+    struct Extras {
+        #[serde(rename = "targetNames")]
+        names: Vec<String>,
+    }
+    let extras = m.extras().as_ref().and_then(|e| serde_json::from_str::<Extras>(e.get()).ok());
+    let weights = m.weights().unwrap_or_default();
+    let names = extras.map(|e| e.names).unwrap_or_default();
+    let weight = |i: usize| weights.get(i).copied().unwrap_or(0.0);
+    (0..names.len().max(weights.len()))
+        .map(|i| (names.get(i).cloned().unwrap_or_else(|| format!("shape {i}")), weight(i)))
+        .collect()
 }
 
 /// Triangles, and vertices, of a mesh: far above any product (image-to-3D tops out near 2M
@@ -666,10 +714,8 @@ impl Glb {
     /// Adds `mesh` with one primitive per part number, drawn with `materials[part]` when
     /// given, and returns the mesh index.
     pub fn mesh(&mut self, mesh: &TriMesh, materials: Option<&[usize]>) -> usize {
-        let (lo, hi) = mesh.positions.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
-            (std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i])))
-        });
-        let position = self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some((lo, hi)), Some(34962));
+        let position =
+            self.accessor(mesh.positions.as_flattened(), 5126, "VEC3", Some(bounds(&mesh.positions)), Some(34962));
         let normal = self.accessor(mesh.normals.as_flattened(), 5126, "VEC3", None, Some(34962));
         let mut attributes = json!({"POSITION": position, "NORMAL": normal});
         if !mesh.uvs.is_empty() {
@@ -827,6 +873,12 @@ impl Glb {
     }
 }
 
+fn bounds(points: &[[f32; 3]]) -> ([f32; 3], [f32; 3]) {
+    points.iter().fold(([f32::MAX; 3], [f32::MIN; 3]), |(lo, hi), p| {
+        (std::array::from_fn(|i| lo[i].min(p[i])), std::array::from_fn(|i| hi[i].max(p[i])))
+    })
+}
+
 /// A buffer word in little-endian order.
 pub trait ToLe {
     fn to_le(self) -> [u8; 4];
@@ -846,8 +898,25 @@ impl ToLe for u32 {
 
 /// A GLB of `mesh` alone, one primitive per part, in one node of one scene.
 pub fn write_glb(mesh: &TriMesh) -> Vec<u8> {
+    write_morphs(mesh, &[])
+}
+
+/// `write_glb` with blend shapes.
+pub fn write_morphs(mesh: &TriMesh, morphs: &[BlendShape]) -> Vec<u8> {
     let mut g = Glb::default();
     let m = g.mesh(mesh, None);
+    if !morphs.is_empty() {
+        let targets: Vec<Value> = morphs
+            .iter()
+            .map(|s| json!({"POSITION": g.accessor(s.by.as_flattened(), 5126, "VEC3", Some(bounds(&s.by)), Some(34962))}))
+            .collect();
+        let mesh = &mut g.json["meshes"][m];
+        for prim in mesh["primitives"].as_array_mut().into_iter().flatten() {
+            prim["targets"] = json!(targets);
+        }
+        mesh["weights"] = json!(morphs.iter().map(|s| s.weight).collect::<Vec<f32>>());
+        mesh["extras"] = json!({"targetNames": morphs.iter().map(|s| &s.name).collect::<Vec<_>>()});
+    }
     let node = g.push("nodes", json!({"mesh": m}));
     g.push("scenes", json!({"nodes": [node]}));
     g.finish()

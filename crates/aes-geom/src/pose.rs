@@ -162,14 +162,34 @@ pub fn face_axes(face: Face) -> ([f64; 3], [f64; 3], [f64; 3]) {
     }
 }
 
-/// Where `shape` rests on `face` of `support`, as a transform in the support's frame: `offset`
+/// What of a shape comes down on a surface: all `seat` looks at, which a solver does thousands
+/// of times.
+#[derive(Debug, Clone)]
+pub struct Foot {
+    pub bounds: ([f64; 3], [f64; 3]),
+    /// Its vertices farthest against the surface's normal, and those rounding could make so.
+    pub lowest: Vec<[f64; 3]>,
+}
+
+impl Foot {
+    /// `shape` in its own orientation, on a surface with the normal `surface`.
+    pub fn of(shape: &Shape, surface: [f64; 3]) -> Foot {
+        let bounds = shape.bounds();
+        let points = || shape.mesh.positions.iter().map(|p| p.map(f64::from));
+        let low = points().map(|p| dot(p, surface)).fold(f64::INFINITY, f64::min);
+        let slack = 1e-9 * (1.0 + length(bounds.0).max(length(bounds.1)));
+        Foot { bounds, lowest: points().filter(|p| dot(*p, surface) <= low + slack).collect() }
+    }
+}
+
+/// Where a shape, given by its `Foot` on that surface, rests on `face` of `support`, as a transform in the support's frame: `offset`
 /// from the face's center along its axes, turned by `yaw` about the surface normal, and sunk
 /// `depth` into the surface. The shape keeps its orientation, and its extreme against the
 /// surface touches the first point a ray finds coming in along the face normal. On a void
 /// cutter (`cavity`) the face is the cavity's inside, found from the cutter's center outward;
 /// `Center` puts the two centers together. None when the ray finds no surface.
 pub fn seat(
-    shape: &Shape,
+    foot: &Foot,
     support: &Shape,
     face: Face,
     offset: [f64; 2],
@@ -181,7 +201,7 @@ pub fn seat(
     let (lo, hi) = support.bounds();
     let center = scale(add(lo, hi), 0.5);
     let on_face = add(center, add(scale(u, offset[0]), scale(v, offset[1])));
-    let (lo_s, hi_s) = shape.bounds();
+    let (lo_s, hi_s) = foot.bounds;
     let own_center = scale(add(lo_s, hi_s), 0.5);
     if face == Face::Center {
         return Some(Transform { translation: sub(on_face, own_center), ..Transform::IDENTITY });
@@ -192,12 +212,7 @@ pub fn seat(
     let hit = support.ray(origin, dir)?;
     let p = add(origin, scale(dir, hit));
     let rotation = axis_angle(surface, yaw);
-    let lowest = shape
-        .mesh
-        .positions
-        .iter()
-        .map(|q| dot(rotate(rotation, q.map(f64::from)), surface))
-        .fold(f64::INFINITY, f64::min);
+    let lowest = foot.lowest.iter().map(|q| dot(rotate(rotation, *q), surface)).fold(f64::INFINITY, f64::min);
     let c = rotate(rotation, own_center);
     let lateral = sub(sub(p, c), scale(surface, dot(sub(p, c), surface)));
     let translation = add(lateral, scale(surface, dot(p, surface) - depth - lowest));

@@ -329,7 +329,7 @@ fn agent_directs_a_brief_through_the_messages_api_and_writes_each_take() {
     assert_eq!((&metrics["turns"], &metrics["tokens"], &metrics["best"]["errors"]), (&1.into(), &55.into(), &0.into()));
     let take = takes.join("1");
     assert_eq!(std::fs::read_to_string(take.join("program.py")).unwrap(), program);
-    for file in ["scene.json", "diagnostics.json", "camera.png", "top.png"] {
+    for file in ["scene.json", "diagnostics.json", "photo.png", "camera.png", "top.png"] {
         assert!(take.join(file).exists(), "{file}");
     }
 }
@@ -381,7 +381,8 @@ fn eval_runs_a_task_from_its_start_under_both_conditions_and_measures_them_again
     let blender = std::env::var_os("AES_BLENDER").unwrap_or("blender".into());
     let out = Command::new(env!("CARGO_BIN_EXE_aes"))
         .args([Path::new("eval"), &tasks, Path::new("--turns"), Path::new("1"), Path::new("--assets"), &d.join("reg")])
-        .args([Path::new("--blender"), Path::new(&blender)])
+        .args([Path::new("--blender"), Path::new(&blender), Path::new("--samples"), Path::new("4")])
+        .args([Path::new("--renders"), &d.join("renders")])
         .env("ANTHROPIC_BASE_URL", &url)
         .env("ANTHROPIC_API_KEY", "test")
         .output()
@@ -399,6 +400,9 @@ fn eval_runs_a_task_from_its_start_under_both_conditions_and_measures_them_again
     // Floor and box: the DSL take stays at the start, the box 1 m from its goal.
     let nodes = |r: &serde_json::Value| r["goal"]["nodes"].as_f64().unwrap();
     assert!((nodes(&rows[0]) - 0.5).abs() < 1e-6 && nodes(&rows[1]).abs() < 1e-6, "{rows:#?}");
+    for condition in ["dsl", "bpy"] {
+        assert!(d.join("renders").join(condition).join("move_box/Camera.png").exists(), "{rows:#?}");
+    }
 }
 
 #[test]

@@ -6,18 +6,19 @@ const INF: f32 = 1e30;
 const NONE: u32 = 0xffffffffu;
 const EPS: f32 = 1e-4;
 const MAX_EVENTS: u32 = 24u;
-// Directional albedo assumed for the fuzz layer when it dims what lies beneath.
-const FUZZ_ALBEDO: f32 = 0.25;
 
 struct Node { lo: vec3f, first: u32, hi: vec3f, count: u32 }
 struct Tri { i: vec4u }
 // w holds the UV: u in p, v in n.
 struct Vert { p: vec4f, n: vec4f }
 struct Instance { open: array<vec4f, 3>, close: array<vec4f, 3>, root: u32, op0: f32, op1: f32, pad: u32 }
+// tex[1].w is 1 for a material with a height field, else -1.
 struct Material { v: array<vec4f, 12>, tex: array<vec4i, 2> }
 struct Texture { offset: u32, w: u32, h: u32, scale: f32, uv: u32, channel: u32, pad: vec2u }
 // Area: a = center, b and c = the full edges, d = normal (w = area), a.w = 0.
 // Sun: a.w = 1, d = toward the sun (w = cosine of the half angle).
+// Ball: a = center, a.w = 2, b.x = radius, d = where it faces (w = cosine of the half cone it
+// shines in, -2 for all around), b.y = how fast it fades in from the cone's rim.
 struct Light { a: vec4f, b: vec4f, c: vec4f, d: vec4f, radiance: vec4f }
 // w: the aperture's radius, half the frame's width, half its height, the distance in focus.
 struct Camera { eye: vec4f, right: vec4f, up: vec4f, fwd: vec4f }
@@ -33,8 +34,14 @@ struct Params {
     // accumulated: color, then for a denoiser albedo and normal; whether the environment lights
     // matte surfaces only
     top: u32, orthographic: u32, layers: u32, env_matte: u32,
-    // whether the camera sees through the backs of surfaces, then nothing
+    // whether the camera sees through the backs of surfaces, then where the albedo tables start
+    // in cdf
     hide_backs: vec4u,
+    // the frame's center in half frames, then a pixel's width a meter of depth and its width
+    // at none
+    shift: vec4f,
+    // what the camera sees in the sky's place, where w is 1
+    backdrop: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -47,7 +54,8 @@ struct Params {
 @group(0) @binding(7) var<storage, read> texels: array<vec2u>;
 @group(0) @binding(8) var<storage, read> lights: array<Light>;
 @group(0) @binding(9) var<storage, read> env: array<vec2u>;
-// The marginal CDF over rows (h values), then each row's CDF (w values a row).
+// The marginal CDF over rows (h values), then each row's CDF (w values a row), then the tables
+// of albedo.rs.
 @group(0) @binding(10) var<storage, read> cdf: array<f32>;
 @group(0) @binding(11) var<storage, read_write> accum: array<vec4f>;
 
@@ -192,6 +200,8 @@ fn trace(o: vec3f, d: vec3f, tau: f32, tmax: f32) -> Hit {
 struct Surface {
     p: vec3f, ng: vec3f, n: vec3f, t: vec3f, obj: vec3f, objn: vec3f, uv: vec2f,
     mat: u32, front: bool, opacity: f32,
+    // The cosine between the surface and the ray.
+    facing: f32,
 }
 
 fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
@@ -222,7 +232,7 @@ fn surface(h: Hit, o: vec3f, d: vec3f, tau: f32) -> Surface {
     }
     let t = normalize(up - n * dot(n, up));
     let inst = instances[h.inst];
-    return Surface(o + d * h.t, ng, n, t, obj, objn, uv, tri.w, front, mix(inst.op0, inst.op1, tau));
+    return Surface(o + d * h.t, ng, n, t, obj, objn, uv, tri.w, front, mix(inst.op0, inst.op1, tau), abs(dot(n, d)));
 }
 
 // Repeats past its edges; `uv` runs right and down the image.
@@ -311,13 +321,69 @@ fn sample_normal(k: i32, s: Surface, h: Hit, tau: f32) -> vec3f {
     return normalize(flat_right * m.x + flat_up * m.y + n * m.z) * side;
 }
 
+// What fields may vary, before textures: `vary`, `vary_solid` and `vary_height`, which
+// field.rs writes for each scene, set it.
+struct Raw {
+    base: vec3f, metal: f32, glow: vec3f, rough: f32,
+    coat: f32, coat_rough: f32, trans: f32, opacity: f32, nits: f32,
+}
+
+fn raw(s: Surface) -> Raw {
+    let v = materials[s.mat].v;
+    return Raw(v[0].xyz, v[2].x, v[9].xyz, v[2].z, v[7].w, v[8].x, v[3].w, v[9].w, v[11].y);
+}
+
+// Transmission and opacity alone.
+fn see_through(s: Surface) -> vec2f {
+    var r = raw(s);
+    vary_solid(s, &r);
+    let k = materials[s.mat].tex[1].x;
+    if k >= 0 { r.opacity *= sample_one(k, s); }
+    return vec2f(r.trans, s.opacity * r.opacity);
+}
+
+// The normal `n` tilted by the material's height field, read `reach` meters apart.
+fn relief(s: Surface, n: vec3f, h: Hit, tau: f32, reach: f32) -> vec3f {
+    let xf = xf_at(h.inst, tau);
+    let im = inv3(xf.m);
+    let t = normalize(s.t - n * dot(n, s.t));
+    let b = cross(n, t);
+    let e = max(reach, 2e-6) / length(xf.m[0]);
+    let tri = tris[h.tri].i;
+    let p0 = verts[tri.x];
+    let p1 = verts[tri.y];
+    let p2 = verts[tri.z];
+    let e1 = p1.p.xyz - p0.p.xyz;
+    let e2 = p2.p.xyz - p0.p.xyz;
+    let d1 = vec2f(p1.p.w - p0.p.w, p1.n.w - p0.n.w);
+    let d2 = vec2f(p2.p.w - p0.p.w, p2.n.w - p0.n.w);
+    let g = vec3f(dot(e1, e1), dot(e1, e2), dot(e2, e2));
+    let det = max(g.x * g.z - g.y * g.y, 1e-30);
+    var here = 0.0;
+    var right = 0.0;
+    var up = 0.0;
+    for (var i = 0u; i < 3u; i++) {
+        var q = s;
+        if i > 0u {
+            let step = normalize(im * select(b, t, i == 1u)) * e;
+            let k = vec2f(dot(step, e1), dot(step, e2));
+            q.obj += step;
+            q.uv += d1 * (g.z * k.x - g.y * k.y) / det + d2 * (g.x * k.y - g.y * k.x) / det;
+        }
+        let v = vary_height(q);
+        if i == 0u { here = v; } else if i == 1u { right = v; } else { up = v; }
+    }
+    let side = select(-1.0, 1.0, s.front);
+    return normalize(n - side * ((right - here) * t + (up - here) * b) / e);
+}
+
 struct M {
     base: vec3f, metal: f32, diff_rough: f32,
     spec_w: f32, spec_col: vec3f, alpha: vec2f, ior: f32,
     trans_w: f32, trans_col: vec3f, trans_depth: f32, disp: f32, abbe: f32,
     sss_w: f32, sss_col: vec3f,
     fuzz_w: f32, fuzz_col: vec3f, fuzz_rough: f32,
-    coat_w: f32, coat_col: vec3f, coat_alpha: vec2f, coat_ior: f32,
+    coat_w: f32, coat_col: vec3f, coat_alpha: vec2f, coat_ior: f32, coat_dark: f32,
     emission: vec3f, opacity: f32,
     film_w: f32, film_nm: f32, film_ior: f32, thin: bool,
 }
@@ -331,25 +397,31 @@ fn alphas(r: f32, a: f32) -> vec2f {
 fn material(s: Surface) -> M {
     let v = materials[s.mat].v;
     let tex = materials[s.mat].tex;
-    var base = v[0].xyz * v[0].w;
-    var metal = v[2].x;
-    var rough = v[2].z;
-    var coat_rough = v[8].x;
-    var opacity = v[9].w;
-    var emission = v[9].xyz;
+    var r = raw(s);
+    vary(s, &r);
+    var base = r.base * v[0].w;
+    var metal = r.metal;
+    var rough = r.rough;
+    var coat_rough = r.coat_rough;
+    var opacity = r.opacity;
+    var emission = max(r.glow * r.nits, vec3f(0.0));
     if tex[0].x >= 0 { base *= sample_tex(tex[0].x, s).xyz; }
     if tex[0].y >= 0 { metal *= sample_one(tex[0].y, s); }
     if tex[0].z >= 0 { rough *= sample_one(tex[0].z, s); }
     if tex[0].w >= 0 { coat_rough *= sample_one(tex[0].w, s); }
     if tex[1].x >= 0 { opacity *= sample_one(tex[1].x, s); }
     if tex[1].z >= 0 { emission *= sample_tex(tex[1].z, s).xyz; }
+    base = clamp(base, vec3f(0.0), vec3f(1.0));
+    metal = clamp(metal, 0.0, 1.0);
+    rough = clamp(rough, 0.0, 1.0);
+    coat_rough = clamp(coat_rough, 0.0, 1.0);
     return M(
         base, metal, v[2].y,
         v[1].w, v[1].xyz, alphas(rough, v[2].w), v[4].x,
-        v[3].w, v[3].xyz, v[4].y, v[4].z, v[4].w,
+        clamp(r.trans, 0.0, 1.0), v[3].xyz, v[4].y, v[4].z, v[4].w,
         v[5].w, v[5].xyz,
         v[6].w, v[6].xyz, v[11].x,
-        v[7].w, v[7].xyz, alphas(coat_rough, v[8].y), v[8].z,
+        clamp(r.coat, 0.0, 1.0), v[7].xyz, alphas(coat_rough, v[8].y), v[8].z, v[8].w,
         emission, opacity,
         v[10].x, v[10].y, v[10].z, v[10].w > 0.5,
     );
@@ -448,6 +520,70 @@ fn charlie(nh: f32, r: f32) -> f32 {
     return (2.0 + inv) * pow(max(1.0 - nh * nh, 1e-6), 0.5 * inv) / (2.0 * PI);
 }
 
+// ---- Albedo tables (albedo.rs) ----------------------------------------------------------
+
+const GGX_ALBEDO: u32 = 0u;
+const FUZZ_ALBEDO: u32 = 1024u;
+const DIELECTRIC_ALBEDO: u32 = 2048u;
+const GLASS_ALBEDO: u32 = 6144u;
+
+// Bilinear in the table of `n` a side at `first`, by the cosine's root and the roughness.
+fn albedo2(first: u32, n: u32, mu: f32, rough: f32) -> f32 {
+    let p = clamp(vec2f(sqrt(max(mu, 0.0)), rough), vec2f(0.0), vec2f(1.0)) * f32(n - 1u);
+    let lo = min(vec2u(p), vec2u(n - 2u));
+    let f = p - vec2f(lo);
+    let i = params.hide_backs.y + first + lo.y * n + lo.x;
+    return mix(mix(cdf[i], cdf[i + 1u], f.x), mix(cdf[i + n], cdf[i + n + 1u], f.x), f.y);
+}
+
+// The same between the tables for the two nearest IORs; `at` from 0 to 1.
+fn albedo3(first: u32, mu: f32, rough: f32, at: f32) -> f32 {
+    let p = clamp(at, 0.0, 1.0) * 15.0;
+    let lo = min(u32(p), 14u);
+    return mix(albedo2(first + lo * 256u, 16u, mu, rough), albedo2(first + (lo + 1u) * 256u, 16u, mu, rough), p - f32(lo));
+}
+
+fn rough_of(a: vec2f) -> f32 {
+    return sqrt(sqrt(a.x * a.y));
+}
+
+// The root of a dielectric's reflectance head on.
+fn root_f0(ior: f32) -> f32 {
+    return (ior - 1.0) / (ior + 1.0);
+}
+
+// What GGX of one bounce is to be times so that the light of every later one is not lost.
+fn regain(mu: f32, a: vec2f, f0: vec3f) -> vec3f {
+    let e = max(albedo2(GGX_ALBEDO, 32u, mu, rough_of(a)), 0.05);
+    return 1.0 + f0 * (1.0 - e) / e;
+}
+
+// What a dielectric layer reflects, its later bounces included.
+fn layer_albedo(mu: f32, a: vec2f, ior: f32) -> f32 {
+    let r = root_f0(ior);
+    return min(albedo3(DIELECTRIC_ALBEDO, mu, rough_of(a), 2.0 * abs(r)) * regain(mu, a, vec3f(r * r)).x, 1.0);
+}
+
+// The energy-preserving Oren-Nayar of Portsmouth, Kutz and Hill (2024).
+const FON_A: f32 = 0.5 - 2.0 / (3.0 * PI);
+const FON_B: f32 = 2.0 / 3.0 - 28.0 / (15.0 * PI);
+
+fn fon_albedo(mu: f32, r: f32) -> f32 {
+    let c = 1.0 - mu;
+    let g = c * (0.0571085289 + c * (0.491881867 + c * (-0.332181442 + c * 0.0714429953)));
+    return (1.0 + r * g) / (1.0 + FON_A * r);
+}
+
+fn eon(rho: vec3f, r: f32, v: vec3f, l: vec3f) -> vec3f {
+    let s = dot(l, v) - l.z * v.z;
+    let st = select(s, s / max(l.z, v.z), s > 0.0);
+    let af = 1.0 / (1.0 + FON_A * r);
+    let mean = af * (1.0 + FON_B * r);
+    let ms = rho * rho * mean / (1.0 - rho * (1.0 - mean));
+    let lost = max(1.0 - fon_albedo(v.z, r), 1e-7) * max(1.0 - fon_albedo(l.z, r), 1e-7) / max(1.0 - mean, 1e-7);
+    return (rho * af * (1.0 + r * st) + ms * lost) / PI;
+}
+
 fn cosine_sample() -> vec3f {
     let r = sqrt(rand());
     let phi = 2.0 * PI * rand();
@@ -465,17 +601,35 @@ const SSS: u32 = 5u;
 const GLASS: u32 = 6u;
 
 // What the layers above let through, from the view direction, and the lobe chances.
-struct Layers { top: f32, under: vec3f, fs: f32, p: array<f32, 7> }
+struct Layers { top: f32, under: vec3f, fs: f32, fuzz: f32, p: array<f32, 7> }
 
 fn layers(m: M, mu: f32, ior: f32) -> Layers {
-    let top = 1.0 - m.fuzz_w * FUZZ_ALBEDO;
-    let fc = m.coat_w * fresnel(mu, m.coat_ior);
-    let under = (1.0 - fc) * mix(vec3f(1.0), m.coat_col, m.coat_w);
-    let fs = m.spec_w * fresnel(mu, ior);
+    var fuzz = 0.0;
+    if m.fuzz_w > 0.0 {
+        fuzz = albedo2(FUZZ_ALBEDO, 32u, mu, m.fuzz_rough);
+    }
+    let top = 1.0 - m.fuzz_w * min(fuzz, 1.0);
+    // Glass has its own reflection, not this one.
+    var fs = 0.0;
+    if m.trans_w < 1.0 && m.metal < 1.0 {
+        fs = min(m.spec_w * layer_albedo(mu, m.alpha, ior), 1.0);
+    }
+    var fc = 0.0;
+    var under = vec3f(1.0);
+    if m.coat_w > 0.0 {
+        fc = m.coat_w * layer_albedo(mu, m.coat_alpha, m.coat_ior);
+        // The coat's inside sends some of what the base gives off back at it, which darkens
+        // the base by what it takes in each time.
+        let away = (1.0 - (m.coat_ior - 1.0) / (4.08567 + 1.00071 * m.coat_ior)) / (m.coat_ior * m.coat_ior);
+        let k = mix(fresnel(mu, m.coat_ior), 1.0 - away, mix(1.0, rough_of(m.alpha), max(m.metal, m.trans_w)));
+        let base = mix(mix(m.base, m.sss_col, m.sss_w) * (1.0 - fs) + fs, m.base, m.metal);
+        let dark = mix(vec3f(1.0), (1.0 - k) / (1.0 - mix(base, vec3f(1.0), m.trans_w) * k), m.coat_w * m.coat_dark);
+        under = (1.0 - fc) * mix(vec3f(1.0), m.coat_col, m.coat_w) * dark;
+    }
     let rest = top * lum(under);
     let opaque = rest * (1.0 - m.metal) * (1.0 - m.trans_w);
     var p = array<f32, 7>(
-        m.fuzz_w * FUZZ_ALBEDO * lum(m.fuzz_col),
+        m.fuzz_w * min(fuzz, 1.0) * lum(m.fuzz_col),
         top * fc,
         rest * m.metal * lum(f82(mu, m.base, m.spec_col)) * m.spec_w,
         opaque * fs * lum(m.spec_col),
@@ -486,7 +640,7 @@ fn layers(m: M, mu: f32, ior: f32) -> Layers {
     var sum = 0.0;
     for (var i = 0u; i < 7u; i++) { sum += p[i]; }
     for (var i = 0u; i < 7u; i++) { p[i] = select(0.0, p[i] / sum, sum > 0.0); }
-    return Layers(top, under, fs, p);
+    return Layers(top, under, fs, fuzz, p);
 }
 
 struct Eval { f: vec3f, pdf: f32 }
@@ -500,11 +654,13 @@ fn eval_lobe(k: u32, m: M, ly: Layers, v: vec3f, l: vec3f, ior: f32) -> Eval {
     switch k {
         case FUZZ: {
             let vis = 1.0 / (4.0 * (l.z + v.z - l.z * v.z));
-            return Eval(m.fuzz_w * m.fuzz_col * charlie(h.z, m.fuzz_rough) * vis, l.z / PI);
+            return Eval(m.fuzz_w * m.fuzz_col * charlie(h.z, m.fuzz_rough) * vis / max(ly.fuzz, 1.0), l.z / PI);
         }
         case COAT: {
             let s = ggx(v, l, m.coat_alpha);
-            return Eval(vec3f(ly.top * m.coat_w * fresnel(dot(v, h), m.coat_ior) * s.f), s.pdf);
+            let r = root_f0(m.coat_ior);
+            let more = regain(v.z, m.coat_alpha, vec3f(r * r));
+            return Eval(ly.top * m.coat_w * fresnel(dot(v, h), m.coat_ior) * s.f * more, s.pdf);
         }
         case METAL: {
             let s = ggx(v, l, m.alpha);
@@ -513,7 +669,7 @@ fn eval_lobe(k: u32, m: M, ly: Layers, v: vec3f, l: vec3f, ior: f32) -> Eval {
                 let sq = sqrt(clamp(m.base, vec3f(0.0), vec3f(0.99)));
                 f = mix(f, film(dot(v, h), m.film_ior, (1.0 + sq) / (1.0 - sq), m.film_nm), m.film_w);
             }
-            return Eval(ly.top * ly.under * m.metal * f * s.f, s.pdf);
+            return Eval(ly.top * ly.under * m.metal * f * s.f * regain(v.z, m.alpha, m.base), s.pdf);
         }
         case SPEC: {
             let s = ggx(v, l, m.alpha);
@@ -522,16 +678,12 @@ fn eval_lobe(k: u32, m: M, ly: Layers, v: vec3f, l: vec3f, ior: f32) -> Eval {
                 f = mix(f, film(dot(v, h), m.film_ior, vec3f(ior), m.film_nm), m.film_w);
             }
             let w = ly.top * ly.under * (1.0 - m.metal) * (1.0 - m.trans_w) * m.spec_w;
-            return Eval(w * m.spec_col * f * s.f, s.pdf);
+            let r = root_f0(ior);
+            return Eval(w * m.spec_col * f * s.f * regain(v.z, m.alpha, vec3f(r * r)), s.pdf);
         }
         case DIFFUSE: {
-            // Fujii's Oren–Nayar.
-            let sg = m.diff_rough;
-            let a = 1.0 / (PI + (PI / 2.0 - 2.0 / 3.0) * sg);
-            let s = dot(l, v) - l.z * v.z;
-            let t = select(1.0, max(l.z, v.z), s > 0.0);
             let w = ly.top * ly.under * (1.0 - m.metal) * (1.0 - m.trans_w) * (1.0 - ly.fs) * (1.0 - m.sss_w);
-            return Eval(w * m.base * (a + sg * a * s / t), l.z / PI);
+            return Eval(w * eon(m.base, m.diff_rough, v, l), l.z / PI);
         }
         case SSS: {
             let w = ly.top * ly.under * (1.0 - m.metal) * (1.0 - m.trans_w) * (1.0 - ly.fs) * m.sss_w;
@@ -632,6 +784,27 @@ fn sun_pdf(k: u32) -> f32 {
     return 1.0 / (2.0 * PI * (1.0 - lights[k].d.w)) / strategies();
 }
 
+// The cosine of the cone a ball fills as seen from `to` away, or 2 from inside it.
+fn ball_cone(to: vec3f, r: f32) -> f32 {
+    let d2 = dot(to, to);
+    return select(2.0, sqrt(max(1.0 - r * r / d2, 0.0)), d2 > r * r);
+}
+
+fn cone_pdf(cmax: f32, to: vec3f, r: f32) -> f32 {
+    // 1 - cmax without the cancellation.
+    let far = r * r / dot(to, to) / (1.0 + cmax);
+    return 1.0 / (2.0 * PI * far) / strategies();
+}
+
+// How much of its light a ball sends against `d`: a spotlight's cone.
+fn beam(k: u32, d: vec3f) -> f32 {
+    let li = lights[k];
+    if li.a.w != 2.0 || li.d.w < -1.0 {
+        return 1.0;
+    }
+    return smoothstep(0.0, 1.0, (dot(-d, li.d.xyz) - li.d.w) * li.b.y);
+}
+
 struct LightSample { dir: vec3f, dist: f32, radiance: vec3f, pdf: f32, env: bool }
 
 fn frame_of(n: vec3f) -> mat3x3f {
@@ -651,7 +824,22 @@ fn sample_light(p: vec3f) -> LightSample {
         return LightSample(d, INF, env_radiance(d), env_pdf(d) / strategies(), true);
     }
     let li = lights[k];
-    if li.a.w > 0.5 {
+    if li.a.w == 2.0 {
+        let to = li.a.xyz - p;
+        let r = li.b.x;
+        let cmax = ball_cone(to, r);
+        if cmax > 1.0 {
+            return LightSample(vec3f(0.0), INF, vec3f(0.0), 0.0, false);
+        }
+        let c = 1.0 - rand() * (r * r / dot(to, to) / (1.0 + cmax));
+        let s = sqrt(max(1.0 - c * c, 0.0));
+        let phi = 2.0 * PI * rand();
+        let d = frame_of(normalize(to)) * vec3f(s * cos(phi), s * sin(phi), c);
+        let along = dot(to, d);
+        let near = along - sqrt(max(r * r - dot(to, to) + along * along, 0.0));
+        return LightSample(d, near, li.radiance.xyz * beam(k, d), cone_pdf(cmax, to, r), false);
+    }
+    if li.a.w == 1.0 {
         let cmax = li.d.w;
         let c = 1.0 - rand() * (1.0 - cmax);
         let s = sqrt(max(1.0 - c * c, 0.0));
@@ -672,13 +860,23 @@ fn sample_light(p: vec3f) -> LightSample {
 
 struct AreaHit { k: u32, t: f32, pdf: f32 }
 
-// The nearest softbox front `d` meets before `tmax`.
+// The nearest softbox front or ball `d` meets before `tmax`.
 fn hit_area(o: vec3f, d: vec3f, tmax: f32) -> AreaHit {
     var best = AreaHit(NONE, tmax, 0.0);
     for (var k = 0u; k < params.counts.y; k++) {
         let li = lights[k];
+        if li.a.w == 2.0 {
+            let to = li.a.xyz - o;
+            let along = dot(to, d);
+            let depth = li.b.x * li.b.x - dot(to, to) + along * along;
+            let cmax = ball_cone(to, li.b.x);
+            if along > 0.0 && depth > 0.0 && cmax <= 1.0 && along - sqrt(depth) < best.t {
+                best = AreaHit(k, along - sqrt(depth), cone_pdf(cmax, to, li.b.x));
+            }
+            continue;
+        }
         let dn = dot(d, li.d.xyz);
-        if li.a.w > 0.5 || dn >= 0.0 {
+        if li.a.w == 1.0 || dn >= 0.0 {
             continue;
         }
         let t = dot(li.a.xyz - o, li.d.xyz) / dn;
@@ -705,8 +903,8 @@ fn visible(o: vec3f, d: vec3f, dist: f32, tau: f32) -> bool {
             return true;
         }
         let s = surface(h, at, d, tau);
-        let m = material(s);
-        if m.trans_w > 0.0 || rand() < s.opacity * m.opacity {
+        let through = see_through(s);
+        if through.x > 0.0 || rand() < through.y {
             return false;
         }
         at = s.p - s.ng * EPS;
@@ -740,8 +938,8 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     let fwd = normalize(mix(c0.fwd.xyz, c1.fwd.xyz, tau));
     var o = mix(c0.eye.xyz, c1.eye.xyz, tau);
     let px = (vec2f(gid.xy) + vec2f(rand(), rand())) / vec2f(size);
-    let across = right * (2.0 * px.x - 1.0) * mix(c0.right.w, c1.right.w, tau)
-        + up * (1.0 - 2.0 * px.y) * mix(c0.up.w, c1.up.w, tau);
+    let across = right * (2.0 * px.x - 1.0 + params.shift.x) * mix(c0.right.w, c1.right.w, tau)
+        + up * (1.0 - 2.0 * px.y + params.shift.y) * mix(c0.up.w, c1.up.w, tau);
     let aperture = mix(c0.eye.w, c1.eye.w, tau);
     var d = fwd;
     if params.orthographic == 1u {
@@ -768,20 +966,22 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
     var env_lit = true;
     var medium = vec3f(0.0);
     var hero = -1;
+    // How far the path has come: what a pixel covers there sets how fine a relief it shows.
+    var travel = 0.0;
     for (var event = 0u; event < MAX_EVENTS; event++) {
         let h = trace(o, d, tau, INF);
         if bounces > 0u {
             let a = hit_area(o, d, h.t);
             if a.k != NONE {
                 let w = select(mis(last_pdf, a.pdf), 1.0, last_pdf == 0.0);
-                radiance += through * lights[a.k].radiance.xyz * w;
+                radiance += through * lights[a.k].radiance.xyz * beam(a.k, d) * w;
                 break;
             }
         }
         if h.inst == NONE {
             if bounces == 0u {
                 if params.env_visible == 1u {
-                    radiance += through * env_radiance(d);
+                    radiance += through * select(env_radiance(d), params.backdrop.xyz, params.backdrop.w == 1.0);
                     alpha = 1.0;
                 }
                 break;
@@ -792,7 +992,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             }
             for (var k = 0u; k < params.counts.y; k++) {
                 let li = lights[k];
-                if li.a.w > 0.5 && dot(d, li.d.xyz) >= li.d.w {
+                if li.a.w == 1.0 && dot(d, li.d.xyz) >= li.d.w {
                     let w = select(mis(last_pdf, sun_pdf(k)), 1.0, last_pdf == 0.0);
                     radiance += through * li.radiance.xyz * w;
                 }
@@ -800,6 +1000,7 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             break;
         }
         through *= exp(-medium * h.t);
+        travel += h.t;
         let s = surface(h, o, d, tau);
         let m = material(s);
         let hidden = bounces == 0u && params.hide_backs.x == 1u && !s.front;
@@ -823,6 +1024,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
                 n = mapped;
             }
         }
+        if materials[s.mat].tex[1].w >= 0 {
+            let whole = relief(s, n, h, tau, travel * params.shift.z + params.shift.w);
+            let tilted = normalize(mix(n, whole, materials[s.mat].v[11].z));
+            if dot(tilted, -d) > 0.0 {
+                n = tilted;
+            }
+        }
         if params.layers > 1u && bounces == 1u {
             let layer = size.x * size.y;
             accum[layer + pix] += vec4f(mix(m.base, vec3f(1.0), m.trans_w), 0.0);
@@ -843,8 +1051,9 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
             var um = array<f32, 3>(0.630, 0.532, 0.465);
             ior = cauchy(m.ior, m.abbe / m.disp, um[hero]);
         }
-        // Inside a solid, the interface's ratio is inverted.
-        let eta = select(1.0 / ior, ior, s.front);
+        // Inside a glass, the interface's ratio is inverted. The back of anything else is a side
+        // like its front: imported planes have only one.
+        let eta = select(1.0 / ior, ior, s.front || m.trans_w == 0.0);
         var ly = layers(m, v.z, eta);
         var u = rand();
         var k = 0u;
@@ -872,8 +1081,13 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
                     weight = select(vec3f(1.0), m.trans_col, m.trans_depth <= 0.0 && s.front);
                 }
             }
+            if (l.z <= 0.0) != refracted {
+                break;
+            }
             let g = (1.0 + ggx_lambda(v, m.alpha)) / (1.0 + ggx_lambda(v, m.alpha) + ggx_lambda(l, m.alpha));
-            through *= weight * g * ly.top * ly.under * (1.0 - m.metal) * m.trans_w / pk;
+            // What single bounces lose goes the way the others went.
+            let kept = max(albedo3(GLASS_ALBEDO, v.z, rough_of(m.alpha), root_f0(select(eta, 1.0, m.thin)) + 0.5), 0.05);
+            through *= weight * g / kept * ly.top * ly.under * (1.0 - m.metal) * m.trans_w / pk;
             d = frame * l;
             if refracted {
                 o = s.p - s.ng * EPS;

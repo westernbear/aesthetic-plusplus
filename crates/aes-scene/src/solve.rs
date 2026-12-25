@@ -3,7 +3,7 @@
 
 use crate::{CONFLICT, CameraPose, NO_SURFACE};
 use aes_assets::TriMesh;
-use aes_geom::{Collider, Shape, Transform, add, dot, face_axes, length, normalize, scale, seat, sub};
+use aes_geom::{Collider, Foot, Shape, Transform, add, dot, face_axes, length, normalize, scale, seat, sub};
 use aes_ir::{Constraint, DEPTH_BAND as BAND, Depth, Diagnostic, Face, NodeId, NodeKind, Placement, Scene};
 use parry3d_f64::math::{Pose, Rotation, Vector};
 use parry3d_f64::shape::ConvexPolyhedron;
@@ -45,6 +45,8 @@ pub(crate) struct Rig {
     /// Convex hulls, for silhouettes and for the gaps the solver weighs.
     hulls: BTreeMap<NodeId, Vec<[f64; 3]>>,
     convex: BTreeMap<NodeId, ConvexPolyhedron>,
+    /// Of every seated node, on the face it is seated on.
+    feet: BTreeMap<NodeId, Foot>,
     camera: [Free; 3],
     /// Screen offsets of the aim, when the camera's target is framed.
     aim: Option<[usize; 2]>,
@@ -88,6 +90,7 @@ impl Rig {
             surfaces: BTreeMap::new(),
             hulls: BTreeMap::new(),
             convex: BTreeMap::new(),
+            feet: BTreeMap::new(),
             camera: [Free::Fixed(0.0); 3],
             aim: None,
             start: vec![],
@@ -175,6 +178,11 @@ impl Rig {
             };
             rig.surfaces.insert(id.clone(), shape);
         }
+        for (id, how) in &rig.how {
+            if let How::Seat { cavity, face, .. } = how {
+                rig.feet.insert(id.clone(), Foot::of(&rig.surfaces[id], normal(*face, cavity.is_some())));
+            }
+        }
         for (id, s) in &rig.surfaces {
             let c = Collider::new(s);
             let hull = if c.is_empty() { vec![] } else { c.hull_points() };
@@ -192,7 +200,8 @@ impl Rig {
         let (lo, hi) = rig.surfaces[&cam.target].bounds();
         let radius = (length(sub(hi, lo)) / 2.0).max(1e-3);
         let [w, h] = scene.output.resolution.map(f64::from);
-        let fit = radius / (aes_ir::SENSOR / (2.0 * scene.look.lens.0) * h / w * HERO_FILL);
+        let lens = cam.lens.unwrap_or(scene.look.lens).0;
+        let fit = radius / (aes_ir::SENSOR / (2.0 * lens) * h / w * HERO_FILL);
         let azimuth = cam.azimuth.map_or_else(|| var(&mut rig, 0.0, 0.3), |a| Free::Fixed(a.0));
         let elevation = cam.elevation.map_or_else(|| var(&mut rig, DEFAULT_ELEVATION, 0.15), |a| Free::Fixed(a.0));
         let distance = cam.distance.map_or_else(|| var(&mut rig, fit, fit * 0.2), |d| Free::Fixed(d.0));
@@ -210,7 +219,6 @@ impl Rig {
     fn pose(&self, x: &[f64]) -> Result<Posed, NodeId> {
         let (mut local, mut world, mut pivot) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         for id in &self.order {
-            let shape = &self.surfaces[id];
             let (t, p) = match &self.how[id] {
                 How::Fixed(t) => (*t, [0.0; 3]),
                 How::Seat { support, cavity, face, offset, yaw, depth } => {
@@ -222,9 +230,9 @@ impl Rig {
                         }
                         None => (&self.surfaces[support], Transform::IDENTITY, false),
                     };
-                    let t = seat(shape, surface, *face, o, yaw.get(x), *depth, inside).ok_or_else(|| id.clone())?;
-                    let n = face_axes(*face).0;
-                    (t.then(&on), contact(shape, &t, if inside { scale(n, -1.0) } else { n }))
+                    let foot = &self.feet[id];
+                    let t = seat(foot, surface, *face, o, yaw.get(x), *depth, inside).ok_or_else(|| id.clone())?;
+                    (t.then(&on), contact(foot, &t, normal(*face, inside)))
                 }
             };
             let w = match self.parent.get(id) {
@@ -246,7 +254,7 @@ impl Rig {
     ) -> (CameraPose, [f64; 3], [f64; 3]) {
         let [az, el, dist] = self.camera.map(|f| f.get(x));
         let center = self.center(&scene.camera.target, world);
-        let mut pose = CameraPose::orbit(center, az, el, dist, scene);
+        let mut pose = CameraPose::orbit(center, az, el, dist, &scene.camera, &scene.look);
         if let Some([i, j]) = self.aim {
             let (right, up, _) = pose.basis();
             let shift = add(scale(right, x[i] * dist), scale(up, x[j] * dist));
@@ -386,7 +394,9 @@ impl Rig {
         // `fore` node that must cross the support) can still end in SLV004; multi-start from
         // spread azimuths and offsets if briefs hit it.
         let mut x = self.start.clone();
-        for _ in 0..RESTARTS {
+        // With no constraint only the pulls toward the start are left, unless it hangs in the air.
+        let settled = scene.constraints.is_empty() && self.pose(&x).is_ok();
+        for _ in 0..if settled { 0 } else { RESTARTS } {
             x = nelder_mead(|x| self.objective(scene, x), &x, &self.steps, 100 * self.start.len().max(1));
         }
         let (local, world, pivot) = match self.pose(&x) {
@@ -416,13 +426,19 @@ impl Rig {
     }
 }
 
-/// The point of `shape`, posed by `t` on a surface whose outward normal is `surface`, that
+/// The outward normal of the surface at a support's `face`, or `inside` its cavity.
+fn normal(face: Face, inside: bool) -> [f64; 3] {
+    let n = face_axes(face).0;
+    if inside { scale(n, -1.0) } else { n }
+}
+
+/// The point of a shape, posed by `t` on a surface whose outward normal is `surface`, that
 /// touches it: the middle of its extreme against the surface, in its own frame.
-fn contact(shape: &Shape, t: &Transform, surface: [f64; 3]) -> [f64; 3] {
+fn contact(foot: &Foot, t: &Transform, surface: [f64; 3]) -> [f64; 3] {
     let normal = t.inverse().rotate(surface);
-    let (lo, hi) = shape.bounds();
+    let (lo, hi) = foot.bounds;
     let c = scale(add(lo, hi), 0.5);
-    let low = shape.mesh.positions.iter().map(|p| dot(p.map(f64::from), normal)).fold(f64::INFINITY, f64::min);
+    let low = foot.lowest.iter().map(|p| dot(*p, normal)).fold(f64::INFINITY, f64::min);
     if !low.is_finite() {
         return [0.0; 3];
     }

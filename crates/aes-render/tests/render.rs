@@ -102,14 +102,60 @@ fn a_light_at_the_white_balance_renders_white() {
 }
 
 #[test]
-fn exposure_is_a_gain_and_agx_puts_mid_gray_near_half() {
+fn exposure_is_a_gain_and_agx_puts_mid_gray_at_its_srgb_value() {
     let g = neutral();
     let mid = grade(&gray(0.18), &g, 0).pixels[0][1];
-    assert!((mid - 0.5).abs() < 0.02, "{mid}");
+    assert!((mid - 0.4614).abs() < 1e-3, "{mid}");
     let pushed = grade(&gray(0.09), &Grade { exposure: 1.0, ..g.clone() }, 0).pixels[0][1];
     assert!((pushed - mid).abs() < 1e-4);
     let levels: Vec<f32> = [0.001, 0.01, 0.1, 1.0, 10.0, 100.0].map(|v| grade(&gray(v), &g, 0).pixels[0][1]).to_vec();
     assert!(levels.windows(2).all(|w| w[0] < w[1]) && levels[5] <= 1.0, "{levels:?}");
+}
+
+/// Linear Rec.709 colors as Blender 4.2's own configuration shows them, by OpenColorIO.
+#[test]
+fn agx_is_the_one_blender_shows() {
+    let cases: [([f64; 3], [f64; 3], [f64; 3]); 9] = [
+        ([0.05, 0.05, 0.06], [0.2267, 0.2299, 0.2527], [0.1353, 0.1383, 0.16]),
+        ([0.3, 0.2, 0.1], [0.5727, 0.4745, 0.347], [0.4491, 0.3587, 0.2423]),
+        ([0.8, 0.1, 0.05], [0.7952, 0.3823, 0.281], [0.6858, 0.2638, 0.1506]),
+        ([0.05, 0.1, 0.8], [0.2719, 0.435, 0.7766], [0.1073, 0.3296, 0.6752]),
+        ([1.0, 0.6, 0.1], [0.7906, 0.6739, 0.4628], [0.7097, 0.5761, 0.3124]),
+        ([4.0, 3.0, 2.0], [0.9161, 0.887, 0.8566], [0.8741, 0.8385, 0.8006]),
+        ([0.01, 0.02, 0.005], [0.077, 0.1171, 0.0322], [0.0092, 0.032, 0.0005]),
+        ([12.0, 1.0, 0.2], [1.0, 0.8231, 0.7746], [1.0, 0.7569, 0.6953]),
+        ([0.02, 0.4, 0.05], [0.2439, 0.6146, 0.2508], [0.11, 0.4941, 0.1374]),
+    ];
+    for (c, base, punchy) in cases {
+        let [r, g, b] = aes_ir::Rgb::from_rec709(c).0.map(|v| v as f32);
+        let image = Image { size: [1, 1], pixels: vec![[r, g, b, 1.0]] };
+        // Blender's table interpolates where this computes; Punchy leaves deep blues redder.
+        for (tonemap, want, off) in [(Tonemap::Agx, base, 0.012), (Tonemap::AgxPunchy, punchy, 0.045)] {
+            let out = grade(&image, &Grade { tonemap, ..neutral() }, 0).pixels[0];
+            assert!((0..3).all(|k| (f64::from(out[k]) - want[k]).abs() < off), "{c:?}: {out:?}, not {want:?}");
+        }
+    }
+}
+
+/// OpenColorIO's own output with Blender 3.6's configuration.
+#[test]
+fn filmic_is_the_one_blender_shows() {
+    let cases: [([f64; 3], [f64; 3]); 8] = [
+        ([0.18; 3], [0.5002; 3]),
+        ([0.02; 3], [0.1592; 3]),
+        ([0.8, 0.1, 0.05], [0.7738, 0.3883, 0.2731]),
+        ([0.05, 0.1, 0.8], [0.2731, 0.3883, 0.7738]),
+        ([4.0, 2.0, 0.5], [0.9494, 0.8923, 0.695]),
+        ([20.0, 1.0, 0.1], [1.0, 0.8093, 0.4141]),
+        ([40.0, 40.0, 2.0], [1.0, 1.0, 0.8976]),
+        ([0.1, 0.6, 0.2], [0.3883, 0.7268, 0.5207]),
+    ];
+    for (c, want) in cases {
+        let [r, g, b] = aes_ir::Rgb::from_rec709(c).0.map(|v| v as f32);
+        let image = Image { size: [1, 1], pixels: vec![[r, g, b, 1.0]] };
+        let out = grade(&image, &Grade { tonemap: Tonemap::Filmic, ..neutral() }, 0).pixels[0];
+        assert!((0..3).all(|k| (f64::from(out[k]) - want[k]).abs() < 0.004), "{c:?}: {out:?}, not {want:?}");
+    }
 }
 
 #[test]

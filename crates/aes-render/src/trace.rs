@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
 use aes_assets::Registry;
-use aes_geom::{Transform, add, cross, length, normalize, scale, sub};
+use aes_geom::{Transform, cross, length, normalize, scale, sub};
 use aes_ir::{LightKind, Mapping, Material, NodeId, Projection, Rgb, Sky, TexParam};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
 
-use crate::{Gpu, bvh, grade};
+use crate::{Gpu, albedo, bvh, field, grade};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -92,6 +92,8 @@ struct Params {
     layers: u32,
     env_matte: u32,
     hide_backs: [u32; 4],
+    shift: [f32; 4],
+    backdrop: [f32; 4],
 }
 
 /// Bounces after the first hit.
@@ -135,6 +137,8 @@ pub struct Tracer<'a> {
     env_size: [u32; 2],
     /// False for a sky without light.
     env_lit: bool,
+    /// Where the albedo tables start behind the sky's CDF.
+    tables: u32,
     /// The sky lights matte surfaces and shows in none that reflect or let light through, as the
     /// ambient and hemisphere lights of real-time renderers do.
     pub matte_sky: bool,
@@ -172,7 +176,8 @@ impl<'a> Tracer<'a> {
         let mut verts: Vec<Vert> = vec![];
         let mut meshes = vec![];
         let mut table = Table { room: (room / 8) as usize, ..Default::default() };
-        let mut textures = vec![];
+        let mut textures: Vec<[[i32; 4]; 2]> = vec![];
+        let mut code = field::Code::default();
         for (id, shape) in &scene.shapes {
             let m = &shape.mesh;
             if m.triangles.is_empty() || !scene.rest.contains_key(id) {
@@ -186,7 +191,11 @@ impl<'a> Tracer<'a> {
             );
             let first_material = textures.len() as u32;
             for material in &shape.materials {
-                textures.push(table.textures_of(material, assets)?);
+                let mut tex = table.textures_of(material, assets)?;
+                if code.add(textures.len() as u32, material, shape.bounds()) {
+                    tex[1][3] = 1;
+                }
+                textures.push(tex);
             }
             tris.extend(order.iter().map(|&i| {
                 let [a, b, c] = m.triangles[i as usize].map(|v| v + first_vert);
@@ -207,7 +216,10 @@ impl<'a> Tracer<'a> {
             // White: the color comes with the frame.
             Sky::Flat { .. } => ([64, 32], vec![[1.0; 3]; 64 * 32]),
         };
-        let cdf = env_cdf(env_size, &env);
+        let mut cdf = env_cdf(env_size, &env);
+        let env_lit = cdf.last().is_some_and(|w| *w > 0.0);
+        let tables = cdf.len() as u32;
+        cdf.extend(albedo::tables());
         let env_packed: Vec<[u32; 2]> =
             env.iter().map(|c| pack([c[0] as f32, c[1] as f32, c[2] as f32, 1.0])).collect();
 
@@ -233,11 +245,12 @@ impl<'a> Tracer<'a> {
         Ok(Tracer {
             gpu,
             scene,
-            pipeline: gpu.tracer(),
+            pipeline: gpu.tracer(&code),
             meshes,
             textures,
             env_size: env_size.map(|s| s as u32),
-            env_lit: cdf.last().is_some_and(|w| *w > 0.0),
+            env_lit,
+            tables,
             matte_sky: false,
             hide_backs: false,
             nodes: load("meshes", bytes(&nodes), storage | wgpu::BufferUsages::COPY_DST)?,
@@ -264,11 +277,22 @@ impl<'a> Tracer<'a> {
     pub fn frame(&self, t: f64, spp: u32) -> Result<Image, String> {
         let scene = self.scene;
         let output = &scene.scene.output;
-        let size = output.resolution;
         let fps = f64::from(output.fps);
         let half_open = output.shutter.0 / (2.0 * PI) / fps / 2.0;
-        let (f0, f1, mid) = (scene.at(t - half_open), scene.at(t + half_open), scene.at(t));
+        let frames = [scene.at(t - half_open), scene.at(t + half_open), scene.at(t)];
+        self.trace(&frames, (t * fps).round() as u64, spp)
+    }
 
+    /// `frame` as it stands, nothing in it moving: the rest pose, or another camera's view.
+    pub fn still(&self, frame: &Frame, spp: u32) -> Result<Image, String> {
+        self.trace(&[frame.clone(), frame.clone(), frame.clone()], 0, spp)
+    }
+
+    /// The shutter opens on the first of the frames and closes on the second; what does not
+    /// move is the third's.
+    fn trace(&self, [f0, f1, mid]: &[Frame; 3], number: u64, spp: u32) -> Result<Image, String> {
+        let scene = self.scene;
+        let size = scene.scene.output.resolution;
         let mut instances = vec![];
         let mut boxes = vec![];
         let mut materials = vec![];
@@ -277,7 +301,7 @@ impl<'a> Tracer<'a> {
             let (open, close) = (rows(open), rows(close));
             boxes.push(swept(&mesh.bounds, &[open, close]));
             instances.push(Instance { open, close, root: mesh.root, op0: *op0 as f32, op1: *op1 as f32, pad: 0 });
-            for m in scene.materials(&mid, &mesh.id) {
+            for m in scene.materials(mid, &mesh.id) {
                 materials.push(GpuMaterial { v: constants(m), tex: self.textures[materials.len()] });
             }
         }
@@ -285,7 +309,7 @@ impl<'a> Tracer<'a> {
         let tree: Vec<bvh::Node> =
             tree.iter().map(|n| bvh::Node { first: n.first + if n.count == 0 { self.top } else { 0 }, ..*n }).collect();
         let instances: Vec<Instance> = order.iter().map(|i| instances[*i as usize]).collect();
-        let lights = lights(scene, &mid);
+        let lights = lights(scene, mid);
         let (color, rotation) = match &mid.environment.sky {
             Sky::Hdri { rotation, .. } => ([1.0; 3], rotation.0),
             Sky::Flat { color } => (color.0, 0.0),
@@ -295,11 +319,12 @@ impl<'a> Tracer<'a> {
             cam: [camera(&f0.camera, size), camera(&f1.camera, size)],
             size,
             pass,
-            seed: (aes_ir::seed(&scene.scene.camera.id, "production") ^ (t * fps).round() as u64) as u32,
+            seed: (aes_ir::seed(&scene.scene.camera.id, "production") ^ number) as u32,
             sky: v4(sky, 0.0),
             env_size: self.env_size,
             env_rotation: rotation as f32,
-            env_visible: u32::from(mid.environment.visible),
+            env_visible: u32::from(mid.environment.visible || mid.environment.backdrop.is_some()),
+            backdrop: mid.environment.backdrop.map_or([0.0; 4], |c| v4(c.0, 1.0)),
             counts: [
                 instances.len() as u32,
                 lights.len() as u32,
@@ -310,7 +335,15 @@ impl<'a> Tracer<'a> {
             orthographic: u32::from(mid.camera.projection != Projection::Perspective),
             layers: LAYERS as u32,
             env_matte: u32::from(self.matte_sky),
-            hide_backs: [u32::from(self.hide_backs), 0, 0, 0],
+            hide_backs: [u32::from(self.hide_backs), self.tables, 0, 0],
+            shift: {
+                let [w, h] = mid.camera.half(size);
+                let [x, y] = mid.camera.shift;
+                let pixel = 2.0 * w / f64::from(size[0]);
+                let flat = mid.camera.projection != Projection::Perspective;
+                let [near, far] = if flat { [pixel, 0.0] } else { [0.0, pixel] };
+                [2.0 * x, 2.0 * w * y / h, far, near].map(|c| c as f32)
+            },
         };
 
         let Gpu { device, queue, .. } = self.gpu;
@@ -403,19 +436,33 @@ impl Gpu {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents, usage })
     }
 
-    fn tracer(&self) -> wgpu::ComputePipeline {
-        let compile = || {
-            let module = self.device.create_shader_module(wgpu::include_wgsl!("trace.wgsl"));
-            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("trace"),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        self.tracer.get_or_init(compile).clone()
+    pub(crate) fn compute(&self, source: &str) -> wgpu::ComputePipeline {
+        let source = wgpu::ShaderSource::Wgsl(source.into());
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source });
+        self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("trace"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        })
+    }
+
+    fn tracer(&self, code: &field::Code) -> wgpu::ComputePipeline {
+        let patterns = if code.is_empty() { "" } else { include_str!("field.wgsl") };
+        let source = [include_str!("trace.wgsl"), patterns, &code.wgsl()].concat();
+        let mut known = self.tracers.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pipeline) = known.get(&source) {
+            return pipeline.clone();
+        }
+        // A search over a field's numbers makes a new shader each time.
+        if known.len() >= 16 {
+            known.clear();
+        }
+        let pipeline = self.compute(&source);
+        known.insert(source, pipeline.clone());
+        pipeline
     }
 }
 
@@ -462,28 +509,30 @@ fn env_cdf([w, h]: [usize; 2], px: &[[f64; 3]]) -> Vec<f32> {
 }
 
 /// Lights at `frame`: azimuths turn from the camera's rest direction about its target.
-/// Area lights emit `2^exposure` spread over their area (UsdLux `normalize`), suns
-/// `2^exposure` of irradiance.
+/// Area lights emit `2^exposure` spread over their area (UsdLux `normalize`), balls over their
+/// disk, so that both light alike head on; suns `2^exposure` of irradiance.
 fn lights(scene: &Resolved, frame: &Frame) -> Vec<Light> {
-    let rest = &scene.rest_camera;
-    let back = sub(rest.eye, rest.target);
-    let base = back[0].atan2(back[2]);
-    let center = |id: &NodeId| {
-        let (pose, _) = &frame.nodes[id];
-        let (lo, hi) = scene.shapes[id].bounds();
-        if lo[0] > hi[0] { pose.apply([0.0; 3]) } else { pose.apply(scale(add(lo, hi), 0.5)) }
-    };
     frame
         .lights
         .iter()
         .map(|l| {
-            let (az, el) = (base + l.azimuth.0, l.elevation.0);
-            let dir = [az.sin() * el.cos(), el.sin(), az.cos() * el.cos()];
-            let color = grade::blackbody(l.kelvin);
+            let (at, dir) = scene.stand(frame, l);
+            let gel = l.color.map_or([1.0; 3], |c| c.0);
+            let white = grade::blackbody(l.kelvin);
+            let color = [0, 1, 2].map(|k| white[k] * gel[k]);
             let power = l.exposure.exp2();
+            let ball = |radius: f64, cone: f64, fade: f64| {
+                let r = radius.max(1e-4);
+                Light {
+                    a: v4(at, 2.0),
+                    b: [r as f32, fade as f32, 0.0, 0.0],
+                    c: [0.0; 4],
+                    d: v4(scale(dir, -1.0), cone),
+                    radiance: v4(scale(color, power / (PI * r * r)), 0.0),
+                }
+            };
             match &l.kind {
-                LightKind::Area { size, distance, target } => {
-                    let aim = target.as_ref().map_or(frame.camera.target, center);
+                LightKind::Area { size, .. } => {
                     let right = if cross([0.0, 1.0, 0.0], dir) == [0.0; 3] {
                         [1.0, 0.0, 0.0]
                     } else {
@@ -492,12 +541,18 @@ fn lights(scene: &Resolved, frame: &Frame) -> Vec<Light> {
                     let up = cross(dir, right);
                     let area = size[0].0 * size[1].0;
                     Light {
-                        a: v4(add(aim, scale(dir, distance.0)), 0.0),
+                        a: v4(at, 0.0),
                         b: v4(scale(right, size[0].0), 0.0),
                         c: v4(scale(up, size[1].0), 0.0),
                         d: v4(scale(dir, -1.0), area),
                         radiance: v4(scale(color, power / area), 0.0),
                     }
+                }
+                LightKind::Point { radius, .. } => ball(radius.0, -2.0, 0.0),
+                LightKind::Spot { radius, cone, blend, .. } => {
+                    let rim = (cone.0 / 2.0).cos();
+                    let fade = 1.0 / ((1.0 - rim) * blend).max(1e-6);
+                    ball(radius.0, rim, fade)
                 }
                 LightKind::Sun { angle } => {
                     let cos_half = (angle.0.max(1e-3) / 2.0).cos();
@@ -519,7 +574,6 @@ fn lights(scene: &Resolved, frame: &Frame) -> Vec<Light> {
 /// A material's constants in the shader's order.
 fn constants(m: &Material) -> [[f32; 4]; 12] {
     let c = |c: Rgb, w: f64| v4(c.0, w);
-    let emission = scale(m.emission_color.0, m.emission_luminance);
     [
         c(m.base_color, m.base_weight),
         c(m.specular_color, m.specular_weight),
@@ -535,14 +589,14 @@ fn constants(m: &Material) -> [[f32; 4]; 12] {
         c(m.fuzz_color, m.fuzz_weight),
         c(m.coat_color, m.coat_weight),
         [m.coat_roughness, m.coat_roughness_anisotropy, m.coat_ior, m.coat_darkening].map(|x| x as f32),
-        v4(emission, m.geometry_opacity),
+        c(m.emission_color, m.geometry_opacity),
         [
             m.thin_film_weight as f32,
             (m.thin_film_thickness.0 * 1e9) as f32,
             m.thin_film_ior as f32,
             if m.geometry_thin_walled { 1.0 } else { 0.0 },
         ],
-        [m.fuzz_roughness as f32, 0.0, 0.0, 0.0],
+        [m.fuzz_roughness as f32, m.emission_luminance as f32, m.height_weight.unwrap_or(1.0) as f32, 0.0],
     ]
 }
 

@@ -1,13 +1,14 @@
 //! The H1 baseline: LLM-written bpy run in a resident Blender, its scene brought into the IR.
 
-use crate::{APPROXIMATED, BPY_ERROR, Brief, SceneBackend};
-use aes_assets::{Asset, Kind, License, Registry, TriMesh};
+use crate::{APPROXIMATED, BPY_ERROR, Brief, Photos, SceneBackend, Shot};
+use aes_assets::{Asset, BlendShape, Kind, License, Registry, TriMesh};
 use aes_geom::{add, conj, cross, dot, from_axes, length, mul, normalize, rotate, scale, sub, to_euler};
 use aes_ir::{
-    Angle, Camera, Clip, Curve, Diagnostic, Driver, Duration, Environment, FactorKey, Grade, IR_VERSION, Length, Light,
-    LightKind, Look, Material, MeshKey, NEUTRAL_KELVIN, Node, NodeId, NodeKind, Output, Placement, PositionKey,
-    Projection, Provenance, Rgb, RotationKey, SENSOR, Scene, Sky, Tonemap,
+    Angle, Camera, Clip, Curve, Diagnostic, Driver, Duration, Environment, FactorKey, Field, Grade, IR_VERSION, Length,
+    Light, LightKind, Look, Material, MeshKey, Morph, NEUTRAL_KELVIN, Node, NodeId, NodeKind, Output, Placement,
+    PositionKey, Projection, Provenance, Rgb, RotationKey, SENSOR, Scene, Sky, Tonemap, VaryParam, Varying,
 };
+use aes_scene::{CameraPose, Resolved};
 use gltf::animation::util::ReadOutputs;
 use gltf::animation::{Interpolation, Property};
 use serde::Deserialize;
@@ -31,15 +32,31 @@ pub struct BlenderBpy {
     /// Reply lines, read off Blender's stdout.
     replies: Receiver<String>,
     blender: PathBuf,
-    /// Where each program's glTF and sidecar go.
-    dir: PathBuf,
-    /// Each id's Blender object name, from the last import.
-    names: BTreeMap<NodeId, String>,
+    /// Where each program's glTF, sidecar and pictures go.
+    pub(crate) dir: PathBuf,
+    /// What each id is in Blender, from the last import.
+    pub(crate) sources: Sources,
 }
 
-/// One JSON request per stdin line, one JSON reply line on stdout; Blender's own output goes
-/// to stderr.
-const SERVER: &str = include_str!("../blender/server.py");
+/// What each imported id is in Blender.
+pub type Sources = BTreeMap<NodeId, Source>;
+
+/// The Blender object an id came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Source {
+    pub name: String,
+    /// Which of the object's primitives, one for each material it wears; None is the object.
+    pub part: Option<usize>,
+    pub material: Option<String>,
+}
+
+/// The server and what it imports. One JSON request per stdin line, one JSON reply line on
+/// stdout; Blender's own output goes to stderr.
+const SERVER: [(&str, &str); 3] = [
+    ("server.py", include_str!("../blender/server.py")),
+    ("patch.py", include_str!("../blender/patch.py")),
+    ("shaders.py", include_str!("../blender/shaders.py")),
+];
 /// How long one program may run before Blender is restarted.
 const PROGRAM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -56,8 +73,21 @@ impl BlenderBpy {
                 command.env(key, value);
             }
         }
+        // A new folder only this user can enter, under a name no one can guess: Blender never
+        // writes through a folder or a link someone else made.
+        let name = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), std::process::id());
+        let dir = std::env::temp_dir().join(format!("aes-bpy-{name:016x}"));
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
+        // Windows keeps each user's temporary folder to that user.
+        #[cfg(not(unix))]
+        std::fs::create_dir(&dir)?;
+        for (file, text) in SERVER {
+            std::fs::write(dir.join(file), text)?;
+        }
         let mut child = command
-            .args(["--background", "--factory-startup", "--python-exit-code", "1", "--python-expr", SERVER])
+            .args(["--background", "--factory-startup", "--python-exit-code", "1", "--python"])
+            .arg(dir.join(SERVER[0].0))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -72,16 +102,43 @@ impl BlenderBpy {
                 }
             }
         });
-        // A new folder only this user can enter, under a name no one can guess: Blender never
-        // writes through a folder or a link someone else made.
-        let name = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), child.id());
-        let dir = std::env::temp_dir().join(format!("aes-bpy-{name:016x}"));
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&dir)?;
-        // Windows keeps each user's temporary folder to that user.
-        #[cfg(not(unix))]
-        std::fs::create_dir(&dir)?;
-        Ok(Self { child, stdin, replies, blender: blender.to_owned(), dir, names: BTreeMap::new() })
+        Ok(Self { child, stdin, replies, blender: blender.to_owned(), dir, sources: BTreeMap::new() })
+    }
+
+    /// The scene `program` makes as Cycles renders it, changed by `patch` (`blend::patch`): from
+    /// the scene's camera, or from each of `cameras` that it has. Pictures are PNGs, each with
+    /// its camera's name.
+    pub(crate) fn render(
+        &mut self,
+        program: &str,
+        patch: Option<&Value>,
+        cameras: Option<&[&str]>,
+        shot: &Shot,
+    ) -> Photos {
+        let request = json!({
+            "program": program, "patch": patch, "cameras": cameras, "dir": self.dir,
+            "size": shot.size, "samples": shot.samples, "quick": shot.quick,
+        });
+        let reply = self.done(&request)?;
+        let made: Vec<(String, PathBuf)> =
+            serde_json::from_value(reply["made"].clone()).map_err(|e| format!("unreadable reply from Blender: {e}"))?;
+        made.into_iter()
+            .map(|(name, path)| Ok((name, std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?)))
+            .collect()
+    }
+
+    /// Writes the scene `program` makes, changed by `patch`, as a .blend file.
+    pub(crate) fn save(&mut self, program: &str, patch: &Value, to: &Path) -> Result<(), String> {
+        let to = std::path::absolute(to).map_err(|e| format!("{}: {e}", to.display()))?;
+        self.done(&json!({"program": program, "patch": patch, "save": to})).map(drop)
+    }
+
+    fn done(&mut self, request: &Value) -> Result<Value, String> {
+        let reply = self.ask(request)?;
+        match reply["error"].as_str() {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(reply),
+        }
     }
 
     /// The server's reply to `request`. A Blender that exits or overruns is started again.
@@ -110,6 +167,8 @@ impl BlenderBpy {
 
 impl Drop for BlenderBpy {
     fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -125,9 +184,10 @@ brief names after it.
 pose the checks judge.
 - Materials: Principled BSDF inputs.
 - Sun, area, point and spot lights, with energy and color.
-- The world: one Background node's color and strength.
-- `view_settings.exposure`, the AgX view with look None or Punchy, and `camera.data.dof` with \
-`aperture_fstop`.
+- The world: one Background node's color and strength, and whether it gives light or is only seen \
+(`cycles_visibility`).
+- `view_settings.exposure`, the AgX (look None or Punchy), Filmic or Standard view, and `camera.data.dof` \
+with `aperture_fstop`.
 Approximated on the way:";
 
 impl SceneBackend for BlenderBpy {
@@ -137,7 +197,7 @@ impl SceneBackend for BlenderBpy {
     }
 
     fn scene(&mut self, program: &str, assets: &mut Registry, out: &mut Vec<Diagnostic>) -> Option<Scene> {
-        self.names.clear();
+        self.sources.clear();
         let fail = |out: &mut Vec<Diagnostic>, message: String, line: Option<u32>| {
             out.push(Diagnostic { line, ..Diagnostic::new(&BPY_ERROR, None, message) });
         };
@@ -161,22 +221,26 @@ impl SceneBackend for BlenderBpy {
                 return None;
             }
         };
-        let (scene, names) = import_gltf(&gltf, &sidecar, assets, out)?;
-        self.names = names;
+        let (scene, sources) = import_gltf(&gltf, &sidecar, assets, out)?;
+        self.sources = sources;
         Some(scene)
+    }
+
+    fn photos(&mut self, program: &str, _: &Resolved, cameras: Option<&[&str]>, shot: &Shot) -> Option<Photos> {
+        Some(self.render(program, None, cameras, shot))
     }
 
     /// Blender names in `at` and messages, lines where the program names them; hints kept for
     /// BPY codes only, the others being written for the DSL.
     fn explain(&self, program: &str, diags: &mut [Diagnostic]) {
         for d in diags {
-            if let Some(name) = d.at.as_ref().and_then(|at| self.names.get(&NodeId(at.clone()))) {
+            if let Some(Source { name, .. }) = d.at.as_ref().and_then(|at| self.sources.get(&NodeId(at.clone()))) {
                 let quoted = [format!("\"{name}\""), format!("'{name}'")];
                 let named = program.lines().position(|l| quoted.iter().any(|q| l.contains(q.as_str())));
                 d.line = d.line.or(named.and_then(|i| u32::try_from(i + 1).ok()));
                 d.at = Some(name.clone());
             }
-            for (id, name) in &self.names {
+            for (id, Source { name, .. }) in &self.sources {
                 d.message = d.message.replace(&format!("`{}`", id.0), &format!("`{name}`"));
             }
             if !d.code.starts_with("BPY") {
@@ -189,14 +253,14 @@ impl SceneBackend for BlenderBpy {
 /// What a Blender scene loses on its way into the IR, by key. The bpy prompt carries the
 /// texts, and `import_gltf` notes each loss a scene has as `BPY001`, its message the key.
 pub const BPY_LOSSES: &[(&str, &str)] = &[
-    ("camera", "The camera has no roll, does not zoom, moves only around one aim point, and focuses on it."),
+    ("camera", "The camera does not zoom, moves only around one aim point, and focuses on it."),
     ("world", "The world is one uniform color: no HDRI, sky or texture. Light the product with lights."),
-    ("materials", "Materials keep only what glTF holds: no procedural shader nodes."),
-    ("scale", "Scale animates only uniformly."),
     (
-        "lights",
-        "Lights keep only a color temperature and do not move; every light but the sun is a softbox facing the camera's aim point.",
+        "materials",
+        "Materials keep the procedural textures `ae.tex` has; an image is its mean color, and a node without an equal is left out.",
     ),
+    ("scale", "Scale animates only uniformly."),
+    ("lights", "Lights do not move; an area light is a rectangle that shines all over its front."),
     (
         "grade",
         "The view is AgX, base or Punchy, with the view exposure; other view transforms, looks and color curves are ignored.",
@@ -222,10 +286,23 @@ struct Sidecar {
     fstop: Option<f64>,
     /// None when the world is not one uniform color.
     world: Option<World>,
+    /// The scene camera's lens shift, in lengths of the frame's longer side.
+    #[serde(default)]
+    shift: [f64; 2],
+    /// Each material's parameters as fields, colors in linear Rec.709 and points in Blender's
+    /// axes (`blender/shaders.py`).
+    #[serde(default)]
+    materials: BTreeMap<String, BTreeMap<String, Value>>,
+    /// Each mesh object's texture space.
+    #[serde(default)]
+    spaces: BTreeMap<String, TextureSpace>,
+    /// Each object's shape keys and their weights.
+    #[serde(default)]
+    shapes: BTreeMap<String, BTreeMap<String, f64>>,
     /// `render.film_transparent`.
     transparent: bool,
     exposure: f64,
-    punchy: bool,
+    tonemap: Tonemap,
     lights: Vec<Lamp>,
     /// `BPY_LOSSES` keys only the live scene shows.
     losses: Vec<String>,
@@ -236,6 +313,18 @@ struct World {
     /// Linear Rec.709.
     color: [f64; 3],
     strength: f64,
+    /// Whether it lights the scene, and whether the camera sees it.
+    lit: bool,
+    seen: bool,
+}
+
+/// Where an object's Generated coordinates are 0 and how far off they are 1, in its own frame,
+/// and that frame's scale, all in Blender's axes.
+#[derive(Deserialize)]
+struct TextureSpace {
+    low: [f64; 3],
+    size: [f64; 3],
+    scale: [f64; 3],
 }
 
 /// A light on the last frame, in glTF's axes (+Y up).
@@ -248,6 +337,11 @@ struct Lamp {
     size: [f64; 2],
     /// A sun's angular diameter.
     angle: f64,
+    /// How wide a spot's cone is in all, and how much of it fades.
+    #[serde(default)]
+    cone: f64,
+    #[serde(default)]
+    blend: f64,
     /// Watts; W/m² for a sun.
     energy: f64,
     /// Linear Rec.709.
@@ -257,12 +351,13 @@ struct Lamp {
     direction: [f64; 3],
 }
 
-/// Imports the bpy baseline's scene into the IR, with each id's Blender object name. `gltf`
+/// Imports the bpy baseline's scene into the IR, with what each id is in Blender. `gltf`
 /// is Blender's glTF export. `sidecar` is the JSON `BlenderBpy::scene` writes beside it with
 /// what the exporter drops: the render settings, every light with its type and size, the
-/// camera's f-stop when its depth of field is on, the world's color and strength when it is
-/// uniform, the view exposure and look, and the `BPY_LOSSES` keys only the live scene shows
-/// (world, shader nodes, color management). Whatever the IR can hold is carried, and
+/// camera's lens shift, and its f-stop when its depth of field is on, the materials' graphs,
+/// the shape keys, the world's color and strength when it is uniform, the view exposure and
+/// look, and the `BPY_LOSSES` keys only the live scene shows (world, shader nodes, color
+/// management). Whatever the IR can hold is carried, and
 /// `BPY_LOSSES` names everything else; the rules below are how.
 /// - Names become ids: lowercased, any other character `_`, an `n` in front when they do not
 ///   start with a letter, then made unique.
@@ -274,28 +369,29 @@ struct Lamp {
 ///   a group placed `At` its local rest pose; otherwise it is an `Asset`. Rest scale is baked
 ///   into meshes and child offsets; animated uniform scale becomes scale keys.
 /// - Each glTF primitive is ingested into `assets` as its own mesh (`License::Generated`,
-///   provider "blender") and becomes an `Asset` with its material: glTF metallic-roughness
-///   and its KHR extensions mapped onto OpenPBR.
+///   provider "blender") and becomes an `Asset` with its material: the sidecar's, else glTF's
+///   metallic-roughness and its KHR extensions mapped onto OpenPBR. Shape keys are the asset's
+///   `morphs`, each with its weight.
 /// - The camera aims at an empty group. One that both moves and turns aims at the point
 ///   nearest all its view rays over the shot, an orbit's pivot; any other at a point on its
 ///   rest view ray, the first hit or else the point nearest the center of the scene's bounds,
 ///   so its rest framing holds. Its lens comes from the field of view at rest across the
 ///   frame's long side; its moves become linear orbit and dolly segments, one per frame.
-/// - Suns stay suns. Area lights become softboxes of their size, and point and spot lights
-///   small softboxes. Colors become the nearest kelvin, power exposures in stops.
+/// - Lights keep their type, size, color and world position. Their power is an exposure in
+///   stops.
 /// - The look has a `Sky::Flat` environment of the world's color and strength (black when
-///   the world is not uniform), a grade neutral but for the view exposure (`NEUTRAL_KELVIN`),
-///   `AgxPunchy` for the Punchy look, the f-stop or None, and preset "bpy".
+///   the world is not uniform), a grade neutral but for the view exposure (`NEUTRAL_KELVIN`) and
+///   the view transform, the f-stop or None, and preset "bpy".
 pub fn import_gltf(
     gltf: &[u8],
     sidecar: &[u8],
     assets: &mut Registry,
     out: &mut Vec<Diagnostic>,
-) -> Option<(Scene, BTreeMap<NodeId, String>)> {
+) -> Option<(Scene, Sources)> {
     match import(gltf, sidecar, assets) {
-        Ok((scene, names, notes)) => {
+        Ok((scene, sources, notes)) => {
             out.extend(notes);
-            Some((scene, names))
+            Some((plain(&scene), sources))
         }
         Err(d) => {
             out.push(*d);
@@ -304,7 +400,26 @@ pub fn import_gltf(
     }
 }
 
-type Imported = (Scene, BTreeMap<NodeId, String>, Vec<Diagnostic>);
+/// `scene` with its numbers as short as Blender's 32-bit floats deserve: 0.3, not
+/// 0.30000001192092896. They are what a program is written with. Times are not from Blender.
+fn plain(scene: &Scene) -> Scene {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Number(n) if n.is_f64() => {
+                let short = n.as_f64().and_then(|x| format!("{x:.6e}").parse::<f64>().ok());
+                *v = json!(short.map(|x| x + 0.0));
+            }
+            Value::Array(items) => items.iter_mut().for_each(walk),
+            Value::Object(fields) => fields.values_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    let mut value = serde_json::to_value(scene).expect("the IR serializes");
+    ["nodes", "camera", "views", "look"].iter().for_each(|part| walk(&mut value[part]));
+    serde_json::from_value(value).expect("the same scene")
+}
+
+type Imported = (Scene, Sources, Vec<Diagnostic>);
 
 fn broken(message: impl std::fmt::Display) -> Box<Diagnostic> {
     Box::new(Diagnostic::new(&BPY_ERROR, None, message.to_string()))
@@ -314,10 +429,6 @@ fn broken(message: impl std::fmt::Display) -> Box<Diagnostic> {
 const STILL: f64 = 1e-6;
 /// How far the view may turn off the aim point or roll before the camera counts as lost.
 const CAMERA_SLACK: f64 = PI / 180.0;
-/// How far a softbox may face off the aim point, and its color off the blackbody locus in
-/// chromaticity, before the lights count as lost.
-const LIGHT_SLACK: f64 = 10.0 * PI / 180.0;
-const KELVIN_SLACK: f64 = 0.02;
 
 fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported, Box<Diagnostic>> {
     let side: Sidecar = serde_json::from_slice(sidecar).map_err(|e| broken(format!("unreadable sidecar: {e}")))?;
@@ -433,8 +544,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
 
     // Ids, meshes and materials, in tree order.
     let mut ids = Ids::default();
-    let mut names: BTreeMap<NodeId, String> = BTreeMap::new();
-    let mut materials: BTreeMap<Option<usize>, Material> = BTreeMap::new();
+    let mut sources = Sources::new();
     let mut triangles: Vec<[[f64; 3]; 3]> = vec![];
     let mut children: Vec<Vec<usize>> = vec![vec![]; items.len()];
     for (i, (_, parent)) in items.iter().enumerate() {
@@ -446,7 +556,8 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
     for (i, (node, _)) in items.iter().enumerate() {
         let name = node.name().map_or_else(|| format!("node{}", node.index()), str::to_owned);
         let id = ids.take(&name);
-        names.insert(id.clone(), name.clone());
+        let whole = |name: &str| Source { name: name.to_owned(), part: None, material: None };
+        sources.insert(id.clone(), whole(&name));
         let prims: Vec<gltf::Primitive> = node
             .mesh()
             .iter()
@@ -454,21 +565,38 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
             .filter(|p| p.mode() == gltf::mesh::Mode::Triangles)
             .collect();
         let group = !children[i].is_empty() || prims.len() != 1;
+        let shapes = node.mesh().map(|m| aes_assets::shape_names(&m)).unwrap_or_default();
+        let weights = side.shapes.get(&name);
         let mut meshes = vec![];
         for (k, prim) in prims.iter().enumerate() {
             let Some(mesh) = primitive(prim, blob) else { continue };
             let w = &world[rest][i];
             let at = |v: u32| apply(w, mesh.positions[v as usize].map(f64::from));
             triangles.extend(mesh.triangles.iter().map(|t| t.map(at)));
-            let key = ingest(&mesh, &residual(rest, i), &side.blender, assets)
+            let targets = prim.reader(|b| bin(b, blob)).read_morph_targets().map(|(by, ..)| by);
+            let morphs: Vec<BlendShape> = shapes
+                .iter()
+                .zip(targets)
+                .filter_map(|((name, _), by)| {
+                    let by: Vec<[f32; 3]> = by?.collect();
+                    (by.len() == mesh.positions.len()).then(|| BlendShape { name: name.clone(), weight: 0.0, by })
+                })
+                .collect();
+            let key = ingest(&mesh, &morphs, &residual(rest, i), &side.blender, assets)
                 .map_err(|e| broken(format!("could not store a mesh of `{name}`: {e}")))?;
-            let material = materials
-                .entry(prim.material().index())
-                .or_insert_with(|| openpbr(&prim.material(), &mut losses))
-                .clone();
+            let worn = prim.material().name().filter(|m| side.materials.contains_key(*m));
+            let material = match worn {
+                Some(m) => from_fields(&side.materials[m], side.spaces.get(&name), group)
+                    .map_err(|e| broken(format!("the material `{m}`: {e}")))?,
+                None => openpbr(&prim.material(), &mut losses),
+            };
             let part = if group { ids.take(&format!("{}_{k}", id.0)) } else { id.clone() };
-            names.insert(part.clone(), name.clone());
-            meshes.push((part, key, material));
+            let source = Source { name: name.clone(), part: Some(k), material: worn.map(str::to_owned) };
+            sources.insert(part.clone(), source);
+            let morphs = morphs
+                .into_iter()
+                .map(|m| Morph { weight: weights.and_then(|w| w.get(&m.name)).copied().unwrap_or(0.0), name: m.name });
+            meshes.push((part, key, morphs.collect(), material));
         }
         parts.push((id, meshes));
     }
@@ -492,94 +620,90 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         let az = v[0].atan2(v[2]);
         orbit.push([orbit.last().map_or(az, |p| unwrap(p[0], az)), (v[1] / d).clamp(-1.0, 1.0).asin(), d]);
     }
-    let off_aim = (0..frames).any(|f| {
-        let toward = normalize(sub(aim, eye[f]));
-        let right = cross(toward, [0.0, 1.0, 0.0]);
-        let up = rotate(view[f].0, [0.0, 1.0, 0.0]);
-        let rolled = length(right) > STILL && dot(cross(normalize(right), toward), up) < CAMERA_SLACK.cos();
-        dot(toward, ahead[f]) < CAMERA_SLACK.cos() || rolled
-    });
+    let [w, h] = side.resolution.map(f64::from);
     let optics = camera.camera().expect("a camera node");
-    let yfov = match optics.projection() {
-        gltf::camera::Projection::Perspective(p) => f64::from(p.yfov()),
-        gltf::camera::Projection::Orthographic(_) => {
-            losses.insert("camera");
-            0.5
+    let (projection, lens) = match optics.projection() {
+        gltf::camera::Projection::Perspective(p) => {
+            let half = (f64::from(p.yfov()) / 2.0).tan();
+            (Projection::Perspective, SENSOR / (2.0 * half * (w / h).max(1.0)))
+        }
+        gltf::camera::Projection::Orthographic(o) => {
+            (Projection::Orthographic { height: Length(2.0 * f64::from(o.ymag())) }, 0.05)
         }
     };
-    if off_aim {
-        losses.insert("camera");
-    }
-    let [w, h] = side.resolution.map(f64::from);
-    let lens = SENSOR / (2.0 * (yfov / 2.0).tan() * (w / h).max(1.0));
     let camera_name = camera.name().map_or_else(|| "camera".to_owned(), str::to_owned);
     let camera_id = ids.take(&camera_name);
-    names.insert(camera_id.clone(), camera_name.clone());
+    sources.insert(camera_id.clone(), Source { name: camera_name.clone(), part: None, material: None });
     let aim_id = ids.take("aim");
     nodes.push(Node {
         id: aim_id.clone(),
         kind: NodeKind::Group { children: vec![] },
         material: None,
         placement: Some(Placement::At { position: aim.map(Length), rotation: [Angle(0.0); 3] }),
+        modifiers: vec![],
         bevel: None,
         voids: vec![],
         locked: false,
     });
     let [az, el, distance] = orbit[rest];
+    // How far each frame's camera is turned about its line of sight from one with its head up.
+    let level =
+        CameraPose { eye: [0.0; 3], target: [0.0; 3], projection, lens, fstop: None, roll: 0.0, shift: [0.0; 2] };
+    let rolls: Vec<f64> = (0..frames)
+        .map(|f| {
+            let (right, up, _) = CameraPose { eye: eye[f], target: aim, ..level }.basis();
+            let r = rotate(view[f].0, [1.0, 0.0, 0.0]);
+            (-dot(r, up)).atan2(dot(r, right))
+        })
+        .collect();
+    let off_aim = (0..frames).any(|f| {
+        let toward = normalize(sub(aim, eye[f]));
+        dot(toward, ahead[f]) < CAMERA_SLACK.cos() || wrap(rolls[f] - rolls[rest]).abs() > CAMERA_SLACK
+    });
+    if off_aim {
+        losses.insert("camera");
+    }
+    let shift = side.shift.map(|s| s * (h / w).max(1.0));
     let camera = Camera {
         id: camera_id.clone(),
         target: aim_id,
         azimuth: Some(Angle(az)),
         elevation: Some(Angle(el)),
         distance: Some(Length(distance)),
-        projection: Projection::Perspective,
+        projection,
+        roll: (rolls[rest].abs() > 1e-5).then_some(Angle(rolls[rest])),
+        shift: (shift != [0.0; 2]).then_some(shift),
+        lens: None,
     };
 
     // Lights, around the aim point from the camera's rest direction.
     let back = sub(eye[rest], aim);
     let base = back[0].atan2(back[2]);
-    // Blender's white is Rec.709's; the grade's is `NEUTRAL_KELVIN`.
-    let white = aes_render::blackbody(NEUTRAL_KELVIN);
-    let gain = |c: [f64; 3]| {
-        let ap1 = Rgb::from_rec709(c).0;
-        let one = Rgb::from_rec709([1.0; 3]).0;
-        [0, 1, 2].map(|k| ap1[k] * white[k] / one[k])
-    };
     let mut lights = vec![];
     for lamp in &side.lights {
-        let color = gain(lamp.color);
-        let luma = 0.2722287 * color[0] + 0.6740818 * color[1] + 0.0536895 * color[2];
-        if luma <= 0.0 || lamp.energy <= 0.0 {
+        if lamp.energy <= 0.0 || lamp.color.iter().all(|c| *c <= 0.0) {
             continue;
         }
-        let (kelvin, off) = kelvin(color);
-        // ponytail: Cycles' units, read off its sources (area radiance P/πA, point intensity
-        // P/4π², sun irradiance in W/m²); check against a Blender render of a white plane.
-        let (kind, toward, power) = if lamp.kind == "SUN" {
-            (LightKind::Sun { angle: Angle(lamp.angle) }, scale(normalize(lamp.direction), -1.0), lamp.energy)
-        } else {
-            let v = sub(lamp.position, aim);
-            let facing = dot(normalize(lamp.direction), scale(normalize(v), -1.0));
-            let area = lamp.kind == "AREA";
-            if !area || facing < LIGHT_SLACK.cos() {
-                losses.insert("lights");
-            }
-            let power = if area { lamp.energy / PI } else { lamp.energy / (4.0 * PI * PI) };
-            let size = lamp.size.map(|s| Length(s.max(0.01)));
-            (LightKind::Area { size, distance: Length(length(v).max(0.01)), target: None }, normalize(v), power)
+        let distance = Length(length(sub(lamp.position, aim)).max(0.01));
+        let radius = Length(lamp.size[0] / 2.0);
+        let kind = match lamp.kind.as_str() {
+            "SUN" => LightKind::Sun { angle: Angle(lamp.angle) },
+            "AREA" => LightKind::Area { size: lamp.size.map(|s| Length(s.max(1e-3))), distance, target: None },
+            "SPOT" => LightKind::Spot { radius, distance, target: None, cone: Angle(lamp.cone), blend: lamp.blend },
+            _ => LightKind::Point { radius, distance, target: None },
         };
-        if off > KELVIN_SLACK {
-            losses.insert("lights");
-        }
+        let toward = scale(normalize(lamp.direction), -1.0);
         let id = ids.take(&lamp.name);
-        names.insert(id.clone(), lamp.name.clone());
+        sources.insert(id.clone(), Source { name: lamp.name.clone(), part: None, material: None });
         lights.push(Light {
             id,
-            kind,
             azimuth: Angle(wrap(toward[0].atan2(toward[2]) - base)),
             elevation: Angle(toward[1].clamp(-1.0, 1.0).asin()),
-            exposure: (power * luma).log2(),
-            kelvin,
+            exposure: (lamp.energy / watts(&kind)).log2(),
+            kelvin: NEUTRAL_KELVIN,
+            color: (lamp.color != [1.0; 3]).then(|| acescg(lamp.color)),
+            position: (lamp.kind != "SUN").then(|| lamp.position.map(Length)),
+            kind,
         });
     }
 
@@ -616,7 +740,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         };
         let target = parts[i].0.clone();
         let id = ids.take(&format!("{}_keys", target.0));
-        names.insert(id.clone(), names[&target].clone());
+        sources.insert(id.clone(), sources[&target].clone());
         let keys = Clip::Keys { id, target, curve: Curve::Linear, position, rotation, scale, opacity: vec![] };
         clips.push(Clip::Delay { by: Duration(a as f64 * dt), clip: Box::new(keys) });
     }
@@ -630,7 +754,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         let run = (a..b)
             .map(|f| {
                 let id = ids.take(&format!("{}_{what}", camera_id.0));
-                names.insert(id.clone(), camera_name.clone());
+                sources.insert(id.clone(), Source { name: camera_name.clone(), part: None, material: None });
                 make(id, f)
             })
             .collect();
@@ -652,16 +776,24 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         driver: step(),
     });
 
+    let seen = side.world.as_ref().is_none_or(|w| w.seen);
     let (sky, sky_exposure) = match &side.world {
-        Some(w) if w.strength > 0.0 => (Rgb::from_rec709(w.color), w.strength.log2()),
+        Some(w) if w.strength > 0.0 && w.lit => (acescg(w.color), w.strength.log2()),
         _ => (Rgb([0.0; 3]), 0.0),
     };
+    let backdrop = side.world.as_ref().filter(|w| w.seen && !w.lit && !side.transparent);
+    let backdrop = backdrop.map(|w| acescg(w.color.map(|c| c * w.strength)));
     let look = Look {
         lens: Length(lens),
         fstop: side.fstop,
         motion: step(),
         lights,
-        environment: Environment { sky: Sky::Flat { color: sky }, exposure: sky_exposure, visible: !side.transparent },
+        environment: Environment {
+            sky: Sky::Flat { color: sky },
+            exposure: sky_exposure,
+            visible: seen && !side.transparent,
+            backdrop,
+        },
         grade: Grade {
             exposure: side.exposure,
             contrast: 1.0,
@@ -671,7 +803,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
             halation: 0.0,
             vignette: 0.0,
             grain: 0.0,
-            tonemap: if side.punchy { Tonemap::AgxPunchy } else { Tonemap::Agx },
+            tonemap: side.tonemap,
         },
         provenance: Provenance { preset: "bpy".into(), axes: vec![], reference: None, take: None },
     };
@@ -686,6 +818,7 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         id: scene_id,
         nodes,
         camera,
+        views: vec![],
         constraints: vec![],
         motion: (!clips.is_empty()).then_some(Clip::Par { clips }),
         overlays: vec![],
@@ -698,20 +831,138 @@ fn import(gltf: &[u8], sidecar: &[u8], assets: &mut Registry) -> Result<Imported
         .filter(|(key, _)| losses.contains(key))
         .map(|(key, _)| Diagnostic::new(&APPROXIMATED, None, *key))
         .collect();
-    Ok((scene, names, notes))
+    Ok((scene, sources, notes))
 }
 
-/// A node's id, and the id, mesh and material of each of its primitives.
-type Parts = (NodeId, Vec<(NodeId, MeshKey, Material)>);
+/// Linear Rec.709 as the IR has colors. A grey stays exactly grey.
+fn acescg(c: [f64; 3]) -> Rgb {
+    if c[0] == c[1] && c[1] == c[2] { Rgb(c) } else { Rgb::from_rec709(c) }
+}
+
+/// The power Blender gives a light of `kind` that is at exposure 0 here: watts, or W/m² for a sun.
+/// Cycles spreads a light's power over its front, or all around, as a diffuse surface would.
+pub(crate) fn watts(kind: &LightKind) -> f64 {
+    match kind {
+        LightKind::Sun { .. } => 1.0,
+        LightKind::Area { .. } => PI,
+        LightKind::Point { .. } | LightKind::Spot { .. } => 4.0 * PI,
+    }
+}
+
+/// A material from its parameters' fields (`blender/shaders.py`). `space` is its object's, whose
+/// box is not the node's own when the object is `split` into its materials.
+fn from_fields(
+    fields: &BTreeMap<String, Value>,
+    space: Option<&TextureSpace>,
+    split: bool,
+) -> Result<Material, serde_json::Error> {
+    let zero = |key: &str| fields.get(key).is_some_and(|f| f["value"] == 0.0);
+    // What a parameter of weight 0 is does not show.
+    let idle = |key: &str| {
+        let weight = match key.split('_').next() {
+            _ if key.ends_with("_weight") || key == "emission_luminance" => return false,
+            Some("coat") => "coat_weight",
+            Some("fuzz") => "fuzz_weight",
+            Some("subsurface") => "subsurface_weight",
+            Some("transmission") => "transmission_weight",
+            Some("emission") => "emission_luminance",
+            Some("thin") => "thin_film_thickness",
+            _ => return false,
+        };
+        zero(weight)
+    };
+    let mut out = serde_json::to_value(Material { coat_darkening: 0.0, ..Material::DEFAULT })?;
+    let mut varying = vec![];
+    for (key, field) in fields.iter().filter(|(k, _)| !idle(k)) {
+        let mut field = field.clone();
+        localize(&mut field, space, split);
+        let field: Field = serde_json::from_value(field)?;
+        let still = match &field {
+            Field::Constant { value } => Some([*value; 3]),
+            Field::Tint { color } => Some(color.0),
+            _ => None,
+        };
+        let param: Option<VaryParam> = serde_json::from_value(json!(key)).ok();
+        match (still, param) {
+            (None, Some(param)) => varying.push(Varying { param, field }),
+            (Some(_), Some(VaryParam::Height)) => {}
+            (Some([w, ..]), _) if key == "height_weight" && w == 1.0 => {}
+            (still, _) => {
+                let middle = aes_geom::field::Spot {
+                    at: [0.5; 3],
+                    normal: [0.0, 0.0, 1.0],
+                    uv: [0.5; 2],
+                    lo: [0.0; 3],
+                    hi: [1.0; 3],
+                };
+                let v = still.unwrap_or_else(|| aes_geom::field::eval(&field, &middle).map(f64::from));
+                out[key] = if out[key].is_array() { json!(v) } else { json!(v.iter().sum::<f64>() / 3.0) };
+            }
+        }
+    }
+    let mut out: Material = serde_json::from_value(out)?;
+    if out.thin_film_thickness.0 > 0.0 && !zero("thin_film_thickness") {
+        out.thin_film_weight = 1.0;
+    }
+    out.varying = varying;
+    Ok(out)
+}
+
+/// Turns a field's colors into ACEScg and its coordinates from Blender's into the node's frame.
+fn localize(v: &mut Value, space: Option<&TextureSpace>, split: bool) {
+    match v {
+        Value::Array(items) => items.iter_mut().for_each(|v| localize(v, space, split)),
+        Value::Object(fields) => {
+            if let Some(c) = fields.get("color").and_then(|c| serde_json::from_value::<[f64; 3]>(c.clone()).ok()) {
+                fields.insert("color".into(), json!(acescg(c)));
+            }
+            if fields.get("kind").is_some_and(|k| k == "coord") {
+                *v = from_blender(fields["space"].as_str().unwrap_or("object"), space, split);
+                return;
+            }
+            fields.values_mut().for_each(|v| localize(v, space, split));
+        }
+        _ => {}
+    }
+}
+
+/// One of Blender's coordinates, read in the node's frame: +Y up, in meters, UVs from the top.
+fn from_blender(kind: &str, space: Option<&TextureSpace>, split: bool) -> Value {
+    // Blender's (x, y, z) is (x, -z, y) here: a quarter turn about X. Scales swap Y and Z.
+    let turn = [std::f64::consts::FRAC_PI_2, 0.0, 0.0];
+    let moved = |space: &str, by: [f64; 3], turn: [f64; 3], size: [f64; 3]| json!({"kind": "moved", "at": {"kind": "coord", "space": space}, "by": by, "turn": turn, "scale": size});
+    let inverse = |s: [f64; 3]| [s[0], s[2], s[1]].map(|s| if s.abs() > 1e-9 { 1.0 / s } else { 0.0 });
+    match (kind, space) {
+        ("uv", _) => moved("uv", [0.0, 1.0, 0.0], [0.0; 3], [1.0, -1.0, 1.0]),
+        ("normal", _) => moved("normal", [0.0; 3], turn, [1.0; 3]),
+        ("box", Some(s)) if split => {
+            let by = std::array::from_fn(|k| if s.size[k] > 1e-9 { -s.low[k] / s.size[k] } else { 0.0 });
+            moved("object", by, turn, inverse(std::array::from_fn(|k| s.size[k] * s.scale[k])))
+        }
+        ("box", _) => moved("box", [0.0, 1.0, 0.0], turn, [1.0; 3]),
+        (_, s) => moved("object", [0.0; 3], turn, s.map_or([1.0; 3], |s| inverse(s.scale))),
+    }
+}
+
+/// A node's id, and the id, mesh, shape keys and material of each of its primitives.
+type Parts = (NodeId, Vec<(NodeId, MeshKey, Vec<Morph>, Material)>);
 
 /// Node `i` and what hangs under it: an `Asset` for one primitive and no children, else a
 /// group of its primitives and children; placed `At` its rest pose.
 fn tree(i: usize, parts: &[Parts], children: &[Vec<usize>], poses: &[Vec<Pose>], rest: usize) -> Node {
-    let asset = |(id, key, material): &(NodeId, MeshKey, Material)| Node {
+    let asset = |(id, key, morphs, material): &(NodeId, MeshKey, Vec<Morph>, Material)| Node {
         id: id.clone(),
-        kind: NodeKind::Asset { key: key.clone(), height: None, parts: vec![], solidify: false, file_materials: false },
+        kind: NodeKind::Asset {
+            key: key.clone(),
+            height: None,
+            parts: vec![],
+            solidify: false,
+            file_materials: false,
+            morphs: morphs.clone(),
+        },
         material: Some(material.clone()),
         placement: None,
+        modifiers: vec![],
         bevel: None,
         voids: vec![],
         locked: false,
@@ -729,6 +980,7 @@ fn tree(i: usize, parts: &[Parts], children: &[Vec<usize>], poses: &[Vec<Pose>],
                 kind: NodeKind::Group { children: members },
                 material: None,
                 placement,
+                modifiers: vec![],
                 bevel: None,
                 voids: vec![],
                 locked: false,
@@ -863,17 +1115,24 @@ fn primitive(prim: &gltf::Primitive, blob: Option<&[u8]>) -> Option<TriMesh> {
         Some(n) => n.collect(),
         None => aes_assets::vertex_normals(&positions, &triangles),
     };
+    let uvs: Vec<[f32; 2]> = r.read_tex_coords(0).map(|t| t.into_f32().collect()).unwrap_or_default();
     (normals.len() == positions.len() && !triangles.is_empty()).then(|| TriMesh {
         parts: vec![0; triangles.len()],
+        uvs: if uvs.len() == positions.len() { uvs } else { vec![] },
         positions,
         normals,
         triangles,
-        ..Default::default()
     })
 }
 
 /// Stores `mesh` with `bake` applied, under its hash.
-fn ingest(mesh: &TriMesh, bake: &Affine, blender: &str, assets: &mut Registry) -> io::Result<MeshKey> {
+fn ingest(
+    mesh: &TriMesh,
+    morphs: &[BlendShape],
+    bake: &Affine,
+    blender: &str,
+    assets: &mut Registry,
+) -> io::Result<MeshKey> {
     // Normals turn by the cofactor matrix; a mirroring bake also turns faces inside out.
     let mirrored = det(bake) < 0.0;
     let cof = [cross(bake[1], bake[2]), cross(bake[2], bake[0]), cross(bake[0], bake[1])];
@@ -886,9 +1145,17 @@ fn ingest(mesh: &TriMesh, bake: &Affine, blender: &str, assets: &mut Registry) -
         normals: mesh.normals.iter().map(|n| normal(*n)).collect(),
         triangles: mesh.triangles.iter().map(|t| if mirrored { [t[0], t[2], t[1]] } else { *t }).collect(),
         parts: mesh.parts.clone(),
-        ..Default::default()
+        uvs: mesh.uvs.clone(),
     };
-    let bytes = aes_assets::write_glb(&baked);
+    let morphs: Vec<BlendShape> = morphs
+        .iter()
+        .map(|m| BlendShape {
+            by: m.by.iter().map(|d| linear(bake, d.map(f64::from)).map(|v| v as f32)).collect(),
+            name: m.name.clone(),
+            weight: m.weight,
+        })
+        .collect();
+    let bytes = aes_assets::write_morphs(&baked, &morphs);
     let key = format!("bpy_{}", &blake3::hash(&bytes).to_hex()[..16]);
     if !assets.entries.contains_key(&key) {
         let license = License::Generated { provider: "blender".into(), model: blender.into(), seed: 0 };
@@ -966,21 +1233,6 @@ fn openpbr(m: &gltf::Material, losses: &mut BTreeSet<&str>) -> Material {
         out.thin_film_thickness = Length(num(&film, "iridescenceThicknessMaximum", 400.0) * 1e-9);
     }
     out
-}
-
-/// The blackbody temperature nearest `ap1`'s chromaticity, and how far off that is.
-fn kelvin(ap1: [f64; 3]) -> (f64, f64) {
-    let chroma = |c: [f64; 3]| scale(c, 1.0 / (c[0] + c[1] + c[2]));
-    let want = chroma(ap1);
-    // ponytail: a 50 K scan; finer than the light colors programs write.
-    (1000..=20000)
-        .step_by(50)
-        .map(|k| {
-            let k = f64::from(k);
-            (k, length(sub(chroma(aes_render::blackbody(k)), want)))
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .expect("a nonempty scan")
 }
 
 /// From the last frame before `values` first change to the first after they last change.
@@ -1066,7 +1318,7 @@ fn hit(o: [f64; 3], dir: [f64; 3], t: &[[f64; 3]; 3]) -> Option<f64> {
 }
 
 /// Columns: the images of +X, +Y and +Z, then the translation.
-type Affine = [[f64; 3]; 4];
+pub(crate) type Affine = [[f64; 3]; 4];
 
 /// A node in its IR parent's frame: translation, rotation, and uniform scale relative to rest.
 struct Pose {
@@ -1075,12 +1327,12 @@ struct Pose {
     k: f64,
 }
 
-fn trs(t: [f64; 3], q: [f64; 4], s: [f64; 3]) -> Affine {
+pub(crate) fn trs(t: [f64; 3], q: [f64; 4], s: [f64; 3]) -> Affine {
     let [x, y, z] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|e| rotate(q, e));
     [scale(x, s[0]), scale(y, s[1]), scale(z, s[2]), t]
 }
 
-fn linear(a: &Affine, v: [f64; 3]) -> [f64; 3] {
+pub(crate) fn linear(a: &Affine, v: [f64; 3]) -> [f64; 3] {
     add(add(scale(a[0], v[0]), scale(a[1], v[1])), scale(a[2], v[2]))
 }
 
@@ -1088,11 +1340,11 @@ fn apply(a: &Affine, p: [f64; 3]) -> [f64; 3] {
     add(linear(a, p), a[3])
 }
 
-fn compose(parent: &Affine, child: &Affine) -> Affine {
+pub(crate) fn compose(parent: &Affine, child: &Affine) -> Affine {
     [linear(parent, child[0]), linear(parent, child[1]), linear(parent, child[2]), apply(parent, child[3])]
 }
 
-fn det(a: &Affine) -> f64 {
+pub(crate) fn det(a: &Affine) -> f64 {
     dot(a[0], cross(a[1], a[2]))
 }
 

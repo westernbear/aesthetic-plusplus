@@ -13,6 +13,7 @@ def scene(
     look: Look,
     motion: Clip | None = None,
     constraints: Sequence[Constraint] = (),
+    views: Sequence[Camera] = (),
     overlays: Sequence[TextOverlay] = (),
     markers: Sequence[Marker] = (),
     fps: int = 30,
@@ -21,7 +22,7 @@ def scene(
     shutter: Angle = deg(180),
 ) -> _ir.Scene:
     return _ir.Scene(
-        ir=_ir.IR_VERSION, id=id, nodes=tuple(nodes), camera=camera, constraints=tuple(constraints),
+        ir=_ir.IR_VERSION, id=id, nodes=tuple(nodes), camera=camera, views=tuple(views), constraints=tuple(constraints),
         motion=motion, overlays=tuple(overlays), markers=tuple(markers),
         look=look,
         output=_ir.Output(fps=fps, resolution=resolution, duration=duration, shutter=shutter),

@@ -18,8 +18,8 @@ pub use motion::drive;
 use aes_assets::Registry;
 use aes_geom::{Shape, add, cross, dot, euler, mul, normalize, scale, sub};
 use aes_ir::{
-    Angle, Diagnostic, Environment, Length, Light, Material, NodeId, Projection, RevealStyle, RevealUnit, Rgb, Scene,
-    Severity, Sky,
+    Angle, Camera, Diagnostic, Environment, Length, Light, LightKind, Look, Material, NodeId, Projection, RevealStyle,
+    RevealUnit, Rgb, Scene, Severity, Sky,
 };
 use aes_media::OverlayState;
 use motion::{Prop, Track, What};
@@ -62,30 +62,43 @@ pub struct CameraPose {
     pub lens: f64,
     /// Focus is at `target`; None is all in focus, as an orthographic view always is.
     pub fstop: Option<f64>,
+    /// `Camera.roll` in radians, and `Camera.shift`.
+    pub roll: f64,
+    pub shift: [f64; 2],
 }
 
 impl CameraPose {
     /// The camera `distance` from `aim` at `azimuth` (about +Y, from +Z toward +X) and
-    /// `elevation`, with the scene's projection and lens.
-    pub fn orbit(aim: [f64; 3], azimuth: f64, elevation: f64, distance: f64, scene: &Scene) -> CameraPose {
+    /// `elevation`, with `camera`'s projection and lens.
+    pub fn orbit(
+        aim: [f64; 3],
+        azimuth: f64,
+        elevation: f64,
+        distance: f64,
+        camera: &Camera,
+        look: &Look,
+    ) -> CameraPose {
         let (sa, ca) = azimuth.sin_cos();
         let (se, ce) = elevation.sin_cos();
         let eye = add(aim, scale([sa * ce, se, ca * ce], distance));
-        let projection = scene.camera.projection;
-        let fstop = scene.look.fstop.filter(|_| projection == Projection::Perspective);
-        CameraPose { eye, target: aim, projection, lens: scene.look.lens.0, fstop }
+        let projection = camera.projection;
+        let fstop = look.fstop.filter(|_| projection == Projection::Perspective);
+        let (roll, shift) = (camera.roll.map_or(0.0, |r| r.0), camera.shift.unwrap_or([0.0; 2]));
+        CameraPose { eye, target: aim, projection, lens: camera.lens.unwrap_or(look.lens).0, fstop, roll, shift }
     }
 
     pub fn forward(&self) -> [f64; 3] {
         normalize(sub(self.target, self.eye))
     }
 
-    /// Right, up and forward, with up toward +Y.
+    /// Right, up and forward: up toward +Y, then turned by the roll.
     pub fn basis(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
         let f = self.forward();
         let r = cross(f, [0.0, 1.0, 0.0]);
         let r = if dot(r, r) < 1e-12 { [1.0, 0.0, 0.0] } else { normalize(r) };
-        (r, cross(r, f), f)
+        let u = cross(r, f);
+        let (s, c) = self.roll.sin_cos();
+        (sub(scale(r, c), scale(u, s)), add(scale(u, c), scale(r, s)), f)
     }
 
     /// Half the width and height of a frame of `resolution`: in meters for an orthographic
@@ -112,7 +125,9 @@ impl CameraPose {
         }
         let [w, h] = self.half(resolution);
         let depth = if self.projection == Projection::Perspective { z } else { 1.0 };
-        let (x, y) = (dot(d, r) / depth / w, dot(d, u) / depth / h);
+        // The shift is in frame widths, on both axes.
+        let [sx, sy] = self.shift.map(|s| 2.0 * w * s);
+        let (x, y) = ((dot(d, r) / depth - sx) / w, (dot(d, u) / depth - sy) / h);
         Some(([(x + 1.0) / 2.0, (1.0 - y) / 2.0], z))
     }
 }
@@ -195,7 +210,7 @@ pub fn resolve(scene: &Scene, assets: &Registry, out: &mut Vec<Diagnostic>) -> O
     Some(Resolved {
         scene: scene.clone(),
         rest: pose.world.clone(),
-        rest_camera: CameraPose::orbit(pose.aim, az, el, dist, scene),
+        rest_camera: CameraPose::orbit(pose.aim, az, el, dist, &scene.camera, &scene.look),
         duration,
         spans,
         shapes,
@@ -235,6 +250,42 @@ impl Resolved {
         let look = &self.scene.look;
         let (lights, environment) = (look.lights.clone(), look.environment.clone());
         Frame { t: 0.0, nodes, camera: self.rest_camera, overlays, lights, environment, materials: BTreeMap::new() }
+    }
+
+    /// Each of `Scene.views` at rest, by its id: what it leaves None is the scene camera's.
+    pub fn views(&self) -> Vec<(&NodeId, CameraPose)> {
+        let [az, el, dist] = self.pose.orbit;
+        let pose = |v: &Camera| {
+            let aim = self.rig.center(&v.target, &self.rest);
+            let (az, el) = (v.azimuth.map_or(az, |a| a.0), v.elevation.map_or(el, |a| a.0));
+            CameraPose::orbit(aim, az, el, v.distance.map_or(dist, |d| d.0), v, &self.scene.look)
+        };
+        self.scene.views.iter().map(|v| (&v.id, pose(v))).collect()
+    }
+
+    /// Where `light` stands in `frame`, and the direction back along its light: a sun stands
+    /// nowhere, and gives its target.
+    pub fn stand(&self, frame: &Frame, light: &Light) -> ([f64; 3], [f64; 3]) {
+        let rest = &self.rest_camera;
+        let back = sub(rest.eye, rest.target);
+        let (az, el) = (back[0].atan2(back[2]) + light.azimuth.0, light.elevation.0);
+        let toward = [az.sin() * el.cos(), el.sin(), az.cos() * el.cos()];
+        let center = |id: &NodeId| {
+            let (pose, _) = &frame.nodes[id];
+            let (lo, hi) = self.shapes[id].bounds();
+            pose.apply(scale(add(lo, hi), 0.5))
+        };
+        let (target, distance) = match &light.kind {
+            LightKind::Area { distance, target, .. }
+            | LightKind::Point { distance, target, .. }
+            | LightKind::Spot { distance, target, .. } => (target.as_ref(), distance.0),
+            LightKind::Sun { .. } => (None, 0.0),
+        };
+        let at = match light.position {
+            Some(p) => p.map(|c| c.0),
+            None => add(target.map_or(frame.camera.target, center), scale(toward, distance)),
+        };
+        (at, toward)
     }
 
     /// What a node is drawn with in `frame`, numbered as its shape's parts are.
@@ -277,7 +328,8 @@ impl Resolved {
         let [az, el, dist] = self.pose.orbit;
         let aim = motion::value(&self.tracks, cam, Prop::Aim, t).map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
         let aim = add(self.pose.aim, aim);
-        let mut camera = CameraPose::orbit(aim, az + orbit[0], el + orbit[1], dist + dolly, &self.scene);
+        let (az, el, dist) = (az + orbit[0], el + orbit[1], dist + dolly);
+        let mut camera = CameraPose::orbit(aim, az, el, dist, &self.scene.camera, &self.scene.look);
         let number = |id: &NodeId, p| motion::value(&self.tracks, id, p, t).map(|v| v[0]);
         camera.lens = number(cam, Prop::Lens).unwrap_or(camera.lens);
         camera.fstop = number(cam, Prop::Fstop).or(camera.fstop);

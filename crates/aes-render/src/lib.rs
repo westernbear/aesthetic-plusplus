@@ -7,7 +7,9 @@
 //! - `grade` takes scene-linear ACEScg to display through the look and AgX.
 //!   There is no OCIO.
 
+mod albedo;
 mod bvh;
+mod field;
 mod grade;
 mod trace;
 
@@ -15,8 +17,9 @@ pub use grade::{blackbody, grade};
 pub use trace::Tracer;
 
 use aes_assets::Registry;
+use aes_geom::field::{Spot, eval};
 use aes_geom::{add, scale, sub};
-use aes_ir::{Length, NodeId, NodeKind, Projection, Sky};
+use aes_ir::{Length, NodeId, NodeKind, Projection, Sky, VaryParam};
 use aes_media::Image;
 use aes_scene::{CameraPose, Frame, Resolved};
 use wgpu::util::DeviceExt;
@@ -28,8 +31,8 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     draft: wgpu::RenderPipeline,
-    /// Compiled on the first production frame.
-    tracer: std::sync::OnceLock<wgpu::ComputePipeline>,
+    /// The path tracers compiled so far, by source: scenes with fields bring code of their own.
+    tracers: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, wgpu::ComputePipeline>>>,
 }
 
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Float;
@@ -98,7 +101,7 @@ impl Gpu {
             multiview_mask: None,
             cache: None,
         });
-        Ok(Gpu { device, queue, draft, tracer: Default::default() })
+        Ok(Gpu { device, queue, draft, tracers: Default::default() })
     }
 }
 
@@ -143,49 +146,114 @@ const MARGIN: f64 = 1.15;
 
 /// `frame` is `scene.at(t)` or `scene.rest_frame()`. Bit-exact for the same scene, engine
 /// version and GPU family.
-// ponytail: flat base colors, no textures; a node is drawn whole once its opacity reaches
+// ponytail: base colors at the corners of each triangle, no textures; a node is drawn whole once its opacity reaches
 // one half, so a fade pops in the draft. Production shows the rest.
 pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32; 2]) -> Draft {
-    let mut legend = vec![];
-    let mut vertices: Vec<Vertex> = vec![];
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    let backdrops: Vec<&NodeId> = scene
-        .scene
-        .walk()
-        .into_iter()
-        .filter(|(n, _)| matches!(n.kind, NodeKind::Cyclorama { .. }))
-        .map(|(n, _)| &n.id)
-        .collect();
-    for (id, (pose, opacity)) in &frame.nodes {
-        let shape = &scene.shapes[id];
-        let materials = scene.materials(frame, id);
-        if *opacity < 0.5 || shape.mesh.triangles.is_empty() {
-            continue;
-        }
-        legend.push(id.clone());
-        let n = legend.len() as u32;
-        let m = &shape.mesh;
-        for (tri, part) in m.triangles.iter().zip(&m.parts) {
-            let material = &materials[*part as usize];
-            let color = scale(material.base_color.0, material.base_weight).map(|c| c as f32);
-            for &i in tri {
-                let p = pose.apply(m.positions[i as usize].map(f64::from));
-                if !backdrops.contains(&id) {
-                    lo = [0, 1, 2].map(|k| lo[k].min(p[k]));
-                    hi = [0, 1, 2].map(|k| hi[k].max(p[k]));
+    look(gpu, &Corners::of(scene, frame), frame, view, size)
+}
+
+/// The three corners of every triangle a frame draws, for all its views.
+struct Corners {
+    vertices: Vec<Vertex>,
+    legend: Vec<NodeId>,
+    /// The box around them, backdrops left out.
+    lo: [f64; 3],
+    hi: [f64; 3],
+}
+
+/// `color` of each of a mesh's `used` vertices, on every core: a scan's pattern is millions of
+/// fields to evaluate.
+fn tints(used: &[bool], color: impl Fn(usize) -> [f32; 3] + Sync) -> Vec<[f32; 3]> {
+    let mut out = vec![[0.0; 3]; used.len()];
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = used.len().div_ceil(cores).max(4096);
+    std::thread::scope(|s| {
+        for (k, part) in out.chunks_mut(share).enumerate() {
+            let color = &color;
+            s.spawn(move || {
+                for (i, c) in part.iter_mut().enumerate().map(|(j, c)| (k * share + j, c)).filter(|(i, _)| used[*i]) {
+                    *c = color(i);
                 }
-                let normal = pose.rotate(m.normals[i as usize].map(f64::from)).map(|c| c as f32);
-                vertices.push(Vertex { position: p.map(|c| c as f32), normal, color, id: n });
+            });
+        }
+    });
+    out
+}
+
+impl Corners {
+    fn of(scene: &Resolved, frame: &Frame) -> Corners {
+        let mut legend = vec![];
+        let mut vertices: Vec<Vertex> = vec![];
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        let backdrops: Vec<&NodeId> = scene
+            .scene
+            .walk()
+            .into_iter()
+            .filter(|(n, _)| matches!(n.kind, NodeKind::Cyclorama { .. }))
+            .map(|(n, _)| &n.id)
+            .collect();
+        for (id, (pose, opacity)) in &frame.nodes {
+            let shape = &scene.shapes[id];
+            let materials = scene.materials(frame, id);
+            if *opacity < 0.5 || shape.mesh.triangles.is_empty() {
+                continue;
+            }
+            legend.push(id.clone());
+            let n = legend.len() as u32;
+            let m = &shape.mesh;
+            let (low, high) = shape.bounds();
+            // Each part's one color, or every vertex's.
+            let colors: Vec<Result<[f32; 3], Vec<[f32; 3]>>> = (0..materials.len() as u32)
+                .map(|part| {
+                    let material = &materials[part as usize];
+                    let Some(v) = material.varying.iter().rfind(|v| v.param == VaryParam::BaseColor) else {
+                        return Ok(scale(material.base_color.0, material.base_weight).map(|c| c as f32));
+                    };
+                    let mut used = vec![false; m.positions.len()];
+                    let own = m.triangles.iter().zip(&m.parts).filter(|(_, p)| **p == part);
+                    own.for_each(|(tri, _)| tri.iter().for_each(|i| used[*i as usize] = true));
+                    Err(tints(&used, |i| {
+                        let spot = Spot {
+                            at: m.positions[i],
+                            normal: m.normals[i],
+                            uv: m.uvs.get(i).copied().unwrap_or_default(),
+                            lo: low.map(|c| c as f32),
+                            hi: high.map(|c| c as f32),
+                        };
+                        eval(&v.field, &spot).map(|c| c.clamp(0.0, 1.0) * material.base_weight as f32)
+                    }))
+                })
+                .collect();
+            for (tri, part) in m.triangles.iter().zip(&m.parts) {
+                for &i in tri {
+                    let color = match &colors[*part as usize] {
+                        Ok(flat) => *flat,
+                        Err(each) => each[i as usize],
+                    };
+                    let p = pose.apply(m.positions[i as usize].map(f64::from));
+                    if !backdrops.contains(&id) {
+                        lo = [0, 1, 2].map(|k| lo[k].min(p[k]));
+                        hi = [0, 1, 2].map(|k| hi[k].max(p[k]));
+                    }
+                    let normal = pose.rotate(m.normals[i as usize].map(f64::from)).map(|c| c as f32);
+                    vertices.push(Vertex { position: p.map(|c| c as f32), normal, color, id: n });
+                }
             }
         }
+        if lo[0] > hi[0] {
+            (lo, hi) = ([-0.5; 3], [0.5; 3]);
+        }
+        Corners { vertices, legend, lo, hi }
     }
-    if lo[0] > hi[0] {
-        (lo, hi) = ([-0.5; 3], [0.5; 3]);
-    }
-    let camera = if view == View::Camera { frame.camera } else { along(view, lo, hi, size) };
+}
+
+fn look(gpu: &Gpu, corners: &Corners, frame: &Frame, view: View, size: [u32; 2]) -> Draft {
+    let Corners { vertices, legend, lo, hi } = corners;
+    let camera = if view == View::Camera { frame.camera } else { along(view, *lo, *hi, size) };
     let env = &frame.environment;
     let background = match env.sky {
+        _ if env.backdrop.is_some() => env.backdrop.map_or([0.0; 4], |c| [c.0[0], c.0[1], c.0[2], 1.0]),
         _ if !env.visible => [0.0; 4],
         Sky::Flat { color } => {
             let c = scale(color.0, env.exposure.exp2());
@@ -194,7 +262,7 @@ pub fn draft(gpu: &Gpu, scene: &Resolved, frame: &Frame, view: View, size: [u32;
         // ponytail: an HDRI reads as 18 % gray here; production samples it.
         Sky::Hdri { .. } => [0.18, 0.18, 0.18, 1.0],
     };
-    render(gpu, &vertices, &uniform(&camera, size), background, size, legend)
+    render(gpu, vertices, &uniform(&camera, size), background, size, legend.clone())
 }
 
 /// `drafts` are this wide, at the output's aspect.
@@ -208,16 +276,27 @@ pub fn drafts(gpu: &Gpu, scene: &Resolved, assets: &Registry) -> std::io::Result
     let tall = (f64::from(DRAFT_WIDTH) * h / w).round().clamp(1.0, f64::from(DRAFT_WIDTH) * aes_scene::ASPECT);
     let size = [DRAFT_WIDTH, tall as u32];
     let frame = scene.rest_frame();
+    let corners = Corners::of(scene, &frame);
     [View::Camera, View::Front, View::Side, View::Top]
         .into_iter()
         .map(|view| {
-            let mut image = grade(&draft(gpu, scene, &frame, view, size).color, &scene.scene.look.grade, 0);
+            let mut image = grade(&look(gpu, &corners, &frame, view, size).color, &scene.scene.look.grade, 0);
             if view == View::Camera {
                 overlay(&mut image, scene, &frame, assets)?;
             }
             Ok((view, image))
         })
         .collect()
+}
+
+/// The finished picture of the rest pose: path traced with `spp` samples a pixel at the output's
+/// size, graded, with its overlays.
+pub fn photo(gpu: &Gpu, scene: &Resolved, assets: &Registry, spp: u32) -> Result<Image, String> {
+    let frame = scene.rest_frame();
+    let traced = Tracer::new(gpu, scene, assets)?.still(&frame, spp)?;
+    let mut image = grade(&traced, &scene.scene.look.grade, 0);
+    overlay(&mut image, scene, &frame, assets).map_err(|e| e.to_string())?;
+    Ok(image)
 }
 
 /// Draws the scene's text overlays as `frame` has them onto a graded image.
@@ -252,6 +331,7 @@ fn uniform(camera: &CameraPose, size: [u32; 2]) -> Uniform {
     let (near, far) = (0.01, 10_000.0);
     let e = camera.eye;
     let row = |v: [f64; 3], k: f64, c: f64| [v[0] * k, v[1] * k, v[2] * k, -aes_geom::dot(v, e) * k + c];
+    let [shift_x, shift_y] = [2.0 * camera.shift[0], 2.0 * half_w * camera.shift[1] / half_h];
     let perspective = camera.projection == Projection::Perspective;
     let [depth, w] = if perspective {
         [row(f, far / (far - near), -near * far / (far - near)), row(f, 1.0, 0.0)]
@@ -259,7 +339,12 @@ fn uniform(camera: &CameraPose, size: [u32; 2]) -> Uniform {
         [row(f, 1.0 / (far - near), -near / (far - near)), [0.0, 0.0, 0.0, 1.0]]
     };
     Uniform {
-        clip: columns([row(r, 1.0 / half_w, 0.0), row(u, 1.0 / half_h, 0.0), depth, w]),
+        clip: columns([
+            std::array::from_fn(|i| row(r, 1.0 / half_w, 0.0)[i] - shift_x * w[i]),
+            std::array::from_fn(|i| row(u, 1.0 / half_h, 0.0)[i] - shift_y * w[i]),
+            depth,
+            w,
+        ]),
         eye: [e[0], e[1], e[2], 1.0].map(|c| c as f32),
         forward: [f[0], f[1], f[2], f64::from(u8::from(perspective))].map(|c| c as f32),
     }
@@ -278,7 +363,8 @@ fn along(view: View, lo: [f64; 3], hi: [f64; 3], size: [u32; 2]) -> CameraPose {
     let height = (extent[up].max(extent[side] * f64::from(size[1]) / f64::from(size[0])) * MARGIN).max(2e-3);
     let target = scale(add(lo, hi), 0.5);
     let eye = add(target, scale(back, aes_geom::dot(extent, back) / 2.0 + 1.0));
-    CameraPose { eye, target, projection: Projection::Orthographic { height: Length(height) }, lens: 0.05, fstop: None }
+    let projection = Projection::Orthographic { height: Length(height) };
+    CameraPose { eye, target, projection, lens: 0.05, fstop: None, roll: 0.0, shift: [0.0; 2] }
 }
 
 fn columns(rows: [[f64; 4]; 4]) -> [[f32; 4]; 4] {

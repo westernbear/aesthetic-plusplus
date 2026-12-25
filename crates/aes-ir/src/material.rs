@@ -1,7 +1,7 @@
 //! OpenPBR Surface, every parameter. Field names match the spec so export to
 //! MaterialX is a rename-free copy.
 
-use crate::{ImageKey, Length, Rgb, dsl};
+use crate::{ImageKey, Length, Rgb, Varying, dsl};
 
 /// OpenPBR Surface. Colors are linear ACEScg. Start from an `ae.mat` builder, which fills the
 /// spec defaults, and override what you need.
@@ -54,8 +54,13 @@ pub struct Material {
 
     pub geometry_opacity: f64,
     pub geometry_thin_walled: bool,
+    /// How much of the tilt a varying `height` gives shows, 0 to 1; None is all of it. Less than
+    /// all also keeps the steepest relief from turning dark.
+    pub height_weight: Option<f64>,
 
     pub textures: Vec<Texture>,
+    /// Procedural textures, at most one a parameter.
+    pub varying: Vec<Varying>,
 }
 
 impl Material {
@@ -102,7 +107,9 @@ impl Material {
             emission_color: white,
             geometry_opacity: 1.0,
             geometry_thin_walled: false,
+            height_weight: None,
             textures: Vec::new(),
+            varying: Vec::new(),
         }
     };
 }

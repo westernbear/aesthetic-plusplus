@@ -5,8 +5,8 @@ mod asset;
 mod render;
 
 use aes_agent::{
-    BlenderBpy, Brief, Budget, DslEngine, Endpoint, Engine, LlmClient, Provider, SceneBackend, direct, distance,
-    metrics,
+    Blend, BlenderBpy, Brief, Budget, DslEngine, Endpoint, Engine, LlmClient, Photos, Provider, SceneBackend, Shot,
+    Take, direct, distance, metrics,
 };
 use aes_assets::{Glb, Registry};
 use aes_ir::{Diagnostic, Projection, Scene, Severity, canonical_json};
@@ -15,6 +15,7 @@ use aes_scene::Resolved;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -28,7 +29,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Cmd {
     /// Run a DSL program and print its IR as canonical JSON.
-    Compile { program: PathBuf },
+    Compile {
+        program: PathBuf,
+        /// A scene the program may edit with `ae.edit`: its name there, and its IR file.
+        #[arg(long = "base", value_name = "NAME=IR")]
+        bases: Vec<String>,
+    },
     /// Check an IR file's structure.
     Validate { ir: PathBuf },
     /// Render an IR file: four draft views of the rest pose, or with --spp path-traced frames. Or
@@ -57,11 +63,23 @@ enum Cmd {
         assets: Assets,
     },
     /// Direct a brief (a text file) with the LLM loop. Each take, best first, goes to
-    /// `--out/<rank>/`: its program, IR, diagnostics and draft views. The metrics go to stdout.
+    /// `--out/<rank>/`: its program, IR, diagnostics, finished shot and draft views. The metrics
+    /// go to stdout.
     Agent {
         brief: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// A PNG the shot should look like.
+        #[arg(long)]
+        reference: Option<PathBuf>,
+        /// What the brief changes: a DSL program (.py), an IR file (.json), or a Blender scene
+        /// (.blend), whose takes Blender renders and saves as `scene.blend`. `--out/start.json`
+        /// is the scene a take's program names "start".
+        #[arg(long)]
+        start: Option<PathBuf>,
+        /// The Blender for a .blend `--start`. The file's own scripts do not run.
+        #[arg(long, default_value = "blender")]
+        blender: PathBuf,
         /// LLM turns the takes may spend between them.
         #[arg(long, default_value_t = 16)]
         turns: u32,
@@ -78,6 +96,18 @@ enum Cmd {
     /// row per task and condition.
     Eval {
         tasks: PathBuf,
+        /// Only the tasks with these ids, separated by commas.
+        #[arg(long, value_delimiter = ',')]
+        only: Vec<String>,
+        /// Only this condition.
+        #[arg(long, value_parser = ["dsl", "bpy"])]
+        condition: Option<String>,
+        /// Write each best take's finished pictures to `<renders>/<condition>/<task>/<camera>.png`.
+        #[arg(long)]
+        renders: Option<PathBuf>,
+        /// Samples a pixel in `--renders`.
+        #[arg(long, default_value_t = 512)]
+        samples: u32,
         /// LLM turns each task and condition may spend.
         #[arg(long, default_value_t = 16)]
         turns: u32,
@@ -173,11 +203,36 @@ struct Task {
     predicates: Vec<aes_check::Predicate>,
     /// A PNG the shot should match.
     reference: Option<PathBuf>,
-    /// A bpy program every take starts from; the DSL condition gets its scene as the program
-    /// `aes_dsl::emit::emit` writes.
+    /// A bpy program every take starts from; the DSL condition edits the scene it makes
+    /// (`Blend`).
     start: Option<PathBuf>,
     /// A bpy program whose scene each condition's best take is measured against.
     goal: Option<PathBuf>,
+    /// Blender cameras `--renders` shows a take from, where they exist; none is the shot's.
+    #[serde(default)]
+    cameras: Vec<String>,
+}
+
+/// The size and cost of the finished shots the loop shows its writer.
+const PHOTO: Shot = Shot { size: [768, 768], samples: 128, quick: true };
+
+/// A bpy program that opens a .blend file.
+fn opens(blend: &Path) -> Result<String, Fail> {
+    let path = io(std::path::absolute(blend), blend)?;
+    // JSON's string literals are Python's.
+    Ok(format!("import bpy\nbpy.ops.wm.open_mainfile(filepath={}, use_scripts=False)\n", json!(path)))
+}
+
+/// The best take's finished pictures, each with its camera's name.
+fn pictures(engine: &Engine, backend: &mut dyn SceneBackend, take: &Take, cameras: &[String], samples: u32) -> Photos {
+    let scene = take.attempt.scene.as_ref().ok_or("the take has no scene")?;
+    let scene = aes_scene::resolve(scene, &engine.assets, &mut vec![]).ok_or("the take does not resolve")?;
+    let shot = Shot { size: scene.scene.output.resolution, samples, quick: false };
+    let cameras: Vec<&str> = cameras.iter().map(String::as_str).collect();
+    backend.photos(&take.program, &scene, (!cameras.is_empty()).then_some(&cameras), &shot).unwrap_or_else(|| {
+        let image = aes_render::photo(&engine.gpu, &scene, &engine.assets, samples)?;
+        Ok(vec![(scene.scene.camera.id.0.clone(), aes_render::png(&image))])
+    })
 }
 
 fn read_json(path: &Path) -> Result<Value, Fail> {
@@ -232,8 +287,13 @@ fn export(scene: &Resolved) -> Vec<u8> {
 
 fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
-        Cmd::Compile { program } => {
-            let scene = aes_dsl::compile(&read(&program)?).map_err(Fail::Found)?;
+        Cmd::Compile { program, bases } => {
+            let named = |base: &String| {
+                let (name, ir) = base.split_once('=').ok_or_else(|| Fail::Io(format!("{base}: not NAME=IR")))?;
+                Ok((name.to_owned(), read_ir(Path::new(ir))?))
+            };
+            let bases = bases.iter().map(named).collect::<Result<BTreeMap<_, _>, Fail>>()?;
+            let scene = aes_dsl::compile_on(&read(&program)?, &bases).map_err(Fail::Found)?;
             println!("{}", canonical_json(&scene));
         }
         Cmd::Validate { ir } => {
@@ -264,12 +324,44 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             }
             io(std::fs::write(&out, export(&resolved)), &out)?;
         }
-        Cmd::Agent { brief, out, turns, tokens, llm, assets } => {
+        Cmd::Agent { brief, out, reference, start, blender, turns, tokens, llm, assets } => {
             let client = llm.open()?;
-            let brief = Brief { text: read(&brief)?, reference: None, predicates: vec![], start: None };
-            let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()? };
+            let reference = reference.map(|p| io(std::fs::read(&p), &p)).transpose()?;
+            let mut brief = Brief { text: read(&brief)?, reference, predicates: vec![], start: None };
+            let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()?, photo: PHOTO };
+            let (mut dsl, mut bpy, mut blend) = (DslEngine::default(), None, None);
+            if let Some(start) = &start {
+                let program = match start.extension().and_then(|e| e.to_str()) {
+                    Some("py") => read(start)?,
+                    Some("json") => {
+                        let (editing, program) = DslEngine::editing(read_ir(start)?);
+                        dsl = editing;
+                        program
+                    }
+                    Some("blend") => {
+                        let bpy = bpy.insert(io(BlenderBpy::spawn(&blender), &blender)?);
+                        let mut found = vec![];
+                        let opened = Blend::open(bpy, &opens(start)?, &mut engine.assets, &mut found);
+                        let (opened, program) = opened.ok_or(Fail::Found(found))?;
+                        blend = Some(opened);
+                        program
+                    }
+                    _ => return Err(Fail::Io(format!("{}: a start is a .py, .json or .blend", start.display()))),
+                };
+                brief.start = Some(program);
+            }
+            let bases = blend.as_ref().map_or(&dsl, |b| &b.dsl).bases.values();
+            for base in bases {
+                io(std::fs::create_dir_all(&out), &out)?;
+                let path = out.join("start.json");
+                io(std::fs::write(&path, canonical_json(base)), &path)?;
+            }
+            let backend: &mut dyn SceneBackend = match &mut blend {
+                Some(blend) => blend,
+                None => &mut dsl,
+            };
             let mut budget = Budget { turns, tokens };
-            let takes = direct(client.as_ref(), client.as_ref(), &mut DslEngine, &mut engine, &brief, &mut budget);
+            let takes = direct(client.as_ref(), client.as_ref(), backend, &mut engine, &brief, &mut budget);
             for (rank, take) in takes.iter().enumerate() {
                 let dir = out.join((rank + 1).to_string());
                 io(std::fs::create_dir_all(&dir), &dir)?;
@@ -284,79 +376,97 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
                 files.extend(
                     take.attempt.views.iter().map(|(v, png)| (format!("{v:?}.png").to_lowercase(), png.clone())),
                 );
+                files.extend(take.attempt.photo.iter().map(|png| ("photo.png".into(), png.clone())));
                 for (name, bytes) in files {
                     let path = dir.join(name);
                     io(std::fs::write(&path, bytes), &path)?;
+                }
+                let resolve = |s| aes_scene::resolve(s, &engine.assets, &mut vec![]);
+                if let (Some(blend), Some(scene)) = (&mut blend, take.attempt.scene.as_ref().and_then(resolve)) {
+                    blend.save(&scene, &dir.join("scene.blend")).map_err(Fail::Io)?;
                 }
             }
             let m = metrics(&takes);
             let best = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
             println!("{}", json!({"best": best, "clean_takes": m.clean_takes, "turns": m.turns, "tokens": m.tokens}));
         }
-        Cmd::Eval { tasks: file, turns, tokens, llm, assets, blender } => {
-            let tasks: Vec<Task> =
+        Cmd::Eval { tasks: file, only, condition, renders, samples, turns, tokens, llm, assets, blender } => {
+            let mut tasks: Vec<Task> =
                 serde_json::from_str(&read(&file)?).map_err(|e| Fail::Io(format!("{}: {e}", file.display())))?;
+            if let Some(id) = only.iter().find(|id| tasks.iter().all(|t| t.id != **id)) {
+                return Err(Fail::Io(format!("{}: no task `{id}`", file.display())));
+            }
+            tasks.retain(|t| only.is_empty() || only.contains(&t.id));
             let client = llm.open()?;
             let dir = file.parent().unwrap_or(Path::new("."));
-            let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()? };
+            let mut engine = Engine { gpu: Gpu::new().map_err(Fail::Io)?, assets: assets.open()?, photo: PHOTO };
             let mut bpy = io(BlenderBpy::spawn(&blender), &blender)?;
             for task in tasks {
                 let text = |p: &Option<PathBuf>| p.as_ref().map(|p| read(&dir.join(p))).transpose();
                 let (start, goal) = (text(&task.start)?, text(&task.goal)?);
                 // Start and goal scenes come out of Blender like every bpy take. A task whose
-                // scenes do not, or whose start the DSL cannot take back (too large, most
-                // often), is skipped with what was found.
-                let mut scene = |program: &String| {
-                    let mut found = vec![];
-                    bpy.scene(program, &mut engine.assets, &mut found).ok_or(found)
-                };
-                let scenes = start.as_ref().map(&mut scene).transpose().and_then(|s| {
-                    let dsl = s.map(|s| aes_dsl::emit::emit(&s));
-                    if let Some(program) = &dsl {
-                        aes_dsl::compile(program)?;
-                    }
-                    Ok((dsl, goal.as_ref().map(&mut scene).transpose()?))
-                });
-                let (dsl_start, goal) = match scenes {
-                    Ok(scenes) => scenes,
-                    Err(found) => {
-                        println!("{}", json!({"task": task.id, "skipped": found}));
-                        continue;
-                    }
-                };
-                let goal = goal.map(|g| aes_scene::resolve(&g, &engine.assets, &mut vec![]));
+                // scenes do not is skipped with what was found.
+                let mut found = vec![];
+                let mut scene = |program: &String| bpy.scene(program, &mut engine.assets, &mut found);
+                let goal = goal.as_ref().map(&mut scene);
+                if let Some(None) = goal {
+                    println!("{}", json!({"task": task.id, "skipped": found}));
+                    continue;
+                }
+                let goal = goal.flatten().and_then(|g| aes_scene::resolve(&g, &engine.assets, &mut vec![]));
                 let reference = task.reference.map(|p| io(std::fs::read(dir.join(&p)), &p)).transpose()?;
-                let conditions: [(&str, &mut dyn SceneBackend, Option<String>); 2] =
-                    [("dsl", &mut DslEngine, dsl_start), ("bpy", &mut bpy, start)];
-                for (condition, backend, start) in conditions {
+                let run = |name: &str, backend: &mut dyn SceneBackend, engine: &mut Engine, start: Option<String>| {
                     let brief = Brief {
                         text: task.text.clone(),
                         reference: reference.clone(),
                         predicates: task.predicates.clone(),
                         start,
                     };
-                    let takes = direct(
-                        client.as_ref(),
-                        client.as_ref(),
-                        backend,
-                        &mut engine,
-                        &brief,
-                        &mut Budget { turns, tokens },
-                    );
+                    let budget = &mut Budget { turns, tokens };
+                    let takes = direct(client.as_ref(), client.as_ref(), backend, engine, &brief, budget);
                     let m = metrics(&takes);
                     let best = takes.first().and_then(|t| t.attempt.scene.as_ref());
-                    let reached = match (&goal, best) {
-                        (Some(Some(goal)), Some(best)) => aes_scene::resolve(best, &engine.assets, &mut vec![])
-                            .map(|best| distance(&best, goal))
-                            .map(|d| json!({"nodes": d.nodes, "camera": d.camera, "view": d.view, "exposure": d.exposure, "direction": d.direction})),
-                        _ => None,
-                    };
-                    let best = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
-                    println!(
-                        "{}",
-                        json!({"task": task.id, "condition": condition, "best": best, "clean_takes": m.clean_takes,
-                            "turns": m.turns, "tokens": m.tokens, "goal": reached})
-                    );
+                    let reached = goal
+                        .as_ref()
+                        .zip(best.and_then(|best| aes_scene::resolve(best, &engine.assets, &mut vec![])))
+                        .map(|(goal, best)| distance(&best, goal))
+                        .map(|d| json!({"nodes": d.nodes, "camera": d.camera, "view": d.view, "exposure": d.exposure, "direction": d.direction}));
+                    let counts = m.best.map(|c| json!({"errors": c.errors, "warnings": c.warnings}));
+                    let mut row = json!({"task": task.id, "condition": name, "best": counts,
+                        "clean_takes": m.clean_takes, "turns": m.turns, "tokens": m.tokens, "goal": reached});
+                    if let (Some(to), Some(take)) = (&renders, takes.first()) {
+                        let to = to.join(name).join(&task.id);
+                        io(std::fs::create_dir_all(&to), &to)?;
+                        match pictures(engine, backend, take, &task.cameras, samples) {
+                            Ok(made) => {
+                                for (camera, png) in made {
+                                    let path = to.join(format!("{camera}.png"));
+                                    io(std::fs::write(&path, png), &path)?;
+                                }
+                            }
+                            Err(e) => row["renders"] = json!(e),
+                        }
+                        let path = to.join("program.py");
+                        io(std::fs::write(&path, &take.program), &path)?;
+                    }
+                    println!("{row}");
+                    Ok::<(), Fail>(())
+                };
+                let wanted = |name: &str| condition.as_ref().is_none_or(|c| c == name);
+                if wanted("dsl") {
+                    match &start {
+                        None => run("dsl", &mut DslEngine::default(), &mut engine, None)?,
+                        Some(start) => match Blend::open(&mut bpy, start, &mut engine.assets, &mut found) {
+                            Some((mut blend, begin)) => run("dsl", &mut blend, &mut engine, Some(begin))?,
+                            None => {
+                                println!("{}", json!({"task": task.id, "skipped": found}));
+                                continue;
+                            }
+                        },
+                    }
+                }
+                if wanted("bpy") {
+                    run("bpy", &mut bpy, &mut engine, start.clone())?;
                 }
             }
         }

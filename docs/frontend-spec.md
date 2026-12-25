@@ -386,7 +386,9 @@ from its one inner value: `Rgb((r, g, b))`.
 
 ## 8. IR generation
 
-`lower` returns the JSON of `scene`; it must be an instance of `aesthetic._ir.Scene`.
+`lower` returns the JSON of `scene`; it must be an instance of `aesthetic._ir.Scene` or, for a
+program that changes a scene it was given, of `aesthetic._ir.Edits` (`ae.edit`). `compile_on` applies
+those to the base they name; a base, node or section it does not have is `IR009`.
 
 | Value | JSON |
 |---|---|

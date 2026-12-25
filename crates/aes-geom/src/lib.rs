@@ -2,6 +2,8 @@
 //! CSG, voids and feature-edge bevel run only on manifold Solids, in that order.
 //! Imported meshes are used as they are, unless `solidify` asks for a watertight repair.
 
+pub mod field;
+mod modify;
 mod pose;
 mod prim;
 mod query;
@@ -27,6 +29,12 @@ aes_ir::codes! {
         "Use a smaller bevel(...), or none.";
     UNREADABLE = "GEO006" Error "A registry file this node needs could not be read"
         "Nothing in the program to fix if the key is right: the asset registry is damaged.";
+    SHAPELESS = "GEO007" Error "The points given for a shape enclose nothing"
+        "Give an outline at least three points that are not in line, a path two, and a face only vertices that exist.";
+    TOO_FINE = "GEO008" Error "The shape has too many triangles"
+        "Use fewer subdivision levels or scattered copies, or a Height field for fine relief.";
+    NO_MORPH = "GEO009" Error "The imported mesh has no such blend shape"
+        "Use a name the asset lists.";
 }
 
 /// A node's own geometry. `solid` means a closed manifold. Physics uses a solid exactly
@@ -133,6 +141,25 @@ impl Builder<'_> {
         None
     }
 
+    /// The Solid `m`, or a failure if it holds nothing.
+    fn shaped(&mut self, m: Manifold, id: &NodeId) -> Option<Built> {
+        if m.is_empty() {
+            return self.fail(&SHAPELESS, id, format!("`{}` has no volume", id.0));
+        }
+        Some(Built::Solid(m))
+    }
+
+    /// `mesh` drawn with `own`, or a failure if it has no triangles.
+    fn meshed(&mut self, mesh: TriMesh, own: &Material, bevel: Option<f64>, id: &NodeId) -> Option<Built> {
+        if mesh.triangles.is_empty() {
+            return self.fail(&SHAPELESS, id, format!("`{}` has no faces", id.0));
+        }
+        if bevel.is_some() {
+            self.left_off(id, "only primitives with a fillet can be beveled");
+        }
+        Some(self.skinned(mesh, own))
+    }
+
     /// `bevel` is the widest bevel among the containers this node is an operand or cutter of.
     fn node(&mut self, node: &Node, inherited: &Material, bevel: Option<f64>) -> Option<Built> {
         let own = node.material.as_ref().unwrap_or(inherited);
@@ -154,6 +181,83 @@ impl Builder<'_> {
                     self.left_off(&node.id, "a cyclorama's edges are its curve");
                 }
                 Built::Solid(prim::cyclorama(size.map(|l| l.0), curve.0))
+            }
+            NodeKind::Cone { bottom, top, height } => {
+                let limit = bottom.0.max(top.0).min(height.0) / 2.0;
+                let f = self.fillet(0.0, bevel, limit, &node.id);
+                self.shaped(prim::cone(bottom.0, top.0, height.0, f), &node.id)?
+            }
+            NodeKind::Icosphere { radius, subdivisions } => {
+                if 20.0 * 4f64.powi(*subdivisions as i32) > modify::LIMIT as f64 {
+                    return self.fail(&TOO_FINE, &node.id, format!("{subdivisions} subdivisions are too many"));
+                }
+                self.meshed(prim::icosphere(radius.0, *subdivisions), own, bevel, &node.id)?
+            }
+            NodeKind::Lathe { profile, sweep } => {
+                let profile: Vec<_> = profile.iter().map(|p| p.map(|l| l.0)).collect();
+                self.shaped(prim::lathe(&profile, bevel.unwrap_or(0.0), sweep.0.to_degrees()), &node.id)?
+            }
+            NodeKind::Extrude { outlines, depth, fillet, twist, taper } => {
+                let outlines: Vec<Vec<_>> =
+                    outlines.iter().map(|o| o.iter().map(|p| p.map(|l| l.0)).collect()).collect();
+                let f = fillet.0.max(bevel.unwrap_or(0.0));
+                let (m, used) = prim::extrude(&outlines, depth.0, f, twist.0.to_degrees(), *taper);
+                if f > 0.0 && used == 0.0 {
+                    self.left_off(&node.id, "a turned, tapered or too thin front does not round");
+                } else if used < f * 0.999 {
+                    self.narrowed(&node.id, f, used, "thin parts of the outline");
+                }
+                self.shaped(m, &node.id)?
+            }
+            NodeKind::Sweep { path, radius, section, scales, closed, smooth } => {
+                let path: Vec<_> = path.iter().map(|p| p.map(|l| l.0)).collect();
+                let section: Vec<_> = section.iter().map(|p| p.map(|l| l.0)).collect();
+                let mesh = prim::sweep(&path, radius.map(|r| r.0), &section, scales, *closed, *smooth);
+                self.meshed(mesh, own, bevel, &node.id)?
+            }
+            NodeKind::Loft { sections } => {
+                let sections: Vec<_> =
+                    sections.iter().map(|s| (s.height.0, s.outline.iter().map(|p| p.map(|l| l.0)).collect())).collect();
+                self.meshed(prim::loft(&sections), own, bevel, &node.id)?
+            }
+            NodeKind::Blob { points, radius, blend } => {
+                if bevel.is_some() {
+                    self.left_off(&node.id, "a blob has no edges");
+                }
+                let points: Vec<_> = points.iter().map(|p| p.map(|l| l.0)).collect();
+                self.shaped(prim::blob(&points, radius.0, blend.0), &node.id)?
+            }
+            NodeKind::Polyhedron { vertices, faces } => {
+                let vertices: Vec<_> = vertices.iter().map(|p| p.map(|l| l.0)).collect();
+                match prim::polyhedron(&vertices, faces) {
+                    Some(mesh) => self.meshed(mesh, own, bevel, &node.id)?,
+                    None => {
+                        let msg = format!("a face names a vertex past the last, {}", vertices.len() as i64 - 1);
+                        return self.fail(&SHAPELESS, &node.id, msg);
+                    }
+                }
+            }
+            NodeKind::Scatter { operands, count, size, upright } => {
+                let mut parts = vec![];
+                for o in operands {
+                    parts.push(match self.node(o, own, bevel)? {
+                        Built::Solid(m) => creased(raw(&m)),
+                        Built::Mesh(m) => m,
+                        Built::Nothing => return self.not_solid(o),
+                    });
+                }
+                let [surface, item] = &parts[..] else { unreachable!("Scene::validate gives a scatter two operands") };
+                if item.triangles.len().saturating_mul(*count as usize) > modify::LIMIT {
+                    let msg = format!("{count} copies of {} triangles are too many", item.triangles.len());
+                    return self.fail(&TOO_FINE, &node.id, msg);
+                }
+                // 24 bits: what a float holds exactly.
+                let seed = (aes_ir::seed(&node.id, "scatter") & 0xFF_FFFF) as f32;
+                let mut mesh = prim::scatter(surface, item, *count, *size, *upright, seed);
+                if parts.iter().any(|p| p.uvs.is_empty()) {
+                    mesh.uvs.clear();
+                }
+                Built::Mesh(mesh)
             }
             NodeKind::Text3d { text, font, size, depth, fillet, align } => {
                 let bytes = match self.assets.file(&font.0, Kind::Font) {
@@ -179,12 +283,31 @@ impl Builder<'_> {
                 }
             }
             NodeKind::Csg { op, operands } => self.csg(node, *op, operands, own, bevel)?,
-            NodeKind::Asset { key, height, parts, solidify, file_materials } => {
+            NodeKind::Asset { key, height, parts, solidify, file_materials, morphs } => {
                 let imported = match self.assets.mesh(&key.0) {
                     Ok(i) => i,
                     Err(e) => return self.fail(&UNREADABLE, &node.id, format!("mesh `{}`: {e}", key.0)),
                 };
                 let mut mesh = imported.mesh;
+                let names: Vec<_> = imported.morphs.iter().map(|m| m.name.as_str()).collect();
+                if let Some(m) = morphs.iter().find(|m| !names.contains(&m.name.as_str())) {
+                    let msg = format!("`{}` has no blend shape `{}`; it has: {}", key.0, m.name, names.join(", "));
+                    return self.fail(&NO_MORPH, &node.id, msg);
+                }
+                let mut deformed = false;
+                for shape in &imported.morphs {
+                    let given = morphs.iter().rfind(|m| m.name == shape.name).map(|m| m.weight as f32);
+                    let weight = given.unwrap_or(shape.weight);
+                    if weight != 0.0 {
+                        deformed = true;
+                        for (p, d) in mesh.positions.iter_mut().zip(&shape.by) {
+                            *p = std::array::from_fn(|i| p[i] + d[i] * weight);
+                        }
+                    }
+                }
+                if deformed {
+                    mesh.normals = aes_assets::vertex_normals(&mesh.positions, &mesh.triangles);
+                }
                 if let Some(h) = height {
                     let ys = mesh.positions.iter().map(|p| p[1]);
                     let extent = ys.clone().fold(f32::MIN, f32::max) - ys.fold(f32::MAX, f32::min);
@@ -229,6 +352,7 @@ impl Builder<'_> {
             Built::Solid(m) => Built::Solid(self.tagged_if_bare(m, own)),
             other => other,
         };
+        let built = node.modifiers.iter().try_fold(built, |b, m| self.modify(&node.id, b, m))?;
         if node.voids.is_empty() {
             return Some(built);
         }
@@ -350,15 +474,34 @@ fn solidify_mesh(mesh: &TriMesh) -> Option<Manifold> {
 /// Faces meeting at more than this many degrees get separate normals.
 const CREASE_DEGREES: f64 = 35.0;
 
-/// The manifold's triangles with crease-angle normals: a vertex shared by faces within
-/// `CREASE_DEGREES` of each other gets their area-weighted mean.
 fn shade(m: &Manifold, materials: Vec<Material>) -> Shape {
+    Shape { mesh: creased(raw(m)), solid: true, materials, cutters: BTreeMap::new() }
+}
+
+/// The manifold's triangles, without normals.
+fn raw(m: &Manifold) -> TriMesh {
     let gl = m.to_meshgl();
     let np = gl.num_prop();
     let props = gl.vert_properties();
-    let tri = gl.tri_verts();
-    let pos = |i: u32| -> [f64; 3] { std::array::from_fn(|k| f64::from(props[i as usize * np + k])) };
-    let faces: Vec<[u32; 3]> = tri.as_chunks().0.to_vec();
+    let triangles: Vec<[u32; 3]> = gl.tri_verts().as_chunks().0.to_vec();
+    let vertices = || props.chunks_exact(np);
+    TriMesh {
+        positions: vertices().map(|v| [v[0], v[1], v[2]]).collect(),
+        normals: vec![],
+        uvs: if np > 5 { vertices().map(|v| [v[4], v[5]]).collect() } else { vec![] },
+        parts: triangles
+            .iter()
+            .map(|t| if np > 3 { props[t[0] as usize * np + 3].round() as u32 } else { 0 })
+            .collect(),
+        triangles,
+    }
+}
+
+/// `m` with crease-angle normals: a vertex shared by faces within `CREASE_DEGREES` of each
+/// other gets their area-weighted mean.
+fn creased(m: TriMesh) -> TriMesh {
+    let pos = |i: u32| m.positions[i as usize].map(f64::from);
+    let faces = &m.triangles;
     let normals: Vec<[f64; 3]> =
         faces.iter().map(|t| cross(sub(pos(t[1]), pos(t[0])), sub(pos(t[2]), pos(t[0])))).collect();
     let mut at: HashMap<[u64; 3], Vec<usize>> = HashMap::new();
@@ -381,15 +524,14 @@ fn shade(m: &Manifold, materials: Vec<Material>) -> Shape {
             *index.entry((i, n.map(f32::to_bits))).or_insert_with(|| {
                 mesh.positions.push(pos(i).map(|c| c as f32));
                 mesh.normals.push(n);
-                if np > 5 {
-                    mesh.uvs.push([4, 5].map(|k| props[i as usize * np + k]));
+                if !m.uvs.is_empty() {
+                    mesh.uvs.push(m.uvs[i as usize]);
                 }
                 mesh.positions.len() as u32 - 1
             })
         });
         mesh.triangles.push(corner);
-        let slot = if np > 3 { props[t[0] as usize * np + 3].round() as u32 } else { 0 };
-        mesh.parts.push(slot);
     }
-    Shape { mesh, solid: true, materials, cutters: BTreeMap::new() }
+    mesh.parts = m.parts;
+    mesh
 }

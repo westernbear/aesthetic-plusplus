@@ -15,6 +15,8 @@
 //! | enum of unit variants        | `"snake_name"`               | `Shape::Choice`  |
 //! | enum with struct variants    | object with a `"kind"` tag   | `Shape::Union`   |
 //!
+//! A missing optional field reads as null and a missing list as empty.
+//!
 //! Only `aes-ir` uses this macro: the expansion names `crate::schema`.
 
 use proc_macro::TokenStream;
@@ -47,7 +49,7 @@ fn expand(input: &mut DeriveInput) -> syn::Result<Ts> {
     let (serde, shape) = match &mut input.data {
         Data::Struct(s) => match &mut s.fields {
             Fields::Named(f) => {
-                let fs = fields(&f.named)?;
+                let fs = fields(&mut f.named)?;
                 (quote!(#[serde(deny_unknown_fields)]), quote!(crate::schema::Shape::Record(&[#(#fs),*])))
             }
             Fields::Unnamed(f) if f.unnamed.len() == 1 => {
@@ -64,7 +66,7 @@ fn expand(input: &mut DeriveInput) -> syn::Result<Ts> {
                 let tag = snake(&vname);
                 let vdoc = docs(&v.attrs);
                 let fs = match &mut v.fields {
-                    Fields::Named(f) => fields(&f.named)?,
+                    Fields::Named(f) => fields(&mut f.named)?,
                     Fields::Unit => vec![],
                     Fields::Unnamed(_) => {
                         return Err(Error::new_spanned(&v.ident, "#[dsl] variants must be unit or struct-like"));
@@ -99,12 +101,16 @@ fn expand(input: &mut DeriveInput) -> syn::Result<Ts> {
     })
 }
 
-fn fields(named: &Punctuated<syn::Field, Comma>) -> syn::Result<Vec<Ts>> {
+fn fields(named: &mut Punctuated<syn::Field, Comma>) -> syn::Result<Vec<Ts>> {
     named
-        .iter()
+        .iter_mut()
         .map(|f| {
             let name = f.ident.as_ref().expect("named field").to_string();
             let (t, doc) = (ty(&f.ty)?, docs(&f.attrs));
+            // A missing `Option` reads as None without being told to.
+            if matches!(&f.ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Vec")) {
+                f.attrs.push(parse_quote!(#[serde(default)]));
+            }
             Ok(quote!(crate::schema::Field { name: #name, ty: #t, doc: #doc }))
         })
         .collect()

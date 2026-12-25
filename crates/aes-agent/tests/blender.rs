@@ -3,7 +3,7 @@
 
 use aes_assets::Registry;
 use aes_ir::{Clip, Diagnostic, NodeKind, Severity};
-use aesthetic_plusplus_agent::{BPY_LOSSES, BlenderBpy, Brief, SceneBackend};
+use aesthetic_plusplus_agent::{BPY_LOSSES, BlenderBpy, Brief, DslEngine, SceneBackend};
 use std::path::PathBuf;
 
 fn blender() -> BlenderBpy {
@@ -78,11 +78,10 @@ fn an_exception_is_bpy002_at_its_line_and_blender_carries_on() {
 }
 
 /// With `AES_BLENDERGYM` set to the task file `eval/blendergym/fetch.sh` writes: each start
-/// scene Blender gives back compiles again from the program `emit` writes of it. Scenes the
-/// import rejects, and programs over the DSL's limits, are printed; `aes eval` skips those
-/// tasks.
+/// scene Blender gives back compiles again from the program a writer starts from. Scenes the
+/// import rejects are printed; `aes eval` skips those tasks.
 #[test]
-fn blendergym_start_scenes_come_back_from_their_emitted_programs() {
+fn blendergym_start_scenes_come_back_from_their_programs() {
     let Some(file) = std::env::var_os("AES_BLENDERGYM").map(PathBuf::from) else { return };
     let tasks: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let (mut bpy, mut assets) = (blender(), registry());
@@ -94,12 +93,8 @@ fn blendergym_start_scenes_come_back_from_their_emitted_programs() {
             skipped.push((task["id"].clone(), found));
             continue;
         };
-        let program = aes_dsl::emit::emit(&scene);
-        match aes_dsl::compile(&program) {
-            Ok(back) => assert_eq!(back, scene, "{}", task["id"]),
-            Err(e) if e.iter().all(|d| d.code == "DSL004") => skipped.push((task["id"].clone(), e)),
-            Err(e) => panic!("{}: {e:#?}", task["id"]),
-        }
+        let (mut dsl, program) = DslEngine::editing(scene.clone());
+        assert_eq!(dsl.scene(&program, &mut assets, &mut found), Some(scene), "{}: {found:#?}", task["id"]);
         eprintln!("{}: {} bytes", task["id"], program.len());
     }
     eprintln!("{} of {} start scenes imported; skipped: {skipped:#?}", tasks.len() - skipped.len(), tasks.len());

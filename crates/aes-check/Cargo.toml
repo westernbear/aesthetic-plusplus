@@ -13,6 +13,7 @@ aes-scene.workspace = true
 aes-render.workspace = true
 aes-geom.workspace = true
 aes-media.workspace = true
+parry3d-f64.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

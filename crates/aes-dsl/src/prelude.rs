@@ -9,6 +9,7 @@ pub const MODULES: &[(&str, &str)] = &[
     ("aesthetic", include_str!("../python/aesthetic/__init__.py")),
     ("aesthetic.cam", include_str!("../python/aesthetic/cam.py")),
     ("aesthetic.color", include_str!("../python/aesthetic/color.py")),
+    ("aesthetic.edit", include_str!("../python/aesthetic/edit.py")),
     ("aesthetic.geo", include_str!("../python/aesthetic/geo.py")),
     ("aesthetic.layout", include_str!("../python/aesthetic/layout.py")),
     ("aesthetic.light", include_str!("../python/aesthetic/light.py")),
@@ -16,6 +17,7 @@ pub const MODULES: &[(&str, &str)] = &[
     ("aesthetic.motion", include_str!("../python/aesthetic/motion.py")),
     ("aesthetic.presets", include_str!("../python/aesthetic/presets.py")),
     ("aesthetic.scene", include_str!("../python/aesthetic/scene.py")),
+    ("aesthetic.tex", include_str!("../python/aesthetic/tex.py")),
     ("aesthetic.text", include_str!("../python/aesthetic/text.py")),
     ("aesthetic.units", include_str!("../python/aesthetic/units.py")),
 ];

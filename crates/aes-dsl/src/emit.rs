@@ -1,7 +1,7 @@
 //! IR to program: a scene written back as the language's own IR classes.
 
 use aes_ir::schema::{Dsl, Field, Shape, Ty, TypeDef};
-use aes_ir::{Material, Scene};
+use aes_ir::{Edits, Material, Node, NodeKind, Placement, Pose, Scene, Wear, Weigh};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,7 +12,84 @@ use std::collections::{BTreeMap, BTreeSet};
 // ponytail: the IR's classes, not the prelude's builders; the LLM edits it as written.
 // Emitting `ae.geo.*` calls would read better but needs an inverse for every builder.
 pub fn emit(scene: &Scene) -> String {
-    let value = serde_json::to_value(scene).expect("the IR serializes");
+    program(serde_json::to_value(scene).expect("the IR serializes"), Scene::def())
+}
+
+/// How long the program `outline` writes may be.
+const OUTLINE: usize = 12 << 10;
+
+/// For a scene too large for `emit`: a program that edits the scene called `base` and changes
+/// nothing, but writes out what is there to change, as far as `OUTLINE` goes: the camera, the
+/// look, the lights, blend shapes, then node by node from the top level down where each stands
+/// and what it wears.
+pub fn outline(base: &str, scene: &Scene) -> String {
+    let look = &scene.look;
+    let mut edits = Edits {
+        base: base.to_owned(),
+        remove: vec![],
+        nodes: vec![],
+        poses: vec![],
+        wear: vec![],
+        weigh: vec![],
+        lights: look.lights.clone(),
+        camera: Some(scene.camera.clone()),
+        lens: Some(look.lens),
+        fstop: look.fstop,
+        environment: Some(look.environment.clone()),
+        grade: Some(look.grade.clone()),
+        constraints: vec![],
+        motion: None,
+        overlays: vec![],
+    };
+    let program = |edits: &Edits| program(serde_json::to_value(edits).expect("the IR serializes"), Edits::def());
+    let fits = |edits: &Edits| program(edits).len() <= OUTLINE;
+    while !fits(&edits) && edits.lights.pop().is_some() {}
+    // From the top level down, each level in the scene's order.
+    let mut nodes: Vec<&Node> = scene.nodes.iter().collect();
+    let mut at = 0;
+    while at < nodes.len() {
+        nodes.extend(nodes[at].children());
+        at += 1;
+    }
+    for n in &nodes {
+        if let NodeKind::Asset { morphs, .. } = &n.kind
+            && !morphs.is_empty()
+        {
+            edits.weigh.push(Weigh { node: n.id.clone(), morphs: morphs.clone() });
+            if !fits(&edits) {
+                edits.weigh.pop();
+            }
+        }
+    }
+    let mut left = vec![];
+    for n in &nodes {
+        let before = (edits.poses.len(), edits.wear.len());
+        if let Some(Placement::At { position, rotation }) = &n.placement {
+            let (position, rotation) = (Some(*position), Some(*rotation));
+            edits.poses.push(Pose { node: n.id.clone(), position, rotation, stretch: None });
+        }
+        if let Some(material) = &n.material {
+            edits.wear.push(Wear { node: n.id.clone(), material: material.clone() });
+        }
+        if !left.is_empty() || !fits(&edits) {
+            edits.poses.truncate(before.0);
+            edits.wear.truncate(before.1);
+            left.push(n.id.0.as_str());
+        }
+    }
+    let mut more = String::new();
+    if !left.is_empty() {
+        let mut ids = left.join(" ");
+        if ids.len() > 2000 {
+            ids.truncate(ids[..2000].rfind(' ').unwrap_or(0));
+            ids += " ...";
+        }
+        more = format!("# {} more of its {} nodes, not written out here: {ids}\n", left.len(), nodes.len());
+    }
+    format!("# The scene \"{base}\" has all of this already; change what should differ.\n{more}{}", program(&edits))
+}
+
+fn program(value: Value, def: &'static TypeDef) -> String {
     let mut e = Emitter {
         imports: BTreeSet::new(),
         default: serde_json::to_value(Material::DEFAULT).expect("the IR serializes"),
@@ -20,7 +97,7 @@ pub fn emit(scene: &Scene) -> String {
         taken: BTreeSet::from(["scene".to_owned()]),
         materials: BTreeMap::new(),
     };
-    let body = e.named(&value, Scene::def(), 0);
+    let body = e.named(&value, def, 0);
     let imports: Vec<&str> = e.imports.into_iter().collect();
     let statements: String = e.statements.iter().map(|s| s.clone() + "\n").collect();
     format!("from aesthetic._ir import {}\n\n{statements}scene = {body}\n", imports.join(", "))
