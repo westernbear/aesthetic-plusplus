@@ -24,7 +24,7 @@ better product hero shots than the same LLM writing Blender `bpy` directly.
 | LLM loop (`aes-agent`): Anthropic, OpenAI, Gemini and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model's API. |
 | Blender: the bpy baseline over stdin, import into the IR, changes carried back into a `.blend` | Works with Blender 3.6.23 and 4.2.23 |
 | CLI: `compile`, `validate`, `check`, `inspect`, `render`, `asset`, `export`, `diff`, `agent`, `eval` | Works |
-| H1 evaluation: 30 briefs, all five BlenderGym categories | Runs end to end; no H1 result and no BlenderGym score yet ([below](#blendergym)) |
+| H1 evaluation: 30 briefs, all five BlenderGym categories | Runs end to end; no H1 result yet; BlenderGym on ten tasks only, behind plain `bpy` ([below](#blendergym)) |
 
 ## A program
 
@@ -131,19 +131,35 @@ aes eval eval/blendergym/data/tasks.json --blender <Blender 3.6> --renders out/ 
 uv run eval/blendergym/score.py out/
 ```
 
-**There is no score to report yet.** A score needs a model behind an API, and the language as it is now
-has not been run on BlenderGym. A run on 2026-12-23 tested the pipeline only, with Claude Code sitting
-in for the model on ten of its placement and lighting tasks. Placement worked. Lighting ended further
-from the goal than it began in three tasks of five, because the drafts did not show the scene's lights
-and a light had no color; both are fixed since.
+**On ten tasks, aesthetic++ came out behind plain `bpy`.** The run of 2026-12-25 took commit 64c9ffe and
+two tasks a category, drawn by a fixed seed from those not used in development. Both conditions had the
+same model and the same 16 turns. Lower is better, and 0 is the goal's own picture:
+
+| Mean of two tasks | Start PL | aesthetic++ PL | `bpy` PL | Start N-CLIP | aesthetic++ N-CLIP | `bpy` N-CLIP |
+|---|---|---|---|---|---|---|
+| Blend shape | 0.00795 | 0.00007 | 0.00013 | 0.01207 | 0.00070 | 0.00050 |
+| Placement | 0.00206 | 0.00079 | 0.00017 | 0.01849 | 0.00820 | 0.00198 |
+| Geometry | 0.10986 | 0.01384 | 0.01091 | 0.06980 | 0.03048 | 0.02102 |
+| Lighting | 0.02508 | 0.00099 | 0.00100 | 0.03841 | 0.00202 | 0.00265 |
+| Material | 0.04808 | 0.02966 | 0.00067 | 0.06327 | 0.02346 | 0.01000 |
+
+- Ten tasks of 280, run once, are too few to rank anything, or to set beside the published leaderboard.
+- The model was Claude Opus 5.6 through Claude Code without tools, not the bare API.
+- The Chamfer distance, BlenderGym's third score, is not computed.
+- The run met a bug: each time a scene was rendered again, an object or light the program moves was moved
+  once more from where it last stood. It spoiled the placement pictures, and may have touched the
+  lighting ones. It is fixed since, on scenes of this project's own; the scores above are from before.
+- Geometry and material tasks change a few numbers in a node program. `bpy` starts from that program;
+  aesthetic++ starts from its result and has to rebuild it.
 
 This project does not tune for the benchmark: no part of the loop computes its scores or sees a goal
 scene, and nothing is special to its tasks. Its files were opened during development, though. The
 settings of all 38 scene files and the pictures of 29 start scenes were read to find what the importer
 lacked (Blender 3.6, Filmic, a backdrop, the choice of UV map, relief strength), and three slow or
-overlong steps of the loop were found on its rooms. The goals were compared with the answers of the
-2026-12-23 run, which is how the missing light colors came up; they were not used otherwise. So a score
-of this project on BlenderGym is not one on unseen data.
+overlong steps of the loop were found on its rooms. The goals were compared with the answers of a trial
+run on 2026-12-23 (ten placement and lighting tasks) and of the run above, which is how missing light
+colors and the bug above came up; they were not used otherwise. So a score of this project on BlenderGym
+is not one on unseen data.
 
 ## Documentation
 

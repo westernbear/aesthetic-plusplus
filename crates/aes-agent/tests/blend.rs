@@ -164,7 +164,8 @@ fn photo(backend: &mut dyn SceneBackend, program: &str, scene: &Resolved, shot: 
     backend.photos(program, scene, None, shot).unwrap().unwrap().pop().unwrap().1
 }
 
-/// An edited scene is saved as a .blend file that looks as it did in the loop.
+/// An edited scene is saved as a .blend file that looks as it did in the loop, where it was
+/// changed and changed back before.
 #[test]
 fn an_edited_scene_is_saved_for_blender() {
     let (mut bpy, mut assets) = (blender(), registry("saved"));
@@ -175,6 +176,7 @@ fn an_edited_scene_is_saved_for_blender() {
     let edit = "import aesthetic as ae\nfrom aesthetic.units import cm\n\
         scene = ae.edit(\"start\", weigh=[ae.weigh(\"ball\", {\"Tall\": 0.8})], \
         wear=[ae.wear(\"ball\", ae.mat.plastic(\"#2040c0\"))], \
+        poses=[ae.pose(\"box\", position=(cm(-30), cm(30), cm(50)))], \
         nodes=[ae.at(ae.geo.cone(\"hat\", cm(20), cm(40), material=ae.mat.rubber(\"#c02020\")), (cm(-60), cm(20), cm(60)))])\n";
     let scene = blend.scene(edit, &mut assets, &mut out).unwrap_or_else(|| panic!("{out:#?}"));
     let [start, scene] = [start, scene].map(|s| resolve(&s, &assets, &mut out).unwrap());
@@ -192,8 +194,8 @@ fn an_edited_scene_is_saved_for_blender() {
 }
 
 /// Each change made in bpy, brought into the IR and written back onto the scene as it was
-/// before, gives the picture Blender takes of the changed scene. The scene comes through its
-/// emitted program, as the writer's do.
+/// before, gives the picture Blender takes of the changed scene, however often it is taken. The
+/// scene comes through its emitted program, as the writer's do.
 #[test]
 fn a_change_in_the_ir_is_the_same_change_in_blender() {
     let (mut bpy, mut assets) = (blender(), registry("back"));
@@ -208,7 +210,8 @@ fn a_change_in_the_ir_is_the_same_change_in_blender() {
         let want = photo(&mut bpy, &program, &goal, &shot);
         let before = photo(&mut bpy, ROOM, &goal, &shot);
         let (mut blend, _) = Blend::open(&mut bpy, ROOM, &mut assets, &mut out).unwrap();
-        let got = photo(&mut blend, "", &goal, &shot);
+        // The second picture: the first one's change has been taken back and made again.
+        let [_, got] = [(); 2].map(|()| photo(&mut blend, "", &goal, &shot));
         let (off, by) = (apart(&got, &want), apart(&before, &want));
         eprintln!("{name}: {off:.4} off, for a change of {by:.4}");
         keep(&format!("{name}_want"), &want);

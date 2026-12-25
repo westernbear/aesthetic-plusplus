@@ -22,6 +22,8 @@ class Patch:
         for back in reversed(self.undo):
             back()
         self.undo.clear()
+        # Until then `matrix_world`, which the next moves start from, is what the patch made it.
+        bpy.context.view_layer.update()
 
     def put(self, owner, name, value):
         old = getattr(owner, name)
