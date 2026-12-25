@@ -168,30 +168,28 @@ fn f_cells(p: vec4f, four: bool, what: u32, randomness: f32) -> vec3f {
             second = d;
         }
     }
-    switch what {
-        case 0u: { return vec3f(first); }
-        case 1u: { return vec3f(second); }
-        case 2u: {
-            var edge = 1e30;
-            for (var i = 0u; i < count; i++) {
-                let v = f_toward(i, cell, local, four, randomness);
-                let across = v - closest;
-                let l = dot(across, across);
-                if l > 0.0001 {
-                    edge = min(edge, dot((v + closest) / 2.0, across) / sqrt(l));
-                }
+    // Not a switch: FXC, which compiles for DirectX 12, takes one with a loop in a case for a function
+    // that may return nothing.
+    if what == 0u { return vec3f(first); }
+    if what == 1u { return vec3f(second); }
+    if what == 2u {
+        var edge = 1e30;
+        for (var i = 0u; i < count; i++) {
+            let v = f_toward(i, cell, local, four, randomness);
+            let across = v - closest;
+            let l = dot(across, across);
+            if l > 0.0001 {
+                edge = min(edge, dot((v + closest) / 2.0, across) / sqrt(l));
             }
-            return vec3f(edge);
         }
-        default: {
-            let o = vec4f(f32(which % 3u), f32(which / 3u % 3u), f32(which / 9u % 3u), f32(which / 27u)) - 1.0;
-            let c = cell + o;
-            if four {
-                return vec3f(f_unit4(c), f_unit4(c.zxwy), f_unit4(c.wzyx));
-            }
-            return f_scatter(c.xyz);
-        }
+        return vec3f(edge);
     }
+    let o = vec4f(f32(which % 3u), f32(which / 3u % 3u), f32(which / 9u % 3u), f32(which / 27u)) - 1.0;
+    let c = cell + o;
+    if four {
+        return vec3f(f_unit4(c), f_unit4(c.zxwy), f_unit4(c.wzyx));
+    }
+    return f_scatter(c.xyz);
 }
 
 // `n` is the unbent wave's phase, `q` where its distortion is read.
