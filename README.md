@@ -22,9 +22,9 @@ better product hero shots than the same LLM writing Blender `bpy` directly.
 | Assets, geometry, scene resolution, checkers, media | Works. The example meshes are primitive stand-ins (`cargo xtask assets`). |
 | Rendering: draft views, AgX grade, GPU path tracer | Works. Tested on lavapipe (software Vulkan); speed on a real GPU is unmeasured. |
 | LLM loop (`aes-agent`): Anthropic, OpenAI, Gemini and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model's API. |
-| bpy baseline: Blender over stdin, glTF import into the IR | Works with Blender 4.2.23 |
+| Blender: the bpy baseline over stdin, import into the IR, changes carried back into a `.blend` | Works with Blender 3.6.23 and 4.2.23 |
 | CLI: `compile`, `validate`, `check`, `inspect`, `render`, `asset`, `export`, `diff`, `agent`, `eval` | Works |
-| H1 evaluation: 30 briefs, BlenderGym placement and lighting subset | Runs end to end on BlenderGym ([below](#blendergym)); no H1 result yet. 10 of the 20 BlenderGym tasks fit the DSL's 32 KiB limit; `aes eval` skips the rest |
+| H1 evaluation: 30 briefs, all five BlenderGym categories | Runs end to end; no H1 result yet; BlenderGym on ten tasks only, behind plain `bpy` ([below](#blendergym)) |
 
 ## A program
 
@@ -114,48 +114,52 @@ aes agent brief.txt --out takes/ --provider gemini --model <model>
 aes eval eval/briefs.json --provider openai-compatible --base-url http://localhost:8000 --model <model>
 ```
 
-The bpy condition of `aes eval` needs Blender 4.2 LTS (`--blender`). It runs code the model writes
+The bpy condition of `aes eval` needs Blender, 3.6 or 4.2 LTS (`--blender`). It runs code the model writes
 with your rights, so run it in a container or VM: Blender starts without this process's
 environment, API keys included, but can still read your files and reach the network. `--blender`
 also takes a wrapper script that starts Blender inside a sandbox such as `bwrap`.
-`eval/blendergym/fetch.sh` fetches the BlenderGym subset into `eval/blendergym/data/tasks.json`.
+`eval/blendergym/fetch.sh` fetches BlenderGym into `eval/blendergym/data/tasks.json`.
 
 ### BlenderGym
 
-`aes eval` ran the BlenderGym subset on 2026-12-23 with Blender 4.2.23 and Claude Code (Opus 5.6)
-sitting in for the model: a local `openai-compatible` endpoint passed it each request and returned
-what it wrote. This tests the pipeline. It is not evidence for or against H1:
+[BlenderGym](https://blendergym.github.io) (CVPR 2025) asks a model to change a Blender scene until it
+looks like a goal picture. `fetch.sh` makes a task file of all five of its categories, `aes eval
+--renders` renders the answers in its own cameras, and `score.py` computes its two picture scores:
 
-- Each task was answered once, and the answer written in both languages, so the conditions could
-  not differ by more than the import does. They agree to every digit shown.
-- The answers came from measuring the reference image with scripts, which a model behind an API
-  cannot do. The four takes of a task replay one conversation, and tokens were not counted.
+```sh
+aes eval eval/blendergym/data/tasks.json --blender <Blender 3.6> --renders out/ --provider openai --model <model>
+uv run eval/blendergym/score.py out/
+```
 
-| Task | Distance from the goal | Start scene | aesthetic++ | bpy |
-|---|---|---|---|---|
-| placement1 | the ball, cm | 139 | 2.4 | 2.4 |
-| placement2 | | 167 | 2.4 | 2.4 |
-| placement3 | | 78 | 2.4 | 2.4 |
-| placement4 | | 131 | 14.6 | 14.6 |
-| placement5 | | 87 | 16.8 | 16.8 |
-| lighting6 | exposure, stops, mean of 5 lights | 0.51 | 1.12 | 1.12 |
-| lighting7 | | 0.46 | 0.53 | 0.53 |
-| lighting8 | | 1.09 | 0.52 | 0.52 |
-| lighting9 | | 0.44 | 0.13 | 0.13 |
-| lighting10 | | 1.28 | 1.58 | 1.58 |
+**On ten tasks, aesthetic++ came out behind plain `bpy`.** The run of 2026-12-25 took commit 64c9ffe and
+two tasks a category, drawn by a fixed seed from those not used in development. Both conditions had the
+same model and the same 16 turns. Lower is better, and 0 is the goal's own picture:
 
-What it showed:
+| Mean of two tasks | Start PL | aesthetic++ PL | `bpy` PL | Start N-CLIP | aesthetic++ N-CLIP | `bpy` N-CLIP |
+|---|---|---|---|---|---|---|
+| Blend shape | 0.00795 | 0.00007 | 0.00013 | 0.01207 | 0.00070 | 0.00050 |
+| Placement | 0.00206 | 0.00079 | 0.00017 | 0.01849 | 0.00820 | 0.00198 |
+| Geometry | 0.10986 | 0.01384 | 0.01091 | 0.06980 | 0.03048 | 0.02102 |
+| Lighting | 0.02508 | 0.00099 | 0.00100 | 0.03841 | 0.00202 | 0.00265 |
+| Material | 0.04808 | 0.02966 | 0.00067 | 0.06327 | 0.02346 | 0.01000 |
 
-- Placement works. In placement4 and placement5 the ball is under the table and ends 15 and 17 cm
-  off, all of it along the view: the goals hold the ball 5 cm above the floor, and the answers put
-  it on the floor, which looks the same from the camera.
-- Lighting does not: three of five tasks ended further from the goal than they began. Draft views
-  are lit from the camera, not by the scene's lights, so the loop shows the writer nothing of what
-  it changed. The goals' pink lights also have no equal here, where a light has only a color
-  temperature, and the distance leaves color out.
-- No take was clean. The scenes come with 12 to 18 errors, nearly all parts that intersect
-  (`PHY001`), and the brief forbids fixing them, so every take spends all its turns.
-- placement6 to 10 (60 KiB as programs) and lighting1 to 5 (245 KiB) were skipped.
+- Ten tasks of 280, run once, are too few to rank anything, or to set beside the published leaderboard.
+- The model was Claude Opus 5.6 through Claude Code without tools, not the bare API.
+- The Chamfer distance, BlenderGym's third score, is not computed.
+- The run met a bug: each time a scene was rendered again, an object or light the program moves was moved
+  once more from where it last stood. It spoiled the placement pictures, and may have touched the
+  lighting ones. It is fixed since, on scenes of this project's own; the scores above are from before.
+- Geometry and material tasks change a few numbers in a node program. `bpy` starts from that program;
+  aesthetic++ starts from its result and has to rebuild it.
+
+This project does not tune for the benchmark: no part of the loop computes its scores or sees a goal
+scene, and nothing is special to its tasks. Its files were opened during development, though. The
+settings of all 38 scene files and the pictures of 29 start scenes were read to find what the importer
+lacked (Blender 3.6, Filmic, a backdrop, the choice of UV map, relief strength), and three slow or
+overlong steps of the loop were found on its rooms. The goals were compared with the answers of a trial
+run on 2026-12-23 (ten placement and lighting tasks) and of the run above, which is how missing light
+colors and the bug above came up; they were not used otherwise. So a score of this project on BlenderGym
+is not one on unseen data.
 
 ## Documentation
 

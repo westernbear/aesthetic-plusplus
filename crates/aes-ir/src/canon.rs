@@ -18,6 +18,7 @@ crate::codes! {
     NOT_A_SCENE = "IR006" Error "Value does not match the IR" "Build values with prelude functions, not by hand.";
     UNCARVED_CUTTER = "IR007" Error "A void cutter without a Carve placement" "Make cavities with ae.geo.carve_void(host, cutter, face).";
     STRAY_CARVE = "IR008" Error "A Carve placement on a node that is not a void cutter" "Only ae.geo.carve_void places with Carve; use place_on or at.";
+    UNKNOWN_EDIT = "IR009" Error "A change to something the edited scene does not have" "Name what the scene has; ae.edit's `nodes` adds new ones.";
 }
 
 const HASH_CONTEXT: &str = "aesthetic++ 2026-12 ir hash v1";

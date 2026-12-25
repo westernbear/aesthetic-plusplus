@@ -1,7 +1,7 @@
 //! Neutral description of every IR type, produced by `#[dsl]`.
 //! `aes_dsl::native` turns it into the classes of `aesthetic._ir`; nothing here knows the language.
 
-use crate::Scene;
+use crate::{Edits, Scene};
 use std::collections::BTreeMap;
 
 /// Implemented by `#[dsl]`.
@@ -51,10 +51,10 @@ pub enum Ty {
     Array(&'static Ty, usize),
 }
 
-/// The language: every type reachable from [`Scene`], sorted by name.
+/// The language: every type reachable from [`Scene`] and [`Edits`], sorted by name.
 pub fn types() -> Vec<&'static TypeDef> {
     let mut found = BTreeMap::new();
-    let mut todo = vec![Scene::def()];
+    let mut todo = vec![Scene::def(), Edits::def()];
     while let Some(t) = todo.pop() {
         if let Some(seen) = found.insert(t.name, t) {
             assert!(std::ptr::eq(seen, t), "two IR types are named `{}`", t.name);

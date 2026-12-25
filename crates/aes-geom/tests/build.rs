@@ -1,6 +1,6 @@
 use aes_assets::{Asset, Kind, License, Registry, TriMesh, write_glb};
 use aes_ir::{Diagnostic, Face, Material, Node, NodeId};
-use aesthetic_plusplus_geom::{Collider, Shape, build, seat};
+use aesthetic_plusplus_geom::{Collider, Foot, Shape, build, seat};
 
 /// The top-level nodes of a program whose builders are `builders`.
 fn nodes(builders: &str, nodes: &str) -> Vec<Node> {
@@ -193,10 +193,11 @@ fn a_seated_shape_rests_on_the_surface_below_its_offset() {
         "p, b",
     );
     let (p, b) = (shape(&ns[0]).0.unwrap(), shape(&ns[1]).0.unwrap());
-    let t = seat(&b, &p, Face::Top, [0.05, 0.0], 0.0, 0.0, false).unwrap();
+    let up = [0.0, 1.0, 0.0];
+    let t = seat(&Foot::of(&b, up), &p, Face::Top, [0.05, 0.0], 0.0, 0.0, false).unwrap();
     // The pedestal's top is flat at y = 6 cm away from its fillets; the ball's center is 3 cm above.
     assert!(close(t.translation, [0.05, 0.09, 0.0], 1e-6), "{:?}", t.translation);
-    assert!(seat(&b, &p, Face::Top, [1.0, 0.0], 0.0, 0.0, false).is_none());
+    assert!(seat(&Foot::of(&b, up), &p, Face::Top, [1.0, 0.0], 0.0, 0.0, false).is_none());
 }
 
 #[test]

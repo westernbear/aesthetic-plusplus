@@ -2,7 +2,7 @@ mod mock;
 
 use aes_ir::{Channel, ImageKey, Mapping, Material, Rgb, Scene, TexParam, Texture};
 use aesthetic_plusplus_assets::{
-    Asset, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb,
+    Asset, BlendShape, ImageTo3d, Kind, License, Meshy, Registry, TRIPO_MODEL, TriMesh, Tripo, write_glb, write_morphs,
 };
 use std::path::PathBuf;
 
@@ -365,4 +365,17 @@ fn processes_can_fill_one_registry_at_once() {
     let reg = Registry::open(&root).unwrap();
     assert_eq!(reg.entries.len(), 16);
     assert!((0..16).all(|n| reg.image(&format!("i{n}")).is_ok()));
+}
+
+#[test]
+fn a_glb_brings_its_blend_shapes_and_their_weights() {
+    let mut mesh = TriMesh::default();
+    tri(&mut mesh, 0.0, 0.0);
+    let shape = |name: &str, weight, by| BlendShape { name: name.into(), weight, by: vec![by; mesh.positions.len()] };
+    let morphs = [shape("Smile", 0.25, [0.0, 1.0, 0.0]), shape("blink", 0.0, [0.5, 0.0, 0.0])];
+    let mut reg = Registry::open(&temp("morphs")).unwrap();
+    reg.ingest("face", &write_morphs(&mesh, &morphs), mesh_asset(&[])).unwrap();
+    let back = reg.mesh("face").unwrap();
+    assert_eq!(back.mesh.positions, mesh.positions, "at rest: the weights are the scene's to use");
+    assert_eq!(back.morphs, morphs);
 }

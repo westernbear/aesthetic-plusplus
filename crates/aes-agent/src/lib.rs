@@ -1,8 +1,10 @@
 //! The directing loop and the H1 evaluation.
 //! - The LLM writes a program, a backend runs it, and its errors, warnings and draft views
 //!   come back.
-//! - `CANDIDATES` programs double as the takes. Each gets `REPAIRS` repair turns, then is
-//!   written again.
+//! - The finished shot comes back too, lit as the scene lights it: what a clean program still
+//!   gets wrong, its writer sees there.
+//! - `CANDIDATES` programs double as the takes. Each gets `REPAIRS` repair turns; one that still
+//!   has errors is written again.
 //! - Edits are search/replace blocks. The guard rejects edits that reach outside their
 //!   declared scope or into a locked node.
 
@@ -10,12 +12,15 @@ use aes_assets::Registry;
 use aes_check::Predicate;
 use aes_ir::{Diagnostic, Scene, Severity};
 use aes_render::{Gpu, View};
-use std::collections::BTreeSet;
+use aes_scene::Resolved;
+use std::collections::{BTreeMap, BTreeSet};
 
+mod blend;
 mod bpy;
 mod llm;
 
-pub use bpy::{BPY_LOSSES, BlenderBpy, import_gltf};
+pub use blend::{Blend, patch};
+pub use bpy::{BPY_LOSSES, BlenderBpy, Source, Sources, import_gltf};
 pub use llm::{
     Anthropic, Endpoint, Gemini, LlmClient, Message, OpenAiCompatible, OpenAiResponses, Part, Provider, Reply, Role,
 };
@@ -48,9 +53,14 @@ pub struct Attempt {
     pub diagnostics: Vec<Diagnostic>,
     /// Draft views as PNG.
     pub views: Vec<(View, Vec<u8>)>,
+    /// The finished shot as PNG, lights, shadows and materials included.
+    pub photo: Option<Vec<u8>>,
     /// The IR, when the program produced one.
     pub scene: Option<Scene>,
 }
+
+/// Pictures as PNGs, each with its camera's name.
+pub type Photos = Result<Vec<(String, Vec<u8>)>, String>;
 
 /// What the LLM writes programs in. Both H1 conditions run through the same loop, and their
 /// scenes through the same `Engine::attempt`.
@@ -62,39 +72,91 @@ pub trait SceneBackend {
     /// Words the diagnostics on the last `scene` in the program's own language: names,
     /// lines and hints.
     fn explain(&self, program: &str, diags: &mut [Diagnostic]);
+    /// Pictures of `scene`, which `program` made, taken where it really lives: from its camera,
+    /// or from each of `cameras` that is there. PNGs, each with its camera's name. None leaves
+    /// them to the path tracer.
+    fn photos(&mut self, _program: &str, _scene: &Resolved, _cameras: Option<&[&str]>, _shot: &Shot) -> Option<Photos> {
+        None
+    }
+}
+
+/// How to take a picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shot {
+    pub size: [u32; 2],
+    /// Paths a pixel.
+    pub samples: u32,
+    /// Denoised, and quicker to take again after a small change.
+    pub quick: bool,
+}
+
+impl Shot {
+    /// The same for a picture of `output`'s shape, as large as fits in this one's size.
+    fn within(&self, output: [u32; 2]) -> Shot {
+        let fit = (0..2).map(|k| f64::from(self.size[k]) / f64::from(output[k])).fold(f64::MAX, f64::min);
+        Shot { size: output.map(|side| (f64::from(side) * fit).round().max(1.0) as u32), ..*self }
+    }
 }
 
 /// Resolves, checks and drafts the scenes of both backends.
 pub struct Engine {
     pub gpu: Gpu,
     pub assets: Registry,
+    /// How each attempt's finished shot is taken; its size bounds the picture's.
+    pub photo: Shot,
 }
 
 impl Engine {
-    /// Runs `program` through `backend`, then resolves, checks and drafts its scene;
+    /// Runs `program` through `backend`, then resolves, checks, drafts and shoots its scene;
     /// `backend.explain` words the diagnostics.
     pub fn attempt(&mut self, backend: &mut dyn SceneBackend, program: &str, predicates: &[Predicate]) -> Attempt {
         let mut diagnostics = vec![];
         let scene = backend.scene(program, &mut self.assets, &mut diagnostics);
-        let mut views = vec![];
-        if let Some(resolved) = scene.as_ref().and_then(|s| aes_scene::resolve(s, &self.assets, &mut diagnostics)) {
+        let (mut views, mut photo) = (vec![], None);
+        if let Some(mut resolved) = scene.as_ref().and_then(|s| aes_scene::resolve(s, &self.assets, &mut diagnostics)) {
             diagnostics.extend(aes_check::check(&self.gpu, &resolved, &self.assets, predicates));
             // A font that fails to read after `resolve` found it leaves the take without views;
             // its diagnostics still stand.
             if let Ok(drafts) = aes_render::drafts(&self.gpu, &resolved, &self.assets) {
                 views = drafts.iter().map(|(view, image)| (*view, aes_render::png(image))).collect();
             }
+            // Likewise for a shot that cannot be taken.
+            let shot = self.photo.within(resolved.scene.output.resolution);
+            photo = match backend.photos(program, &resolved, None, &shot) {
+                Some(taken) => taken.ok().and_then(|mut made| made.pop()).map(|(_, png)| png),
+                None => {
+                    resolved.scene.output.resolution = shot.size;
+                    let traced = aes_render::photo(&self.gpu, &resolved, &self.assets, shot.samples);
+                    traced.ok().map(|image| aes_render::png(&image))
+                }
+            };
         }
         backend.explain(program, &mut diagnostics);
-        Attempt { diagnostics, views, scene }
+        Attempt { diagnostics, views, photo, scene }
     }
 }
 
 /// The aesthetic DSL.
-pub struct DslEngine;
+#[derive(Default)]
+pub struct DslEngine {
+    /// The scenes a program may edit (`ae.edit`), by name.
+    pub bases: BTreeMap<String, Scene>,
+}
 
-/// The most prelude functions `DslEngine::language` shows.
-const SYMBOLS: usize = 40;
+impl DslEngine {
+    /// What a scene to edit is called in the programs that do.
+    const START: &str = "start";
+
+    /// For changing `scene`, with the program to start from: all of the scene, or where that
+    /// leaves a writer no room, `ae.edit` of it.
+    pub fn editing(scene: Scene) -> (Self, String) {
+        let whole = aes_dsl::emit::emit(&scene);
+        let program =
+            if whole.len() <= aes_dsl::MAX_SOURCE / 2 { whole } else { aes_dsl::emit::outline(Self::START, &scene) };
+        (Self { bases: BTreeMap::from([(Self::START.to_owned(), scene)]) }, program)
+    }
+}
+
 /// What every program needs, by path: shown first, whatever the brief says.
 const CORE: &[&str] = &[
     "scene.scene",
@@ -109,7 +171,8 @@ const CORE: &[&str] = &[
     "units.s",
 ];
 /// Module order for the functions the brief does not name.
-const MODULES: &[&str] = &["geo", "motion", "mat", "light", "layout", "presets", "cam", "color", "text", "units"];
+const MODULES: &[&str] =
+    &["geo", "mat", "tex", "light", "layout", "presets", "cam", "edit", "motion", "color", "text", "units"];
 /// How a program starts: the `aesthetic` package's docstring.
 const PRELUDE_INTRO: &str = "import aesthetic as ae\nfrom aesthetic.units import cm, deg, s\n\nBind the result of `ae.scene(...)` to the module-level name `scene`. Units are calls: cm(30), deg(25), s(1.2).";
 
@@ -175,9 +238,61 @@ fn prelude_symbols() -> Vec<Symbol> {
     out
 }
 
+const CLASSES_INTRO: &str = "The values those functions return; `x.replace(field=...)` is `x` with other fields. \
+Lengths are meters and angles radians in `Length(0.3)` and `Angle(1.57)`; an `Rgb` is linear ACEScg. A program may \
+also build them itself, by keyword, after `from aesthetic._ir import ...`; a field with a default may be left out.";
+
+/// Every IR type a program can hold, one a line.
+fn classes() -> String {
+    use aes_ir::schema::{Field, Shape, Ty, types};
+    fn ty(t: &Ty) -> String {
+        match t {
+            Ty::Float => "float".into(),
+            Ty::Int => "int".into(),
+            Ty::Bool => "bool".into(),
+            Ty::Str => "str".into(),
+            Ty::Named(def) => match &def().shape {
+                Shape::Newtype(Ty::Str) => "str".into(),
+                _ => def().name.into(),
+            },
+            Ty::Option(t) => format!("{} | None", ty(t)),
+            Ty::List(t) => format!("[{}]", ty(t)),
+            Ty::Array(t, n) => format!("({})", vec![ty(t); *n].join(", ")),
+        }
+    }
+    let call = |name: &str, fields: &[Field]| {
+        let field = |f: &Field| match &f.ty {
+            Ty::Option(t) => format!("{}: {} = None", f.name, ty(t)),
+            Ty::List(_) => format!("{}: {} = ()", f.name, ty(&f.ty)),
+            t => format!("{}: {}", f.name, ty(t)),
+        };
+        format!("{name}({})", fields.iter().map(field).collect::<Vec<_>>().join(", "))
+    };
+    let mut out = String::new();
+    for t in types() {
+        let line = match &t.shape {
+            Shape::Newtype(Ty::Str) => continue,
+            Shape::Newtype(inner) => format!("{}({})", t.name, ty(inner)),
+            Shape::Record(fields) => call(t.name, fields),
+            Shape::Choice(variants) => {
+                let tags: Vec<String> = variants.iter().map(|v| format!("\"{}\"", v.tag)).collect();
+                format!("{} = {}", t.name, tags.join(" | "))
+            }
+            Shape::Union { variants, .. } => {
+                let made: Vec<String> = variants.iter().map(|v| call(v.name, v.fields)).collect();
+                format!("{} = {}", t.name, made.join(" | "))
+            }
+        };
+        out += "\n";
+        out += &line;
+    }
+    out
+}
+
 impl SceneBackend for DslEngine {
-    /// The import lines, then the signatures of at most `SYMBOLS` prelude functions: `CORE`,
-    /// then those whose names the brief's words name, then the rest by module (`MODULES`).
+    /// The import lines, then every prelude function's signature: `CORE`, then those whose names
+    /// the brief's words name, then the rest by module (`MODULES`). Last the IR's own classes,
+    /// which `emit` writes programs in and `replace` takes the fields of.
     fn language(&self, brief: &Brief) -> String {
         let words: Vec<String> =
             brief.text.to_lowercase().split(|c: char| !c.is_alphanumeric()).map(str::to_owned).collect();
@@ -194,14 +309,20 @@ impl SceneBackend for DslEngine {
             (core.unwrap_or(CORE.len()), !named(&s.name), module)
         });
         let mut out = String::from(PRELUDE_INTRO.trim());
-        for s in symbols.iter().take(SYMBOLS) {
+        for name in self.bases.keys() {
+            out += &format!(
+                " Here `scene = ae.edit(\"{name}\", ...)` is also a whole program: the scene the user starts from, \
+                 with changes to what it names."
+            );
+        }
+        for s in &symbols {
             out += &format!("\n\n{}", s.text);
         }
-        out
+        out + "\n\n" + CLASSES_INTRO + &classes()
     }
 
     fn scene(&mut self, program: &str, _: &mut Registry, out: &mut Vec<Diagnostic>) -> Option<Scene> {
-        aes_dsl::compile(program).map_err(|found| out.extend(found)).ok()
+        aes_dsl::compile_on(program, &self.bases).map_err(|found| out.extend(found)).ok()
     }
 
     fn explain(&self, program: &str, diags: &mut [Diagnostic]) {
@@ -241,12 +362,13 @@ pub struct Take {
 /// - Each program may spend an equal share of what the budget still holds when it starts.
 /// - A reply is search/replace blocks against the current program, else its first fenced
 ///   code block, else all of it, as the whole program.
-/// - A program is done once clean. After `REPAIRS` repairs it is done if it has no errors,
-///   and is otherwise written again in a fresh conversation. Its take is its best attempt.
+/// - A program is done when its writer says so (`DONE`) or after `REPAIRS` repairs. One that
+///   still has errors then is written again in a fresh conversation. Its take is its best
+///   attempt, the last of equals.
 /// - Takes without errors come first; the judge orders each group. The judge's turns are not
 ///   charged to the budget.
 /// - With a start program, the brief comes with it and its run, and every program, rewrites
-///   included, begins as it.
+///   included, begins as it. What was found in the start is not found again in a take.
 pub fn direct(
     llm: &dyn LlmClient,
     judge: &dyn LlmClient,
@@ -258,10 +380,14 @@ pub fn direct(
     let system = format!("{WRITER}\n\n{}", backend.language(brief));
     let mut opening = vec![Part::Text(brief.text.clone())];
     opening.extend(brief.reference.iter().map(|png| Part::Png(png.clone())));
-    if let Some(start) = &brief.start {
-        let run = engine.attempt(backend, start, &brief.predicates);
-        opening.push(Part::Text(format!("Edit this program; its run follows.\n```python\n{start}```")));
-        opening.extend(feedback(&run));
+    let run = brief.start.as_ref().map(|start| engine.attempt(backend, start, &brief.predicates));
+    let mut known = BTreeSet::new();
+    if let (Some(start), Some(run)) = (&brief.start, &run) {
+        opening.push(Part::Text(format!(
+            "Edit this program; its run follows. Later runs leave out what is found in this one.\n```python\n{start}```"
+        )));
+        opening.extend(feedback(run));
+        known.extend(run.diagnostics.iter().map(gist));
     }
     let begin = brief.start.clone().unwrap_or_default();
     let mut takes = vec![];
@@ -280,18 +406,27 @@ pub fn direct(
                 turns += 1;
                 let Ok(reply) = llm.send(&system, &messages) else { break 'program };
                 tokens += reply.input_tokens + reply.output_tokens;
+                if reply.text.trim().trim_end_matches('.') == "DONE" {
+                    // The start as it was, when it is what the brief asks for.
+                    let start = brief.start.clone().zip(run.clone());
+                    best = best
+                        .or(start.map(|(program, run)| (counts(&[]), program, Attempt { diagnostics: vec![], ..run })));
+                    break 'program;
+                }
                 // Edits that do not apply leave the program as it was, not run again.
                 let (attempt, ran) = match revise(&program, &reply.text) {
                     Ok(revised) => {
                         program = revised;
-                        (engine.attempt(backend, &program, &brief.predicates), true)
+                        let mut attempt = engine.attempt(backend, &program, &brief.predicates);
+                        attempt.diagnostics.retain(|d| !known.contains(&gist(d)));
+                        (attempt, true)
                     }
-                    Err(diagnostics) => (Attempt { diagnostics, views: vec![], scene: None }, false),
+                    Err(diagnostics) => (Attempt { diagnostics, views: vec![], photo: None, scene: None }, false),
                 };
                 let counts = counts(&attempt.diagnostics);
                 messages.push(Message { role: Role::Assistant, parts: vec![Part::Text(reply.text)] });
                 messages.push(Message { role: Role::User, parts: feedback(&attempt) });
-                let done = counts.errors == 0 && (counts.warnings == 0 || repair == REPAIRS);
+                let done = counts.errors == 0 && repair == REPAIRS;
                 if ran && best.as_ref().is_none_or(|(b, ..)| counts <= *b) {
                     best = Some((counts, program.clone(), attempt));
                 }
@@ -310,21 +445,23 @@ pub fn direct(
 }
 
 /// How the writer answers; `SceneBackend::language` follows it in the system prompt.
-const WRITER: &str = "You direct product shots by writing programs. The user gives a brief; reply with \
-the whole program in one fenced code block. Each run comes back with its errors and warnings as JSON \
-and its draft views: the camera, then front, side and top. Fix them with search/replace blocks, each \
-search text copied exactly from the current program and unique in it:
+const WRITER: &str = "You make 3D scenes and their shots by writing programs. The user gives a brief, perhaps \
+with a picture the shot should look like; reply with the whole program in one fenced code block. Each run comes back \
+with its errors and warnings as JSON and its pictures: the finished shot, then flat draft views from the camera, the \
+front, the side and the top. Fix what was found, then compare the finished shot with the brief and its picture and \
+change what differs. Change a program with search/replace blocks, each search text copied exactly from the current \
+program and unique in it:
 <<<<<<< SEARCH
 lines from the program
 =======
 their replacement
 >>>>>>> REPLACE
-or reply with the whole program again in a fenced code block.";
+or reply with the whole program again in a fenced code block. When there is nothing left to change, reply DONE alone.";
 
 /// How the judge answers.
-const JUDGE: &str = "You judge takes of a product shot against its brief on meaning and taste only: \
-does the shot show what the brief asks for, and does it look good. Reply with the take numbers, best \
-first, separated by commas.";
+const JUDGE: &str = "You judge takes of a shot against its brief on meaning and taste only: does the shot show \
+what the brief asks for, does it look like the reference where there is one, and does it look good. Reply with the \
+take numbers, best first, separated by commas.";
 
 /// The program a reply makes of `program`: its search/replace blocks applied, else its first
 /// fenced code block, else the whole reply.
@@ -353,12 +490,34 @@ fn counts(diagnostics: &[Diagnostic]) -> Counts {
     Counts { errors: n(Severity::Error), warnings: n(Severity::Warning) }
 }
 
-/// What the writer sees of an attempt: its diagnostics, then its views.
+/// Findings the writer is told in full. A furnished room can come with hundreds that nobody
+/// asked to have fixed, and they would bury the brief.
+const TOLD: usize = 40;
+
+/// What the writer sees of an attempt: its diagnostics, errors first and past `TOLD` only how
+/// many there are of each code, then its views.
 fn feedback(attempt: &Attempt) -> Vec<Part> {
-    let found = serde_json::to_string(&attempt.diagnostics).expect("diagnostics serialize");
-    let mut parts = vec![Part::Text(if attempt.diagnostics.is_empty() { "No findings.".into() } else { found })];
-    parts.extend(attempt.views.iter().map(|(_, png)| Part::Png(png.clone())));
+    let mut found: Vec<&Diagnostic> = attempt.diagnostics.iter().collect();
+    found.sort_by_key(|d| d.severity != Severity::Error);
+    let rest = found.split_off(found.len().min(TOLD));
+    let mut text = serde_json::to_string(&found).expect("diagnostics serialize");
+    if found.is_empty() {
+        text = "No findings.".into();
+    }
+    if !rest.is_empty() {
+        let mut codes: BTreeMap<&str, usize> = BTreeMap::new();
+        rest.iter().for_each(|d| *codes.entry(&d.code).or_default() += 1);
+        let codes: Vec<String> = codes.iter().map(|(code, n)| format!("{n} {code}")).collect();
+        text += &format!("\nand {} more: {}", rest.len(), codes.join(", "));
+    }
+    let mut parts = vec![Part::Text(text)];
+    parts.extend(attempt.photo.iter().chain(attempt.views.iter().map(|(_, png)| png)).cloned().map(Part::Png));
     parts
+}
+
+/// What a finding says, whatever its line and measurements.
+fn gist(d: &Diagnostic) -> (String, Option<String>, String) {
+    (d.code.to_string(), d.at.clone(), d.message.chars().filter(|c| !c.is_ascii_digit()).collect())
 }
 
 /// Takes without errors first, each group in the judge's order; a take the judge leaves out
@@ -372,7 +531,8 @@ fn rank(judge: &dyn LlmClient, brief: &Brief, takes: Vec<Take>) -> Vec<Take> {
         }
         for (i, take) in takes.iter().enumerate() {
             parts.push(Part::Text(format!("Take {}:", i + 1)));
-            parts.extend(take.attempt.views.first().map(|(_, png)| Part::Png(png.clone())));
+            let shot = take.attempt.photo.as_ref().or(take.attempt.views.first().map(|(_, png)| png));
+            parts.extend(shot.cloned().map(Part::Png));
         }
         let reply = judge.send(JUDGE, &[Message { role: Role::User, parts }]).map(|r| r.text).unwrap_or_default();
         for n in reply.split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse::<usize>().ok()) {

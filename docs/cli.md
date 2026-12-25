@@ -5,7 +5,7 @@ registry, and gives back JSON and files. `aes <command> --help` lists every opti
 
 | Command | Prints or writes |
 |---|---|
-| `compile <program.py>` | The scene as IR JSON, or the diagnostics |
+| `compile <program.py>` | The scene as IR JSON, or the diagnostics. `--base NAME=ir.json` gives it a scene to change with `ae.edit("NAME", ...)` |
 | `validate <ir.json>` | Diagnostics about the file's structure; needs no assets |
 | `check <ir.json>` | Diagnostics about the resolved scene: assets, geometry, physics, composition, motion, text |
 | `inspect <ir.json or scene.json>` | Where everything is on each frame |
@@ -13,7 +13,7 @@ registry, and gives back JSON and files. `aes <command> --help` lists every opti
 | `asset ingest <key> <file> --license <terms>`, `asset list` | The asset registry |
 | `export <ir.json> --out <scene.glb>` | The rest pose as glTF |
 | `diff <a.json> <b.json>` | What differs between two scenes |
-| `agent`, `eval` | See the [README](../README.md) |
+| `agent`, `eval` | [Below](#directing-and-measuring); providers and keys are in the [README](../README.md) |
 
 The IR has no size limit; the 32 KiB limit is a DSL program's.
 
@@ -28,6 +28,7 @@ pose into a folder and takes none of the options below but `--out`.
 | `--time T` | One frame, by seconds |
 | `--frames A..B` | Frames A up to but not including B; all of them without any of these three |
 | `--size WxH` | In place of `output.resolution` |
+| `--view ID` | From the scene's view of that id in place of its camera |
 | `--out x.mp4` | H.264, by libx264 at `-crf 18`. `--nvenc` encodes on an NVIDIA GPU, or on the CPU with a notice where there is none |
 | `--out x.mov` | ProRes 4444 with alpha |
 | `--out x.png` | One frame, with alpha |
@@ -95,6 +96,26 @@ and `null` when any of the shape is behind the camera.
 [errors.md](errors.md) lists the diagnostic codes. The `CMP` codes judge a shot as a whole
 picture. `render` does not run them, and `check` on a cut-out made for another compositor may
 report them where nothing is wrong.
+
+## Directing and measuring
+
+`agent <brief.txt> --out <folder>` directs a brief. It shows the model the finished, path-traced
+shot after every program and goes on until the model says it is done or its turns for the take are spent.
+
+| Option | |
+|---|---|
+| `--reference shot.png` | A picture the shot should look like |
+| `--start scene.py`, `.json` or `.blend` | What the brief changes. Of a large scene the model sees an outline and writes only the changes |
+| `--blender <path>` | For a `.blend`: Blender, 3.6 or 4.2, imports it, renders every program's shot in Cycles and saves each take as `scene.blend`. The file's own scripts do not run |
+
+Each take's folder holds `program.py`, `scene.json`, `diagnostics.json`, `photo.png` and the draft views.
+A program that says `ae.edit("start", ...)` compiles with `--base start=<folder>/start.json`.
+
+`eval <tasks.json>` runs a task file under both conditions. `--only id,id` and `--condition dsl` or
+`bpy` take a part of it. `--renders <folder>` writes each best take's pictures at the scene's size
+with `--samples` a pixel, to `<condition>/<task>/<camera>.png`, one for each of the task's `cameras`.
+For BlenderGym's tasks `uv run eval/blendergym/score.py <folder>` then gives BlenderGym's own two
+picture scores.
 
 ## Keepframe scenes
 

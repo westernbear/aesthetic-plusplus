@@ -4,10 +4,16 @@
   "distance": 1.0,
   "elevation": 0.08726646259971647,
   "id": "cam",
+  "lens": null,
   "projection": {
    "height": 0.6,
    "kind": "orthographic"
   },
+  "roll": 0.03490658503988659,
+  "shift": [
+   0.1,
+   0.0
+  ],
   "target": "base"
  },
  "constraints": [
@@ -61,6 +67,11 @@
  "ir": 2,
  "look": {
   "environment": {
+   "backdrop": [
+    0.039329181925347054,
+    0.0501348027182858,
+    0.07600326103982273
+   ],
    "exposure": 0.0,
    "sky": {
     "color": [
@@ -80,7 +91,7 @@
    "grain": 0.015,
    "halation": 0.02,
    "saturation": 1.0,
-   "tonemap": "agx",
+   "tonemap": "filmic",
    "vignette": 0.105,
    "white_balance": 6500.0
   },
@@ -88,6 +99,7 @@
   "lights": [
    {
     "azimuth": -0.6981317007977318,
+    "color": null,
     "elevation": 0.5235987755982988,
     "exposure": 0.0,
     "id": "key_light",
@@ -100,10 +112,12 @@
       0.6
      ],
      "target": null
-    }
+    },
+    "position": null
    },
    {
     "azimuth": 0.8726646259971648,
+    "color": null,
     "elevation": 0.17453292519943295,
     "exposure": -1.75,
     "id": "fill_light",
@@ -116,10 +130,12 @@
       0.6
      ],
      "target": null
-    }
+    },
+    "position": null
    },
    {
     "azimuth": 2.792526803190927,
+    "color": null,
     "elevation": 0.4363323129985824,
     "exposure": -0.4,
     "id": "rim_light",
@@ -132,10 +148,12 @@
       1.2
      ],
      "target": null
-    }
+    },
+    "position": null
    },
    {
     "azimuth": 0.5235987755982988,
+    "color": null,
     "elevation": 0.8726646259971648,
     "exposure": 0.0,
     "id": "sun",
@@ -143,10 +161,16 @@
     "kind": {
      "angle": 0.008726646259971648,
      "kind": "sun"
-    }
+    },
+    "position": null
    },
    {
     "azimuth": -0.17453292519943295,
+    "color": [
+     0.7252973523627904,
+     0.3039242558963139,
+     0.5728097522864943
+    ],
     "elevation": 0.08726646259971647,
     "exposure": 0.0,
     "id": "logo_light",
@@ -159,7 +183,48 @@
       0.6
      ],
      "target": "a"
-    }
+    },
+    "position": null
+   },
+   {
+    "azimuth": 0.0,
+    "color": null,
+    "elevation": 1.5707963267948966,
+    "exposure": 0.0,
+    "id": "lamp",
+    "kelvin": 6500.0,
+    "kind": {
+     "distance": 1.2,
+     "kind": "point",
+     "radius": 0.05,
+     "target": null
+    },
+    "position": [
+     0.0,
+     2.0,
+     0.0
+    ]
+   },
+   {
+    "azimuth": 0.6981317007977318,
+    "color": [
+     0.40333856437077464,
+     0.584053453196374,
+     0.9410510480697881
+    ],
+    "elevation": 0.5235987755982988,
+    "exposure": 0.0,
+    "id": "beam",
+    "kelvin": 6500.0,
+    "kind": {
+     "blend": 0.15,
+     "cone": 0.5235987755982988,
+     "distance": 1.2,
+     "kind": "spot",
+     "radius": 0.05,
+     "target": null
+    },
+    "position": null
    }
   ],
   "motion": {
@@ -198,7 +263,7 @@
    "kind": "cue"
   },
   {
-   "bpm": 120,
+   "bpm": 120.0,
    "id": "grid",
    "kind": "beat",
    "offset": 0.1
@@ -469,7 +534,7 @@
      }
     ],
     "kind": "light_keys",
-    "target": "logo_light"
+    "target": "beam"
    },
    {
     "base_color": [
@@ -650,6 +715,7 @@
     "fuzz_weight": 0.0,
     "geometry_opacity": 1.0,
     "geometry_thin_walled": false,
+    "height_weight": null,
     "specular_color": [
      1.0,
      1.0,
@@ -708,8 +774,10 @@
      0.0
     ],
     "transmission_scatter_anisotropy": 0.0,
-    "transmission_weight": 0.0
+    "transmission_weight": 0.0,
+    "varying": []
    },
+   "modifiers": [],
    "placement": null,
    "voids": []
   },
@@ -738,6 +806,7 @@
          },
          "locked": false,
          "material": null,
+         "modifiers": [],
          "placement": null,
          "voids": []
         },
@@ -751,6 +820,7 @@
          },
          "locked": false,
          "material": null,
+         "modifiers": [],
          "placement": null,
          "voids": []
         }
@@ -758,6 +828,7 @@
       },
       "locked": false,
       "material": null,
+      "modifiers": [],
       "placement": null,
       "voids": []
      },
@@ -777,6 +848,7 @@
          },
          "locked": false,
          "material": null,
+         "modifiers": [],
          "placement": null,
          "voids": []
         },
@@ -790,6 +862,7 @@
          },
          "locked": false,
          "material": null,
+         "modifiers": [],
          "placement": null,
          "voids": []
         }
@@ -797,6 +870,7 @@
       },
       "locked": false,
       "material": null,
+      "modifiers": [],
       "placement": null,
       "voids": []
      }
@@ -837,6 +911,7 @@
     "fuzz_weight": 0.0,
     "geometry_opacity": 1.0,
     "geometry_thin_walled": false,
+    "height_weight": null,
     "specular_color": [
      1.0,
      1.0,
@@ -877,8 +952,10 @@
      0.0
     ],
     "transmission_scatter_anisotropy": 0.0,
-    "transmission_weight": 0.0
+    "transmission_weight": 0.0,
+    "varying": []
    },
+   "modifiers": [],
    "placement": {
     "kind": "place_on",
     "offset": null,
@@ -904,6 +981,7 @@
    },
    "locked": false,
    "material": null,
+   "modifiers": [],
    "placement": {
     "depth": 0.001,
     "into": {
@@ -927,6 +1005,7 @@
     "height": 0.12,
     "key": "serum_bottle",
     "kind": "asset",
+    "morphs": [],
     "parts": [],
     "solidify": true
    },
@@ -965,6 +1044,7 @@
     "fuzz_weight": 0.0,
     "geometry_opacity": 1.0,
     "geometry_thin_walled": true,
+    "height_weight": null,
     "specular_color": [
      1.0,
      1.0,
@@ -1005,8 +1085,10 @@
      0.0
     ],
     "transmission_scatter_anisotropy": 0.0,
-    "transmission_weight": 1.0
+    "transmission_weight": 1.0,
+    "varying": []
    },
+   "modifiers": [],
    "placement": null,
    "voids": [
     {
@@ -1023,6 +1105,7 @@
      },
      "locked": false,
      "material": null,
+     "modifiers": [],
      "placement": {
       "face": "top",
       "kind": "carve",
@@ -1082,6 +1165,7 @@
        "fuzz_weight": 0.0,
        "geometry_opacity": 1.0,
        "geometry_thin_walled": false,
+       "height_weight": null,
        "specular_color": [
         1.0,
         1.0,
@@ -1122,8 +1206,10 @@
         0.0
        ],
        "transmission_scatter_anisotropy": 0.0,
-       "transmission_weight": 0.0
+       "transmission_weight": 0.0,
+       "varying": []
       },
+      "modifiers": [],
       "placement": null,
       "voids": []
      },
@@ -1169,6 +1255,7 @@
        "fuzz_weight": 0.0,
        "geometry_opacity": 1.0,
        "geometry_thin_walled": false,
+       "height_weight": null,
        "specular_color": [
         1.0,
         1.0,
@@ -1209,8 +1296,10 @@
         0.0
        ],
        "transmission_scatter_anisotropy": 0.0,
-       "transmission_weight": 0.0
+       "transmission_weight": 0.0,
+       "varying": []
       },
+      "modifiers": [],
       "placement": null,
       "voids": []
      }
@@ -1252,6 +1341,7 @@
     "fuzz_weight": 0.0,
     "geometry_opacity": 1.0,
     "geometry_thin_walled": false,
+    "height_weight": null,
     "specular_color": [
      1.0,
      1.0,
@@ -1292,8 +1382,10 @@
      0.0
     ],
     "transmission_scatter_anisotropy": 0.0,
-    "transmission_weight": 0.0
+    "transmission_weight": 0.0,
+    "varying": []
    },
+   "modifiers": [],
    "placement": {
     "kind": "at",
     "position": [
@@ -1307,6 +1399,937 @@
      0.0
     ]
    },
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "cone",
+   "kind": {
+    "bottom": 0.03,
+    "height": 0.05,
+    "kind": "cone",
+    "top": 0.01
+   },
+   "locked": false,
+   "material": {
+    "base_color": [
+     0.5914486509780565,
+     0.4224199784267745,
+     0.2731005706631182
+    ],
+    "base_diffuse_roughness": 0.0,
+    "base_metalness": 0.0,
+    "base_weight": 1.0,
+    "coat_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "coat_darkening": 1.0,
+    "coat_ior": 1.6,
+    "coat_roughness": 0.0,
+    "coat_roughness_anisotropy": 0.0,
+    "coat_weight": 0.0,
+    "emission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "emission_luminance": 0.0,
+    "fuzz_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "fuzz_roughness": 0.5,
+    "fuzz_weight": 0.0,
+    "geometry_opacity": 1.0,
+    "geometry_thin_walled": false,
+    "height_weight": 0.6,
+    "specular_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "specular_ior": 1.5,
+    "specular_roughness": 0.5,
+    "specular_roughness_anisotropy": 0.0,
+    "specular_weight": 1.0,
+    "subsurface_color": [
+     0.5914486509780565,
+     0.4224199784267745,
+     0.2731005706631182
+    ],
+    "subsurface_radius": 0.004,
+    "subsurface_radius_scale": [
+     1.0,
+     0.5,
+     0.25
+    ],
+    "subsurface_scatter_anisotropy": 0.0,
+    "subsurface_weight": 1.0,
+    "textures": [],
+    "thin_film_ior": 1.4,
+    "thin_film_thickness": 5e-07,
+    "thin_film_weight": 0.0,
+    "transmission_color": [
+     1.0,
+     1.0,
+     1.0
+    ],
+    "transmission_depth": 0.0,
+    "transmission_dispersion_abbe_number": 20.0,
+    "transmission_dispersion_scale": 0.0,
+    "transmission_scatter": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "transmission_scatter_anisotropy": 0.0,
+    "transmission_weight": 0.0,
+    "varying": [
+     {
+      "field": {
+       "ease": "linear",
+       "kind": "ramp",
+       "of": {
+        "a": {
+         "at": {
+          "at": null,
+          "by": [
+           1.0,
+           0.0,
+           0.0
+          ],
+          "kind": "moved",
+          "scale": [
+           1.0,
+           2.0,
+           1.0
+          ],
+          "turn": [
+           0.0,
+           0.5235987755982988,
+           0.0
+          ]
+         },
+         "color": false,
+         "detail": 4.0,
+         "distortion": 0.0,
+         "kind": "noise",
+         "lacunarity": 2.0,
+         "roughness": 0.5,
+         "scale": 8.0,
+         "w": 0.0
+        },
+        "amount": {
+         "kind": "constant",
+         "value": 0.5
+        },
+        "b": {
+         "at": {
+          "kind": "coord",
+          "space": "box"
+         },
+         "feature": "f2",
+         "kind": "cells",
+         "randomness": 1.0,
+         "scale": 6.0,
+         "w": 0.0
+        },
+        "kind": "blend",
+        "mode": "overlay"
+       },
+       "stops": [
+        {
+         "at": 0.3,
+         "color": [
+          0.009481192270593066,
+          0.013996983774915135,
+          0.02739838248084749
+         ]
+        },
+        {
+         "at": 0.7,
+         "color": [
+          0.6526284080459286,
+          0.5400757735139825,
+          0.3788912340093457
+         ]
+        }
+       ]
+      },
+      "param": "base_color"
+     },
+     {
+      "field": {
+       "a": {
+        "a": {
+         "kind": "constant",
+         "value": 0.2
+        },
+        "at": null,
+        "b": {
+         "kind": "constant",
+         "value": 0.1
+        },
+        "kind": "checker",
+        "scale": 10.0
+       },
+       "b": {
+        "a": {
+         "blend": 0.3,
+         "kind": "rim"
+        },
+        "b": {
+         "a": {
+          "ease": "linear",
+          "kind": "ramp",
+          "of": {
+           "a": {
+            "at": {
+             "at": null,
+             "by": [
+              1.0,
+              0.0,
+              0.0
+             ],
+             "kind": "moved",
+             "scale": [
+              1.0,
+              2.0,
+              1.0
+             ],
+             "turn": [
+              0.0,
+              0.5235987755982988,
+              0.0
+             ]
+            },
+            "color": false,
+            "detail": 4.0,
+            "distortion": 0.0,
+            "kind": "noise",
+            "lacunarity": 2.0,
+            "roughness": 0.5,
+            "scale": 8.0,
+            "w": 0.0
+           },
+           "amount": {
+            "kind": "constant",
+            "value": 0.5
+           },
+           "b": {
+            "at": {
+             "kind": "coord",
+             "space": "box"
+            },
+            "feature": "f2",
+            "kind": "cells",
+            "randomness": 1.0,
+            "scale": 6.0,
+            "w": 0.0
+           },
+           "kind": "blend",
+           "mode": "overlay"
+          },
+          "stops": [
+           {
+            "at": 0.3,
+            "color": [
+             0.009481192270593066,
+             0.013996983774915135,
+             0.02739838248084749
+            ]
+           },
+           {
+            "at": 0.7,
+            "color": [
+             0.6526284080459286,
+             0.5400757735139825,
+             0.3788912340093457
+            ]
+           }
+          ]
+         },
+         "b": {
+          "kind": "constant",
+          "value": 0.0
+         },
+         "kind": "math",
+         "op": "luminance"
+        },
+        "kind": "math",
+        "op": "multiply"
+       },
+       "kind": "math",
+       "op": "add"
+      },
+      "param": "specular_roughness"
+     },
+     {
+      "field": {
+       "ease": "linear",
+       "kind": "ramp",
+       "of": {
+        "at": null,
+        "detail": 2.0,
+        "detail_roughness": 0.5,
+        "detail_scale": 1.0,
+        "distortion": 3.0,
+        "kind": "wave",
+        "phase": 0.0,
+        "profile": "sine",
+        "scale": 5.0,
+        "shape": "rings_y"
+       },
+       "stops": [
+        {
+         "at": 0.0,
+         "color": [
+          0.0,
+          0.0,
+          0.0
+         ]
+        },
+        {
+         "at": 1.0,
+         "color": [
+          0.001,
+          0.001,
+          0.001
+         ]
+        }
+       ]
+      },
+      "param": "height"
+     }
+    ]
+   },
+   "modifiers": [
+    {
+     "kind": "shell",
+     "open": "top",
+     "thickness": 0.002
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "ico",
+   "kind": {
+    "kind": "icosphere",
+    "radius": 0.02,
+    "subdivisions": 1
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [
+    {
+     "depth": {
+      "at": null,
+      "color": false,
+      "detail": 2.0,
+      "distortion": 0.0,
+      "kind": "noise",
+      "lacunarity": 2.0,
+      "roughness": 0.5,
+      "scale": 20.0,
+      "w": 0.0
+     },
+     "kind": "extrude_faces",
+     "material": {
+      "base_color": [
+       0.21586050011389926,
+       0.2158605001138993,
+       0.21586050011389926
+      ],
+      "base_diffuse_roughness": 0.0,
+      "base_metalness": 0.0,
+      "base_weight": 1.0,
+      "coat_color": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "coat_darkening": 1.0,
+      "coat_ior": 1.6,
+      "coat_roughness": 0.0,
+      "coat_roughness_anisotropy": 0.0,
+      "coat_weight": 0.0,
+      "emission_color": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "emission_luminance": 0.0,
+      "fuzz_color": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "fuzz_roughness": 0.5,
+      "fuzz_weight": 0.0,
+      "geometry_opacity": 1.0,
+      "geometry_thin_walled": false,
+      "height_weight": null,
+      "specular_color": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "specular_ior": 1.5,
+      "specular_roughness": 0.3,
+      "specular_roughness_anisotropy": 0.0,
+      "specular_weight": 1.0,
+      "subsurface_color": [
+       0.8,
+       0.8,
+       0.8
+      ],
+      "subsurface_radius": 1.0,
+      "subsurface_radius_scale": [
+       1.0,
+       0.5,
+       0.25
+      ],
+      "subsurface_scatter_anisotropy": 0.0,
+      "subsurface_weight": 0.0,
+      "textures": [],
+      "thin_film_ior": 1.4,
+      "thin_film_thickness": 5e-07,
+      "thin_film_weight": 0.0,
+      "transmission_color": [
+       1.0,
+       1.0,
+       1.0
+      ],
+      "transmission_depth": 0.0,
+      "transmission_dispersion_abbe_number": 20.0,
+      "transmission_dispersion_scale": 0.0,
+      "transmission_scatter": [
+       0.0,
+       0.0,
+       0.0
+      ],
+      "transmission_scatter_anisotropy": 0.0,
+      "transmission_weight": 0.0,
+      "varying": [
+       {
+        "field": {
+         "a": {
+          "color": [
+           0.26764614779666995,
+           0.08163199077475793,
+           0.0434159043251436
+          ],
+          "kind": "tint"
+         },
+         "at": null,
+         "b": {
+          "hue": 0.52,
+          "kind": "hue",
+          "of": {
+           "color": [
+            0.26764614779666995,
+            0.08163199077475793,
+            0.0434159043251436
+           ],
+           "kind": "tint"
+          },
+          "saturation": 1.0,
+          "value": 1.0
+         },
+         "height": 0.25,
+         "kind": "brick",
+         "mortar": {
+          "kind": "constant",
+          "value": 0.7
+         },
+         "mortar_size": 0.02,
+         "offset": 0.5,
+         "scale": 4.0,
+         "width": 0.5
+        },
+        "param": "base_color"
+       }
+      ]
+     },
+     "scale": 0.5
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "vase",
+   "kind": {
+    "kind": "lathe",
+    "profile": [
+     [
+      0.0,
+      0.0
+     ],
+     [
+      0.02,
+      0.0
+     ],
+     [
+      0.01,
+      0.04
+     ],
+     [
+      0.0,
+      0.04
+     ]
+    ],
+    "sweep": 6.283185307179586
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [
+    {
+     "kind": "subdivide",
+     "levels": 1,
+     "smooth": true
+    },
+    {
+     "by": {
+      "kind": "join",
+      "x": {
+       "channel": "r",
+       "kind": "part",
+       "of": {
+        "at": null,
+        "color": true,
+        "detail": 2.0,
+        "distortion": 0.0,
+        "kind": "noise",
+        "lacunarity": 2.0,
+        "roughness": 0.5,
+        "scale": 3.0,
+        "w": 0.0
+       }
+      },
+      "y": {
+       "kind": "constant",
+       "value": 0.0
+      },
+      "z": {
+       "at": null,
+       "kind": "gradient",
+       "shape": "spherical"
+      }
+     },
+     "kind": "displace",
+     "vector": true
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "plate",
+   "kind": {
+    "depth": 0.01,
+    "fillet": 0.0,
+    "kind": "extrude",
+    "outlines": [
+     [
+      [
+       -0.01,
+       -0.01
+      ],
+      [
+       0.01,
+       -0.01
+      ],
+      [
+       0.01,
+       0.01
+      ],
+      [
+       -0.01,
+       0.01
+      ]
+     ],
+     [
+      [
+       -0.002,
+       -0.002
+      ],
+      [
+       0.002,
+       -0.002
+      ],
+      [
+       0.0,
+       0.003
+      ]
+     ]
+    ],
+    "taper": 0.8,
+    "twist": 0.3490658503988659
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "handle",
+   "kind": {
+    "closed": false,
+    "kind": "sweep",
+    "path": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.01,
+      0.02,
+      0.0
+     ],
+     [
+      0.0,
+      0.04,
+      0.0
+     ]
+    ],
+    "radius": 0.003,
+    "scales": [
+     1.0
+    ],
+    "section": [],
+    "smooth": true
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "horn",
+   "kind": {
+    "closed": false,
+    "kind": "sweep",
+    "path": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.04,
+      0.0
+     ]
+    ],
+    "radius": 0.005,
+    "scales": [
+     1.0,
+     0.2
+    ],
+    "section": [],
+    "smooth": false
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "rail",
+   "kind": {
+    "closed": false,
+    "kind": "sweep",
+    "path": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.09,
+      0.0
+     ]
+    ],
+    "radius": null,
+    "scales": [
+     0.5
+    ],
+    "section": [
+     [
+      -0.01,
+      -0.01
+     ],
+     [
+      0.01,
+      -0.01
+     ],
+     [
+      0.01,
+      0.01
+     ],
+     [
+      -0.01,
+      0.01
+     ]
+    ],
+    "smooth": true
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [
+    {
+     "angle": 0.6981317007977318,
+     "kind": "bend"
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "loft",
+   "kind": {
+    "kind": "loft",
+    "sections": [
+     {
+      "height": 0.0,
+      "outline": [
+       [
+        -0.01,
+        -0.01
+       ],
+       [
+        0.01,
+        -0.01
+       ],
+       [
+        0.01,
+        0.01
+       ],
+       [
+        -0.01,
+        0.01
+       ]
+      ]
+     },
+     {
+      "height": 0.03,
+      "outline": [
+       [
+        -0.01,
+        -0.01
+       ],
+       [
+        0.01,
+        -0.01
+       ],
+       [
+        0.01,
+        0.01
+       ],
+       [
+        -0.01,
+        0.01
+       ]
+      ]
+     }
+    ]
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [
+    {
+     "angle": 0.5235987755982988,
+     "kind": "twist"
+    },
+    {
+     "axis": "x",
+     "kind": "mirror"
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "blob",
+   "kind": {
+    "blend": 0.01,
+    "kind": "blob",
+    "points": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.02,
+      0.0,
+      0.0
+     ]
+    ],
+    "radius": 0.015
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [
+    {
+     "by": [
+      1.0,
+      0.5,
+      1.0
+     ],
+     "kind": "stretch"
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "tetra",
+   "kind": {
+    "faces": [
+     [
+      0,
+      2,
+      1
+     ],
+     [
+      0,
+      1,
+      3
+     ],
+     [
+      0,
+      3,
+      2
+     ],
+     [
+      1,
+      2,
+      3
+     ]
+    ],
+    "kind": "polyhedron",
+    "vertices": [
+     [
+      0.0,
+      0.0,
+      0.0
+     ],
+     [
+      0.01,
+      0.0,
+      0.0
+     ],
+     [
+      0.0,
+      0.01,
+      0.0
+     ],
+     [
+      0.0,
+      0.0,
+      0.01
+     ]
+    ]
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [
+    {
+     "kind": "taper",
+     "top": 0.5
+    }
+   ],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "dots",
+   "kind": {
+    "count": 5,
+    "kind": "scatter",
+    "operands": [
+     {
+      "bevel": null,
+      "id": "under",
+      "kind": {
+       "kind": "sphere",
+       "radius": 0.02
+      },
+      "locked": false,
+      "material": null,
+      "modifiers": [],
+      "placement": null,
+      "voids": []
+     },
+     {
+      "bevel": null,
+      "id": "dot",
+      "kind": {
+       "kind": "sphere",
+       "radius": 0.001
+      },
+      "locked": false,
+      "material": null,
+      "modifiers": [],
+      "placement": null,
+      "voids": []
+     }
+    ],
+    "size": [
+     0.5,
+     1.0
+    ],
+    "upright": false
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [],
+   "placement": null,
+   "voids": []
+  },
+  {
+   "bevel": null,
+   "id": "face",
+   "kind": {
+    "file_materials": false,
+    "height": null,
+    "key": "head",
+    "kind": "asset",
+    "morphs": [
+     {
+      "name": "smile",
+      "weight": 1.2
+     }
+    ],
+    "parts": [],
+    "solidify": false
+   },
+   "locked": false,
+   "material": null,
+   "modifiers": [],
+   "placement": null,
    "voids": []
   }
  ],
@@ -1336,6 +2359,21 @@
    "text": "Hello\nWorld",
    "tracking": 0.0,
    "weight": 600
+  }
+ ],
+ "views": [
+  {
+   "azimuth": 3.141592653589793,
+   "distance": 2.0,
+   "elevation": 0.3490658503988659,
+   "id": "back",
+   "lens": 0.035,
+   "projection": {
+    "kind": "perspective"
+   },
+   "roll": null,
+   "shift": null,
+   "target": "base"
   }
  ]
 }

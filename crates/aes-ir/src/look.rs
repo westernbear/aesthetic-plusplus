@@ -8,6 +8,9 @@ pub enum Tonemap {
     /// A film-like shoulder: highlights roll off, and saturated colors soften toward white.
     Agx,
     AgxPunchy,
+    /// Blender's Filmic, its view until 4.0: a softer shoulder than AgX's, and colors stay
+    /// saturated until they are far brighter than white.
+    Filmic,
     /// None: a surface lit to 1 at the white balance shows its color as written, and anything
     /// brighter clips. For matching a brand color or a web page.
     Srgb,

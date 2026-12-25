@@ -28,7 +28,8 @@ pub mod prelude;
 pub mod syntax;
 pub mod ty;
 lalrpop_util::lalrpop_mod!(#[allow(clippy::all, dead_code, unused)] pub parser, "/parser.rs");
-use aes_ir::{Diagnostic, Scene, Severity};
+use aes_ir::{Diagnostic, Edits, Scene, Severity};
+use std::collections::BTreeMap;
 /// How deep a value, and so its type, may nest. `check` refuses a deeper type and `eval` a
 /// deeper value, so comparing, lowering and dropping one recurse this deep at most.
 pub const MAX_NESTING: u32 = 100;
@@ -38,14 +39,14 @@ aes_ir::codes! {
     FORBIDDEN_IMPORT = "DSL002" Error "Import not allowed" "Import only `aesthetic` (as ae) and `math`.";
     RUNTIME_ERROR = "DSL003" Error "The program raised an exception" "Fix the value the message and line point at.";
     LIMIT_EXCEEDED = "DSL004" Error "Step, depth or size budget exceeded" "Build fewer values; every loop must end.";
-    NO_SCENE = "DSL005" Error "No `scene` value" "Bind the result of ae.scene(...) to the module-level name `scene`.";
+    NO_SCENE = "DSL005" Error "No `scene` value" "Bind the result of ae.scene(...), or of ae.edit(...) on a scene the program is given, to the module-level name `scene`.";
     NON_FINITE = "DSL006" Error "NaN or infinite number" "Check divisions and math calls; every number must be finite.";
     SYNTAX_ERROR = "DSL007" Error "Syntax error" "Use only the constructs the language has; the message names the one that is not.";
 }
 /// The longest program `compile` takes. The nesting limits bound how deep one line can make a
 /// stage recurse; this bounds what a program's length adds (a chain of classes, of function
 /// defaults), and how long checking can take.
-const MAX_SOURCE: usize = 32 << 10;
+pub const MAX_SOURCE: usize = 32 << 10;
 /// `compile` runs on a thread of its own with this stack, enough for the deepest recursion the
 /// limits allow, whatever the caller's stack.
 const STACK: usize = 256 << 20;
@@ -53,28 +54,48 @@ const STACK: usize = 256 << 20;
 /// Compiles a program: `lex`, `parse`, `check`, `lower`, then `Scene::from_value` (`IR005`,
 /// `IR006`) and `Scene::validate`, with `locate` giving the findings that have no line one.
 pub fn compile(source: &str) -> Result<Scene, Vec<Diagnostic>> {
+    compile_on(source, &BTreeMap::new())
+}
+
+/// `compile` for a program that may be changes (`ae.edit`) to one of `bases`, by its name.
+pub fn compile_on(source: &str, bases: &BTreeMap<String, Scene>) -> Result<Scene, Vec<Diagnostic>> {
     if source.len() > MAX_SOURCE {
         let message = format!("the program is {} bytes; the limit is {MAX_SOURCE}", source.len());
         return Err(vec![Diagnostic::new(&LIMIT_EXCEEDED, None, message)]);
     }
     std::thread::scope(|s| {
-        let stages = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, || stages(source));
+        let stages = std::thread::Builder::new().stack_size(STACK).spawn_scoped(s, || stages(source, bases));
         stages.expect("a thread can start").join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     })
 }
 
-fn stages(source: &str) -> Result<Scene, Vec<Diagnostic>> {
+/// The scene a program's value is; where it is changes, the base with them made.
+fn made(lowered: lower::Lowered, bases: &BTreeMap<String, Scene>) -> Result<Scene, Vec<Diagnostic>> {
+    let edits = match lowered {
+        lower::Lowered::Scene(v) => return Scene::from_value(v),
+        lower::Lowered::Edits(v) => Edits::from_value(v)?,
+    };
+    let base = bases.get(&edits.base).ok_or_else(|| {
+        let known: Vec<&str> = bases.keys().map(String::as_str).collect();
+        let message = format!("there is no scene `{}` to edit here, only [{}]", edits.base, known.join(", "));
+        vec![Diagnostic::new(&NO_SCENE, None, message)]
+    })?;
+    edits.apply(base)
+}
+
+fn stages(source: &str, bases: &BTreeMap<String, Scene>) -> Result<Scene, Vec<Diagnostic>> {
     let prelude = Prelude::load()?;
     let main = parse::parse(&lex::lex(source)?, source)?;
-    let mut found = match lower::lower(&check::check(&main, &prelude, source)?, source).map(Scene::from_value) {
-        Ok(Ok(scene)) => {
+    let lowered = lower::lower(&check::check(&main, &prelude, source)?, source);
+    let mut found = match lowered.and_then(|l| made(l, bases)) {
+        Ok(scene) => {
             let found = scene.validate();
             if found.iter().all(|d| d.severity != Severity::Error) {
                 return Ok(scene);
             }
             found
         }
-        Ok(Err(found)) | Err(found) => found,
+        Err(found) => found,
     };
     locate(source, &mut found);
     Err(found)

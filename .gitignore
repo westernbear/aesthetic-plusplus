@@ -5,3 +5,4 @@
 
 # BlenderGym data, fetched by eval/blendergym/fetch.sh
 eval/blendergym/data/
+__pycache__/

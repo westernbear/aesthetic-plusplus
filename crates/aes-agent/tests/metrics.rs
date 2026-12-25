@@ -12,7 +12,8 @@ fn take(severities: &[Severity]) -> Take {
         actual: None,
         hint: None,
     };
-    let attempt = Attempt { diagnostics: severities.iter().map(diag).collect(), views: vec![], scene: None };
+    let attempt =
+        Attempt { diagnostics: severities.iter().map(diag).collect(), views: vec![], photo: None, scene: None };
     Take { program: String::new(), attempt, turns: 2, tokens: 10 }
 }
 

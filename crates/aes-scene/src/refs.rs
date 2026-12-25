@@ -16,6 +16,8 @@ pub(crate) enum Kind {
     /// A void cutter: anchors on it address its cavity.
     Cutter,
     Camera,
+    /// One of `Scene.views`, which nothing refers to.
+    View,
     Overlay,
     Cue,
     Beat,
@@ -30,6 +32,7 @@ impl Kind {
             Kind::Operand => "a CSG operand",
             Kind::Cutter => "a void cutter",
             Kind::Camera => "the camera",
+            Kind::View => "a view",
             Kind::Overlay => "an overlay",
             Kind::Cue => "a cue",
             Kind::Beat => "a beat grid",
@@ -46,12 +49,13 @@ pub(crate) fn kinds(scene: &Scene) -> BTreeMap<NodeId, Kind> {
         let host = container.map(|c| nodes[c]);
         let kind = match host {
             Some(h) if h.voids.iter().any(|v| v.id == n.id) => Kind::Cutter,
-            Some(h) if matches!(h.kind, NodeKind::Csg { .. }) => Kind::Operand,
+            Some(h) if matches!(h.kind, NodeKind::Csg { .. } | NodeKind::Scatter { .. }) => Kind::Operand,
             _ => Kind::Shape,
         };
         kinds.insert(n.id.clone(), kind);
     }
     kinds.insert(scene.camera.id.clone(), Kind::Camera);
+    kinds.extend(scene.views.iter().map(|v| (v.id.clone(), Kind::View)));
     kinds.extend(scene.overlays.iter().map(|o| (o.id.clone(), Kind::Overlay)));
     kinds.extend(scene.look.lights.iter().map(|l| (l.id.clone(), Kind::Light)));
     for m in &scene.markers {
@@ -147,12 +151,17 @@ pub(crate) fn check(scene: &Scene, kinds: &BTreeMap<NodeId, Kind>, out: &mut Vec
     let mut c = Checker { kinds, out };
     let node = [Kind::Shape];
     let camera = &scene.camera;
-    c.refer(&camera.id, &camera.target, &node);
-    if let Some(d) = camera.distance {
-        c.positive(&camera.id.0, "the camera distance", d.0, false);
-    }
-    if let Projection::Orthographic { height } = camera.projection {
-        c.positive(&camera.id.0, "the frame height", height.0, false);
+    for camera in std::iter::once(camera).chain(&scene.views) {
+        c.refer(&camera.id, &camera.target, &node);
+        if let Some(d) = camera.distance {
+            c.positive(&camera.id.0, "the camera distance", d.0, false);
+        }
+        if let Projection::Orthographic { height } = camera.projection {
+            c.positive(&camera.id.0, "the frame height", height.0, false);
+        }
+        if let Some(lens) = camera.lens {
+            c.positive(&camera.id.0, "the lens", lens.0, false);
+        }
     }
     c.positive("#look", "the lens", scene.look.lens.0, false);
     for k in &scene.constraints {
@@ -165,7 +174,10 @@ pub(crate) fn check(scene: &Scene, kinds: &BTreeMap<NodeId, Kind>, out: &mut Vec
         ids.into_iter().for_each(|id| c.refer(at, id, &node));
     }
     for l in &scene.look.lights {
-        if let LightKind::Area { target: Some(t), .. } = &l.kind {
+        if let LightKind::Area { target: Some(t), .. }
+        | LightKind::Point { target: Some(t), .. }
+        | LightKind::Spot { target: Some(t), .. } = &l.kind
+        {
             c.refer(&l.id, t, &node);
         }
     }

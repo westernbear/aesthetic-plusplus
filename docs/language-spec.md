@@ -31,12 +31,16 @@ checker rejects.
 | Solid vs Imported, CSG, voids, bevel | the `ae.geo` classes, `NodeKind`, `Placement::Carve`, the `aes_geom` crate doc |
 | Asset parts and registry keys | `MeshKey` and its siblings, `aes_assets::Asset`, `Registry::check` |
 | Placement, constraints and the solver | `Placement`, `Constraint`, the `aes_scene` crate doc |
-| Camera | `Camera`; lens and f-stop on `Look`, the sensor `aes_ir::SENSOR` |
+| Changes to a shape: subdivide, displace, shell, bend and more | `Modifier`, `Node.modifiers`, the `aes_geom::modify` module |
+| Camera | `Camera`; lens and f-stop on `Look` where the camera names none, the sensor `aes_ir::SENSOR`; further cameras are `Scene.views` |
 | Light and environment | `Light`, `LightKind`, `Environment` |
 | Materials and their inheritance | `Material`, `Node.material`, `ae.mat` |
+| Procedural textures | `Field`, `Varying`, `ae.tex`; `aes_geom::field::eval` and `field.wgsl` are one function in two languages, which a test in `aes_render::field` compares |
+| Blend shapes | `Morph`, `ae.weigh` |
 | Motion: clips, drivers, composition, timing | `Clip`, `Driver`, `Marker`, `aes_scene::Resolved` |
 | Screen and 3D text | `TextOverlay`, `RevealUnit::units`, `NodeKind::Text3d`, `aes_media` |
 | Looks, presets, sliders and pins | `Look`, `Provenance`, `presets.py` |
+| Changing a scene that exists | `Edits`, `ae.edit`, `aes_dsl::compile_on`, `aes_dsl::emit::outline` |
 | Edits, scope and locks | `aes_agent::apply`, `Scene::diff`, `Scene::lineage`, `aes_agent::guard` |
 | Diagnostics | `aes_ir::Diagnostic`, `Severity`, `SceneBackend::explain`, [errors.md](errors.md) |
 | Syntax, types, evaluation, budgets | [frontend-spec.md](frontend-spec.md), `aes_dsl::compile` |

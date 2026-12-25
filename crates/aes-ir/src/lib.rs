@@ -11,6 +11,8 @@
 //! states what is bit-exact, and randomness comes only from [`seed`].
 
 mod canon;
+mod edits;
+mod field;
 mod look;
 mod material;
 mod motion;
@@ -22,12 +24,15 @@ use serde::{Deserialize, Serialize};
 
 pub use blake3::Hash;
 pub use canon::{CODES, canonical_json, ir_hash, seed};
+pub use edits::*;
+pub use field::*;
 pub use look::*;
 pub use material::*;
 pub use motion::*;
 pub use scene::*;
 
-/// Bumped on any breaking change to the IR shape. `Scene.ir` must equal it.
+/// Bumped on any change to the IR's shape that an existing scene does not read under: a new
+/// optional or list field is not one. `Scene.ir` must equal it.
 pub const IR_VERSION: u32 = 2;
 
 /// One kind of finding. Each stage declares its own with [`codes!`];

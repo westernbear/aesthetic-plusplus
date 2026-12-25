@@ -79,7 +79,27 @@ fn white_lobes_in_a_white_world_reflect_all_of_it() {
     let diffuse = Material { base_color: white, specular_weight: 0.0, ..Material::DEFAULT };
     let glass = Material { transmission_weight: 1.0, specular_roughness: 0.0, ..Material::DEFAULT };
     let metal = Material { base_color: white, base_metalness: 1.0, specular_roughness: 0.05, ..Material::DEFAULT };
-    for (name, m) in [("diffuse", diffuse), ("glass", glass), ("metal", metal)] {
+    let rough = |m: &Material, r: f64| Material { specular_roughness: r, ..m.clone() };
+    let plastic = Material { base_color: white, ..Material::DEFAULT };
+    let coated = Material { coat_weight: 1.0, coat_roughness: 0.4, ..plastic.clone() };
+    let lacquered = Material { coat_weight: 1.0, ..metal.clone() };
+    let velvet = Material { fuzz_weight: 1.0, fuzz_color: white, fuzz_roughness: 0.5, ..plastic.clone() };
+    let chalk = Material { base_diffuse_roughness: 1.0, ..diffuse.clone() };
+    for (name, m) in [
+        ("rough metal", rough(&metal, 0.5)),
+        ("roughest metal", rough(&metal, 1.0)),
+        ("rough glass", rough(&glass, 0.6)),
+        ("plastic", rough(&plastic, 0.3)),
+        ("rough plastic", rough(&plastic, 0.9)),
+        ("diamond", Material { specular_ior: 2.4, ..rough(&plastic, 0.5) }),
+        ("coated", coated),
+        ("lacquered metal", lacquered),
+        ("velvet", velvet),
+        ("chalk", chalk),
+        ("diffuse", diffuse),
+        ("glass", glass),
+        ("metal", metal),
+    ] {
         let scene = with(resolve(BALL, &look(r##"ae.light.flat("#ffffff")"##)), m);
         let image = production(gpu, &scene, &registry(), 0.0, 32).unwrap();
         let rgb = mean(&image.pixels, 8.0, 1.0);

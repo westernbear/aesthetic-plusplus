@@ -54,6 +54,9 @@ pub struct Render {
     /// unless this says otherwise.
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     spp: Option<u32>,
+    /// The scene's view with this id in place of its camera, with nothing blurred by motion.
+    #[arg(long, requires = "spp")]
+    view: Option<String>,
     /// A folder of fonts for a Keepframe scene: a project's `fonts`, or `keepframe/fonts` itself.
     /// Of several, the first that has a font wins.
     #[arg(long)]
@@ -353,6 +356,9 @@ impl Render {
     }
 
     fn draw(&self, file: Value) -> Result<RenderStats, Fail> {
+        if self.view.is_some() {
+            return Err(Fail::Io("--view goes with an IR; a Keepframe scene has no camera".into()));
+        }
         let scene = self.shot.load_comp(file)?;
         let fonts = Fonts::open(&self.fonts).map_err(Fail::Io)?;
         let mut found = vec![];
@@ -411,12 +417,29 @@ impl Render {
         let delivery = self.delivery(sink, frames.len());
         let gpu = Gpu::new().map_err(Fail::Io)?;
         let tracer = Tracer::new(&gpu, scene, registry).map_err(Fail::Io)?;
+        let from = match &self.view {
+            Some(name) => {
+                let views = scene.views();
+                let found = views.iter().find(|(id, _)| id.0 == *name).map(|(_, pose)| *pose);
+                let known: Vec<&str> = views.iter().map(|(id, _)| id.0.as_str()).collect();
+                Some(found.ok_or_else(|| Fail::Io(format!("no view `{name}`, only [{}]", known.join(", "))))?)
+            }
+            None => None,
+        };
+        let shoot = |t: f64| match from {
+            Some(camera) => {
+                let mut frame = scene.at(t);
+                frame.camera = camera;
+                tracer.still(&frame, spp)
+            }
+            None => tracer.frame(t, spp),
+        };
         // The GPU traces a frame while a second thread finishes the one before.
         std::thread::scope(|scope| {
             let (send, traced) = sync_channel(1);
             let finisher = scope.spawn(|| finish(scene, registry, delivery, traced));
             for f in &frames {
-                let traced = tracer.frame(f / fps, spp);
+                let traced = shoot(f / fps);
                 let failed = traced.is_err();
                 // A closed channel means the finisher has failed too.
                 if send.send((*f, traced)).is_err() || failed {

@@ -5,6 +5,9 @@ use aes_assets::TriMesh;
 use aes_geom::{Collider, Shape, Transform, add, cross, dot, length, normalize, scale, sub};
 use aes_ir::{Diagnostic, Node, NodeId, NodeKind, Placement};
 use aes_scene::Resolved;
+use parry3d_f64::math::Vector;
+use parry3d_f64::query::{Ray, RayCast};
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashSet};
 
 /// Nearer than this, two nodes touch; a node this far from everything floats.
@@ -56,6 +59,7 @@ pub(crate) fn check<'a>(scene: &'a Resolved, out: &mut Vec<Diagnostic>) -> HashS
     let world: BTreeMap<&NodeId, Collider> = local.iter().map(|(id, c)| (*id, c.placed(&scene.rest[*id]))).collect();
     let boxes: BTreeMap<&NodeId, _> =
         world.keys().map(|id| (*id, bounds(&scene.shapes[*id], &scene.rest[*id]))).collect();
+    let faces: BTreeMap<&NodeId, _> = world.keys().map(|id| (*id, Faces::new(&scene.shapes[*id].mesh))).collect();
     let ids: Vec<&NodeId> = world.keys().copied().collect();
     let mut touching: HashSet<(&NodeId, &NodeId)> = HashSet::new();
     for (i, a) in ids.iter().enumerate() {
@@ -67,7 +71,8 @@ pub(crate) fn check<'a>(scene: &'a Resolved, out: &mut Vec<Diagnostic>) -> HashS
                 touching.extend([(*a, *b), (*b, *a)]);
             }
             for (x, y) in [(*a, *b), (*b, *a)] {
-                let area = coplanar(&scene.shapes[x], &scene.rest[x], &scene.shapes[y], &scene.rest[y], &world[y]);
+                let (on, under) = ((&faces[x], &scene.rest[x]), (&faces[y], &scene.rest[y]));
+                let area = coplanar(on, under, &boxes[y], &world[y]);
                 if area > COPLANAR {
                     let msg = format!("faces of `{}` and `{}` lie in one plane, facing the same way", x.0, y.0);
                     out.push(finding(
@@ -174,12 +179,37 @@ const COPLANAR: f64 = 1e-5;
 /// Triangles of a shape sampled for coplanar faces.
 const SAMPLES: usize = 512;
 
+/// A mesh as `coplanar` reads it. The tree its rays go through is made for the first of them:
+/// a scan can have millions of triangles, and most lie nowhere near another node.
+struct Faces<'a> {
+    mesh: &'a TriMesh,
+    area: f64,
+    tree: LazyCell<Option<parry3d_f64::shape::TriMesh>, Box<dyn FnOnce() -> Option<parry3d_f64::shape::TriMesh> + 'a>>,
+}
+
+impl<'a> Faces<'a> {
+    fn new(mesh: &'a TriMesh) -> Self {
+        let p = |i: u32| mesh.positions[i as usize].map(f64::from);
+        let area = |t: &[u32; 3]| length(cross(sub(p(t[1]), p(t[0])), sub(p(t[2]), p(t[0])))) / 2.0;
+        let tree = move || {
+            let points = mesh.positions.iter().map(|p| Vector::from(p.map(f64::from))).collect();
+            parry3d_f64::shape::TriMesh::new(points, mesh.triangles.clone()).ok()
+        };
+        Faces { mesh, area: mesh.triangles.iter().map(area).sum(), tree: LazyCell::new(Box::new(tree)) }
+    }
+}
+
 /// Area of `a`'s faces lying on a face of `b` that faces the same way. A point just outside
 /// such a face of `a` is also outside `b`, and `b`'s surface is right behind it.
-fn coplanar(a: &Shape, ta: &Transform, b: &Shape, tb: &Transform, wb: &Collider) -> f64 {
+fn coplanar(
+    (a, ta): (&Faces, &Transform),
+    (b, tb): (&Faces, &Transform),
+    around: &([f64; 3], [f64; 3]),
+    wb: &Collider,
+) -> f64 {
     const LIFT: f64 = 5e-4;
     let to_b = tb.inverse();
-    let m = &a.mesh;
+    let m = a.mesh;
     let step = m.triangles.len().div_ceil(SAMPLES).max(1);
     let (mut hit, mut seen) = (0.0, 0.0);
     for tri in m.triangles.iter().step_by(step) {
@@ -192,20 +222,16 @@ fn coplanar(a: &Shape, ta: &Transform, b: &Shape, tb: &Transform, wb: &Collider)
         seen += area;
         let n = normalize(n);
         let o = add(scale(add(add(p, q), r), 1.0 / 3.0), scale(n, LIFT));
-        let behind = b.ray(to_b.apply(o), to_b.rotate(scale(n, -1.0))).map(|t| t * tb.scale);
-        if behind.is_some_and(|t| (t - LIFT).abs() < 0.2 * LIFT) && !wb.contains(o) {
+        if !near(&(o, o), around, 1.2 * LIFT) {
+            continue;
+        }
+        let back = Ray::new(to_b.apply(o).into(), to_b.rotate(scale(n, -1.0)).into());
+        let behind = b.tree.as_ref().and_then(|b| b.cast_local_ray(&back, 1.2 * LIFT / tb.scale, false));
+        if behind.is_some_and(|t| (t * tb.scale - LIFT).abs() < 0.2 * LIFT) && !wb.contains(o) {
             hit += area;
         }
     }
-    let total: f64 = m
-        .triangles
-        .iter()
-        .map(|t| {
-            let [p, q, r] = t.map(|i| m.positions[i as usize].map(f64::from));
-            length(cross(sub(q, p), sub(r, p))) / 2.0 * ta.scale * ta.scale
-        })
-        .sum();
-    if seen > 0.0 { hit / seen * total } else { 0.0 }
+    if seen > 0.0 { hit / seen * a.area * ta.scale * ta.scale } else { 0.0 }
 }
 
 /// A part with negative volume, or an edge two triangles run the same way.

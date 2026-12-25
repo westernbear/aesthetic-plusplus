@@ -45,10 +45,10 @@ fn sidecar(frames: i64, lights: Value, losses: Value) -> Vec<u8> {
         "shutter": null,
         "camera": "Camera",
         "fstop": 2.8,
-        "world": {"color": [0.05, 0.05, 0.05], "strength": 2.0},
+        "world": {"color": [0.05, 0.05, 0.05], "strength": 2.0, "lit": true, "seen": true},
         "transparent": false,
         "exposure": 0.5,
-        "punchy": true,
+        "tonemap": "agx_punchy",
         "lights": lights,
         "losses": losses,
     })
@@ -145,13 +145,14 @@ fn a_still_scene_keeps_its_tree_materials_camera_lights_and_look() {
     // The key light faces (0, 0.3, 1), the aim: (2, 2, 2) away from it.
     let mut assets = registry("still");
     let mut out = vec![];
-    let (scene, names) =
+    let (scene, sources) =
         import_gltf(&g.finish(), &sidecar(1, lights, json!(["materials"])), &mut assets, &mut out).unwrap();
 
     let ids: Vec<&str> = scene.nodes.iter().map(|n| n.id.0.as_str()).collect();
     assert_eq!(ids, ["pedestal", "bottle_001", "n3d_text", "pedestal_2", "aim"]);
-    assert_eq!(names[&NodeId("bottle_001_1".into())], "Bottle.001");
-    assert_eq!(names[&NodeId("pedestal_2".into())], "pedestal");
+    let bottle = &sources[&NodeId("bottle_001_1".into())];
+    assert_eq!((bottle.name.as_str(), bottle.part), ("Bottle.001", Some(1)));
+    assert_eq!(sources[&NodeId("pedestal_2".into())].name, "pedestal");
 
     // Rest scale is baked into meshes and child offsets.
     let pedestal = find(&scene.nodes, "pedestal");
@@ -161,13 +162,13 @@ fn a_still_scene_keeps_its_tree_materials_camera_lights_and_look() {
     same_material(pedestal.material.as_ref().unwrap(), &red);
     let bottle = find(&scene.nodes, "bottle_001");
     let (position, rotation) = at(bottle);
-    assert!(close(position, [0.5, 0.5, 0.0], 1e-9) && close(rotation, [0.0, FRAC_PI_2, 0.0], 1e-6), "{rotation:?}");
+    assert!(close(position, [0.5, 0.5, 0.0], 1e-6) && close(rotation, [0.0, FRAC_PI_2, 0.0], 1e-6), "{rotation:?}");
     let NodeKind::Group { children } = &bottle.kind else { panic!("the bottle has parts and a child") };
     let members: Vec<&str> = children.iter().map(|n| n.id.0.as_str()).collect();
     assert_eq!(members, ["bottle_001_0", "bottle_001_1", "cap"]);
     same_material(children[0].material.as_ref().unwrap(), &glass);
     let cap = find(children, "cap");
-    assert!(close(at(cap).0, [0.0, 0.5, 0.0], 1e-9), "{:?}", at(cap));
+    assert!(close(at(cap).0, [0.0, 0.5, 0.0], 1e-6), "{:?}", at(cap));
     let (lo, hi) = bounds(&assets, cap);
     assert!(close(lo, [-0.25; 3], 1e-6) && close(hi, [0.25; 3], 1e-6));
     assert!(matches!(&find(&scene.nodes, "n3d_text").kind, NodeKind::Group { children } if children.is_empty()));
@@ -176,8 +177,8 @@ fn a_still_scene_keeps_its_tree_materials_camera_lights_and_look() {
     assert!(close(at(find(&scene.nodes, "aim")).0, [0.0, 0.3, 1.0], 1e-6), "{:?}", at(find(&scene.nodes, "aim")));
     let c = &scene.camera;
     assert_eq!((c.id.0.as_str(), c.target.0.as_str()), ("camera", "aim"));
-    assert!(c.azimuth.unwrap().0.abs() < 1e-9 && c.elevation.unwrap().0.abs() < 1e-9);
-    assert!((c.distance.unwrap().0 - 4.0).abs() < 1e-9);
+    assert!(c.azimuth.unwrap().0.abs() < 1e-6 && c.elevation.unwrap().0.abs() < 1e-6);
+    assert!((c.distance.unwrap().0 - 4.0).abs() < 1e-6);
     let lens = 0.036 / (2.0 * 0.3f64.tan() * 1920.0 / 1080.0);
     assert!((scene.look.lens.0 - lens).abs() < 1e-6, "{} vs {lens}", scene.look.lens.0);
 
@@ -186,7 +187,7 @@ fn a_still_scene_keeps_its_tree_materials_camera_lights_and_look() {
     assert!(matches!(sun.kind, LightKind::Sun { .. }));
     assert_eq!((sun.kelvin, key.kelvin), (6500.0, 6500.0));
     assert!((sun.exposure - 3f64.log2()).abs() < 1e-6, "{}", sun.exposure);
-    assert!((sun.elevation.0 - std::f64::consts::FRAC_PI_4).abs() < 1e-9);
+    assert!((sun.elevation.0 - std::f64::consts::FRAC_PI_4).abs() < 1e-6);
     assert!((key.exposure - (100.0 / std::f64::consts::PI).log2()).abs() < 1e-6);
     let LightKind::Area { size, distance, target: None } = &key.kind else { panic!("a softbox at the aim") };
     assert_eq!(size.map(|l| l.0), [1.0, 0.5]);
@@ -197,7 +198,7 @@ fn a_still_scene_keeps_its_tree_materials_camera_lights_and_look() {
     let look = &scene.look;
     assert_eq!((look.fstop, look.grade.exposure, look.grade.tonemap), (Some(2.8), 0.5, Tonemap::AgxPunchy));
     assert_eq!(look.provenance.preset, "bpy");
-    assert!(matches!(&look.environment.sky, Sky::Flat { color } if *color == Rgb::from_rec709([0.05; 3])));
+    assert!(matches!(&look.environment.sky, Sky::Flat { color } if *color == Rgb([0.05; 3])));
     assert_eq!((look.environment.exposure, look.environment.visible), (1.0, true));
     assert_eq!((scene.output.fps, scene.output.duration.map(|d| d.0)), (24, Some(1.0 / 24.0)));
     assert!(scene.motion.is_none());

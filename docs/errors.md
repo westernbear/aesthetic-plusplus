@@ -21,7 +21,7 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `DSL002` | error | Import not allowed | Import only `aesthetic` (as ae) and `math`. |
 | `DSL003` | error | The program raised an exception | Fix the value the message and line point at. |
 | `DSL004` | error | Step, depth or size budget exceeded | Build fewer values; every loop must end. |
-| `DSL005` | error | No `scene` value | Bind the result of ae.scene(...) to the module-level name `scene`. |
+| `DSL005` | error | No `scene` value | Bind the result of ae.scene(...), or of ae.edit(...) on a scene the program is given, to the module-level name `scene`. |
 | `DSL006` | error | NaN or infinite number | Check divisions and math calls; every number must be finite. |
 | `DSL007` | error | Syntax error | Use only the constructs the language has; the message names the one that is not. |
 
@@ -37,6 +37,7 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `IR006` | error | Value does not match the IR | Build values with prelude functions, not by hand. |
 | `IR007` | error | A void cutter without a Carve placement | Make cavities with ae.geo.carve_void(host, cutter, face). |
 | `IR008` | error | A Carve placement on a node that is not a void cutter | Only ae.geo.carve_void places with Carve; use place_on or at. |
+| `IR009` | error | A change to something the edited scene does not have | Name what the scene has; ae.edit's `nodes` adds new ones. |
 
 ## Assets (`aes-assets`)
 
@@ -55,6 +56,9 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | `GEO004` | warning | The bevel was narrowed to keep thin parts | Use a smaller bevel(...) if the narrowing shows. |
 | `GEO005` | warning | The bevel failed and was left off | Use a smaller bevel(...), or none. |
 | `GEO006` | error | A registry file this node needs could not be read | Nothing in the program to fix if the key is right: the asset registry is damaged. |
+| `GEO007` | error | The points given for a shape enclose nothing | Give an outline at least three points that are not in line, a path two, and a face only vertices that exist. |
+| `GEO008` | error | The shape has too many triangles | Use fewer subdivision levels or scattered copies, or a Height field for fine relief. |
+| `GEO009` | error | The imported mesh has no such blend shape | Use a name the asset lists. |
 
 ## Placement, solver, motion (`aes-scene`)
 

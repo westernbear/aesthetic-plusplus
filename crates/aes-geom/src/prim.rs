@@ -1,6 +1,8 @@
 //! Primitives and extruded text as manifold solids, centered on their bounding box.
 //! Tessellation is fixed, so the same node always gives the same triangles.
 
+use crate::{add, axis_angle, cross, dot, length, mul, normalize, rotate, scale, sub};
+use aes_assets::TriMesh;
 use manifold3d::{CrossSection, FillRule, JoinType, Manifold, MeshGL, triangulate_polygons};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::prelude::{LocationRef, Size};
@@ -117,18 +119,349 @@ pub fn text(
     if glyphs.is_empty() {
         return Err("the font has none of the text's characters".into());
     }
-    let count = glyphs.to_polygons().len();
+    let (m, used) = push(&glyphs, depth, fillet);
+    Ok((recenter(m), used))
+}
+
+/// `section` pushed `depth` along +Z, and the fillet its front got.
+fn push(section: &CrossSection, depth: f64, fillet: f64) -> (Manifold, f64) {
+    let count = section.to_polygons().len();
     let mut f = fillet.clamp(0.0, depth / 2.0);
-    while f > 1e-5 && glyphs.offset(-f, JoinType::Miter, 2.0, CIRCLE).to_polygons().len() != count {
+    while f > 1e-5 && section.offset(-f, JoinType::Miter, 2.0, CIRCLE).to_polygons().len() != count {
         f /= 2.0;
     }
-    if f <= 1e-5 {
-        return Ok((recenter(glyphs.extrude(depth)), 0.0));
+    match if f <= 1e-5 { None } else { rounded_extrusion(&section.to_polygons(), depth, f) } {
+        Some(m) => (m, f),
+        None => (section.extrude(depth), 0.0),
     }
-    match rounded_extrusion(&glyphs.to_polygons(), depth, f) {
-        Some(m) => Ok((recenter(m), f)),
-        None => Ok((recenter(glyphs.extrude(depth)), 0.0)),
+}
+
+/// Along Y, its rims rounded by `fillet`.
+pub fn cone(bottom: f64, top: f64, height: f64, fillet: f64) -> Manifold {
+    let h = height / 2.0;
+    turned(&[[0.0, -h], [bottom, -h], [top, h], [0.0, h]], fillet, 360.0)
+}
+
+/// `profile`, points (distance from the axis, height), closed along the axis and turned about
+/// Y, its corners rounded by `fillet`.
+pub fn lathe(profile: &[[f64; 2]], fillet: f64, degrees: f64) -> Manifold {
+    let mut p = profile.to_vec();
+    if let (Some(&[_, first]), Some(&[_, last])) = (profile.first(), profile.last())
+        && profile[0] != profile[profile.len() - 1]
+    {
+        p.extend([[0.0, last], [0.0, first]]);
     }
+    turned(&p, fillet, degrees)
+}
+
+fn turned(half: &[[f64; 2]], fillet: f64, degrees: f64) -> Manifold {
+    // Both sides of the axis, so that rounding leaves the axis alone; revolving takes one.
+    let both = [half.to_vec(), half.iter().map(|[x, y]| [-x, *y]).collect()].map(|mut p: Vec<_>| {
+        if area(&p) < 0.0 {
+            p.reverse();
+        }
+        p
+    });
+    let section = CrossSection::from_polygons_with_fill_rule(&both, FillRule::NonZero);
+    let inner = section.offset(-fillet, JoinType::Miter, 2.0, CIRCLE);
+    let section =
+        if fillet > 0.0 && !inner.is_empty() { inner.offset(fillet, JoinType::Round, 2.0, CIRCLE) } else { section };
+    Manifold::revolve(&section, CIRCLE, degrees).rotate(-90.0, 0.0, 0.0)
+}
+
+/// `outlines` pushed `depth` along Z about z = 0, and the fillet its front got.
+pub fn extrude(outlines: &[Vec<[f64; 2]>], depth: f64, fillet: f64, twist_degrees: f64, taper: f64) -> (Manifold, f64) {
+    let section = CrossSection::from_polygons_with_fill_rule(outlines, FillRule::EvenOdd).simplify(1e-7);
+    let (m, used) = if twist_degrees == 0.0 && taper == 1.0 {
+        push(&section, depth, fillet)
+    } else {
+        let slices = (twist_degrees.abs() / 5.0).ceil() as i32;
+        (Manifold::extrude_with_options(&section, depth, slices, twist_degrees, taper, taper), 0.0)
+    };
+    (m.translate(0.0, 0.0, -depth / 2.0), used)
+}
+
+/// Balls at `points`, melted together within `blend`.
+pub fn blob(points: &[[f64; 3]], radius: f64, blend: f64) -> Manifold {
+    let out = radius + blend;
+    let (lo, hi) = points.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(lo, hi), p| {
+        (std::array::from_fn(|i| lo[i].min(p[i] - out)), std::array::from_fn(|i| hi[i].max(p[i] + out)))
+    });
+    if points.is_empty() {
+        return Manifold::empty();
+    }
+    let extent = (0..3).map(|i| hi[i] - lo[i]).fold(0.0, f64::max);
+    let distance = |x: f64, y: f64, z: f64| {
+        let to = |p: &[f64; 3]| (p[0] - x).hypot(p[1] - y).hypot(p[2] - z) - radius;
+        -points.iter().map(to).fold(f64::MAX, |a, b| {
+            let h = (blend - (a - b).abs()).max(0.0) / blend.max(1e-9);
+            a.min(b) - h * h * blend / 4.0
+        })
+    };
+    Manifold::from_sdf(distance, (lo, hi), (radius / 8.0).max(extent / 160.0), 0.0, radius * 1e-3)
+}
+
+/// Twenty triangles, split in four `subdivisions` times.
+pub fn icosphere(radius: f64, subdivisions: u32) -> TriMesh {
+    let g = f64::midpoint(1.0, 5f64.sqrt());
+    let mut at: Vec<[f64; 3]> = vec![];
+    for (a, b) in [(-1.0, g), (1.0, g), (-1.0, -g), (1.0, -g)] {
+        at.extend([[a, b, 0.0], [0.0, a, b], [b, 0.0, a]]);
+    }
+    // The faces are the triples of points two apart.
+    let next = |a: usize, b: usize| (length(sub(at[a], at[b])) - 2.0).abs() < 1e-9;
+    let mut faces: Vec<[[f64; 3]; 3]> = vec![];
+    for a in 0..12 {
+        for b in a + 1..12 {
+            for c in b + 1..12 {
+                if next(a, b) && next(b, c) && next(a, c) {
+                    let out = dot(cross(sub(at[b], at[a]), sub(at[c], at[a])), at[a]) > 0.0;
+                    faces.push(if out { [at[a], at[b], at[c]] } else { [at[a], at[c], at[b]] }.map(normalize));
+                }
+            }
+        }
+    }
+    for _ in 0..subdivisions {
+        faces = faces
+            .into_iter()
+            .flat_map(|[a, b, c]| {
+                let [ab, bc, ca] = [(a, b), (b, c), (c, a)].map(|(p, q)| normalize(add(p, q)));
+                [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+            })
+            .collect();
+    }
+    soup(faces.into_iter().map(|t| t.map(|p| scale(p, radius))))
+}
+
+/// Triangles that share no vertices, of part 0 and without normals.
+fn soup(triangles: impl Iterator<Item = [[f64; 3]; 3]>) -> TriMesh {
+    let positions: Vec<[f32; 3]> = triangles.flatten().map(|p| p.map(|c| c as f32)).collect();
+    let n = positions.len() as u32 / 3;
+    TriMesh {
+        positions,
+        triangles: (0..n).map(|i| [3 * i, 3 * i + 1, 3 * i + 2]).collect(),
+        parts: vec![0; n as usize],
+        ..TriMesh::default()
+    }
+}
+
+/// Faces of any number of corners. None if one names a vertex that is not there.
+pub fn polyhedron(vertices: &[[f64; 3]], faces: &[Vec<u32>]) -> Option<TriMesh> {
+    let mut out = vec![];
+    for f in faces {
+        let p: Vec<[f64; 3]> = f.iter().map(|&i| vertices.get(i as usize).copied()).collect::<Option<_>>()?;
+        let n = (0..p.len()).fold([0.0; 3], |n, i| add(n, cross(p[i], p[(i + 1) % p.len()])));
+        if p.len() < 3 || length(n) == 0.0 {
+            continue;
+        }
+        let n = normalize(n);
+        let u = normalize(sub(p[1], p[0]));
+        let v = cross(n, u);
+        let flat: Vec<[f64; 2]> = p.iter().map(|q| [dot(*q, u), dot(*q, v)]).collect();
+        let fan = || (1..p.len() as u32 - 1).map(|i| [0, i, i + 1]).collect();
+        let split = if p.len() == 3 { None } else { triangulate_polygons(&[flat], 1e-12) };
+        out.extend(
+            split.filter(|s| s.len() == p.len() - 2).unwrap_or_else(fan).iter().map(|t| t.map(|i| p[i as usize])),
+        );
+    }
+    Some(soup(out.into_iter()))
+}
+
+/// Skin over horizontal outlines of points (x, z), each at its height.
+pub fn loft(sections: &[(f64, Vec<[f64; 2]>)]) -> TriMesh {
+    // Seen from above, z runs down the page: an outline counter-clockwise in (x, -z) faces up.
+    let mut rings: Vec<(f64, Vec<[f64; 2]>)> = sections
+        .iter()
+        .filter(|(_, o)| o.len() >= 3)
+        .map(|(y, o)| {
+            let mut o: Vec<[f64; 2]> = o.iter().map(|[x, z]| [*x, -z]).collect();
+            if area(&o) < 0.0 {
+                o.reverse();
+            }
+            (*y, o)
+        })
+        .collect();
+    let n = rings.iter().map(|(_, o)| o.len()).max().unwrap_or(0);
+    if rings.iter().any(|(_, o)| o.len() != n) {
+        rings.iter_mut().for_each(|(_, o)| *o = resampled(o, n.max(CIRCLE as usize)));
+    }
+    let lift = |(y, o): &(f64, Vec<[f64; 2]>)| o.iter().map(|[x, z]| [*x, *y, -z]).collect::<Vec<_>>();
+    skin(&rings.iter().map(lift).collect::<Vec<_>>(), false)
+}
+
+/// `n` points evenly along the closed `outline`, from where it crosses +x.
+fn resampled(outline: &[[f64; 2]], n: usize) -> Vec<[f64; 2]> {
+    let mid = outline.iter().fold([0.0; 2], |m, p| [m[0] + p[0], m[1] + p[1]]).map(|c| c / outline.len() as f64);
+    let angle = |p: &[f64; 2]| (p[1] - mid[1]).atan2(p[0] - mid[0]).abs();
+    let first = (0..outline.len()).min_by(|&a, &b| angle(&outline[a]).total_cmp(&angle(&outline[b]))).unwrap_or(0);
+    let at = |i: usize| outline[(first + i) % outline.len()];
+    let step = |i: usize| (at(i + 1)[0] - at(i)[0]).hypot(at(i + 1)[1] - at(i)[1]);
+    let total: f64 = (0..outline.len()).map(step).sum();
+    let (mut i, mut gone) = (0, 0.0);
+    (0..n)
+        .map(|k| {
+            let want = total * k as f64 / n as f64;
+            while i + 1 < outline.len() && gone + step(i) < want {
+                gone += step(i);
+                i += 1;
+            }
+            let t = if step(i) > 0.0 { (want - gone) / step(i) } else { 0.0 };
+            [0, 1].map(|c| at(i)[c] + (at(i + 1)[c] - at(i)[c]) * t)
+        })
+        .collect()
+}
+
+/// `section`, or a circle of `radius`, carried along `path`.
+pub fn sweep(
+    path: &[[f64; 3]],
+    radius: Option<f64>,
+    section: &[[f64; 2]],
+    scales: &[f64],
+    closed: bool,
+    smooth: bool,
+) -> TriMesh {
+    const STEPS: usize = 12;
+    let mut section = match radius {
+        Some(r) => arc([0.0; 2], r, 0.0, 2.0 * PI * 31.0 / 32.0).collect(),
+        None => section.to_vec(),
+    };
+    if area(&section) < 0.0 {
+        section.reverse();
+    }
+    let n = path.len();
+    if n < 2 || section.len() < 3 {
+        return TriMesh::default();
+    }
+    let scale_at = |i: usize| scales.get(i).or(scales.last()).copied().unwrap_or(1.0).max(1e-3);
+    let (mut points, mut sizes) = (vec![], vec![]);
+    for i in 0..if closed { n } else { n - 1 } {
+        let near = |k: isize| {
+            let j = i as isize + k;
+            path[if closed { j.rem_euclid(n as isize) } else { j.clamp(0, n as isize - 1) } as usize]
+        };
+        let (a, b, c, d) = (near(-1), near(0), near(1), near(2));
+        for s in 0..if smooth { STEPS } else { 1 } {
+            let t = s as f64 / STEPS as f64;
+            // Catmull-Rom.
+            points.push(std::array::from_fn(|k| {
+                let (p, q) = ((c[k] - a[k]) / 2.0, (d[k] - b[k]) / 2.0);
+                let (e, f) = (2.0 * (b[k] - c[k]) + p + q, 3.0 * (c[k] - b[k]) - 2.0 * p - q);
+                ((e * t + f) * t + p) * t + b[k]
+            }));
+            sizes.push(scale_at(i) + (scale_at((i + 1) % n) - scale_at(i)) * t);
+        }
+    }
+    if !closed {
+        points.push(path[n - 1]);
+        sizes.push(scale_at(n - 1));
+    }
+    let count = points.len();
+    let along = |i: usize| normalize(sub(points[(i + 1) % count], points[i]));
+    let last = if closed { count } else { count - 1 };
+    // The section's axes at each segment, turned no more than the path itself turns.
+    let up = if along(0)[1].abs() > 0.999 { [0.0, 0.0, -1.0] } else { [0.0, 1.0, 0.0] };
+    let u = normalize(cross(up, along(0)));
+    let mut frames = vec![(u, cross(along(0), u))];
+    for i in 1..last {
+        let (u, v) = frames[i - 1];
+        let turn = between(along(i - 1), along(i));
+        frames.push((rotate(turn, u), rotate(turn, v)));
+    }
+    if closed {
+        // The axes come round turned by some angle: undo it evenly along the way.
+        let back = rotate(between(along(last - 1), along(0)), frames[last - 1].0);
+        let off = dot(back, frames[0].1).atan2(dot(back, frames[0].0)) / (last - 1).max(1) as f64;
+        for (i, (u, v)) in frames.iter_mut().enumerate() {
+            let q = axis_angle(along(i), -off * i as f64);
+            (*u, *v) = (rotate(q, *u), rotate(q, *v));
+        }
+    }
+    let ring = |i: usize| -> Vec<[f64; 3]> {
+        let before = if closed { (i + last - 1) % last } else { i.saturating_sub(1) };
+        let after = if closed { i } else { i.min(last - 1) };
+        let (t, (u, v)) = (along(before), frames[before]);
+        // The plane that halves the corner, so that the pipe keeps its width around it.
+        let miter = normalize(add(t, along(after)));
+        section
+            .iter()
+            .map(|[x, y]| {
+                let q = add(scale(u, x * sizes[i]), scale(v, y * sizes[i]));
+                let slide = -dot(q, miter) / dot(t, miter).max(0.2);
+                add(points[i], add(q, scale(t, slide)))
+            })
+            .collect()
+    };
+    skin(&(0..count).map(ring).collect::<Vec<_>>(), closed)
+}
+
+/// The least rotation that turns unit `a` onto unit `b`.
+fn between(a: [f64; 3], b: [f64; 3]) -> [f64; 4] {
+    let axis = cross(a, b);
+    if length(axis) < 1e-12 { [0.0, 0.0, 0.0, 1.0] } else { axis_angle(normalize(axis), length(axis).atan2(dot(a, b))) }
+}
+
+/// Rings of equally many points, each counter-clockwise seen from the next one, joined in
+/// order, with caps on the ends unless the last joins the first.
+fn skin(rings: &[Vec<[f64; 3]>], closed: bool) -> TriMesh {
+    let n = rings.first().map_or(0, Vec::len);
+    if rings.len() < 2 || n < 3 {
+        return TriMesh::default();
+    }
+    let mut out = vec![];
+    for i in 0..if closed { rings.len() } else { rings.len() - 1 } {
+        let (a, b) = (&rings[i], &rings[(i + 1) % rings.len()]);
+        for j in 0..n {
+            let k = (j + 1) % n;
+            out.extend([[a[j], a[k], b[k]], [a[j], b[k], b[j]]]);
+        }
+    }
+    if !closed {
+        let cap = |r: &[[f64; 3]]| polyhedron(r, &[(0..n as u32).collect()]).expect("its own corners");
+        let mut ends = [cap(&rings[0]), cap(&rings[rings.len() - 1])];
+        ends[0].triangles.iter_mut().for_each(|t| t.swap(1, 2));
+        let point = |m: &TriMesh, i: u32| m.positions[i as usize].map(f64::from);
+        out.extend(ends.iter().flat_map(|m| m.triangles.iter().map(|t| t.map(|i| point(m, i)))));
+    }
+    soup(out.into_iter())
+}
+
+/// `count` copies of `item`, its lowest point set on `surface` and its Y along the normal or
+/// `upright`, at a random spot, turn and size within `size`, all from `seed`.
+pub fn scatter(surface: &TriMesh, item: &TriMesh, count: u32, size: [f64; 2], upright: bool, seed: f32) -> TriMesh {
+    let corner = |i: u32| surface.positions[i as usize].map(f64::from);
+    let mut reach = 0.0;
+    let sums: Vec<f64> = surface
+        .triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(corner);
+            reach += length(cross(sub(b, a), sub(c, a)));
+            reach
+        })
+        .collect();
+    let base = item.positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+    let mut out = TriMesh::default();
+    if reach == 0.0 {
+        return out;
+    }
+    for i in 0..count {
+        let random = |k: f32| f64::from(crate::field::unit(&[seed, i as f32, k]));
+        let t = surface.triangles[sums.partition_point(|s| *s < random(0.0) * reach).min(sums.len() - 1)];
+        let [a, b, c] = t.map(corner);
+        let (r, s) = (random(1.0).sqrt(), random(2.0));
+        let at = add(scale(a, 1.0 - r), add(scale(b, r * (1.0 - s)), scale(c, r * s)));
+        let normal = if upright { [0.0, 1.0, 0.0] } else { normalize(cross(sub(b, a), sub(c, a))) };
+        let turn = mul(between([0.0, 1.0, 0.0], normal), axis_angle([0.0, 1.0, 0.0], 2.0 * PI * random(3.0)));
+        let k = size[0] + (size[1] - size[0]) * random(4.0);
+        let first = out.positions.len() as u32;
+        let place = |p: &[f32; 3]| [p[0], p[1] - base, p[2]].map(|c| f64::from(c) * k);
+        out.positions.extend(item.positions.iter().map(|p| add(at, rotate(turn, place(p))).map(|c| c as f32)));
+        out.normals.extend(item.normals.iter().map(|n| rotate(turn, n.map(f64::from)).map(|c| c as f32)));
+        out.uvs.extend(&item.uvs);
+        out.triangles.extend(item.triangles.iter().map(|t| t.map(|i| i + first)));
+        out.parts.extend(&item.parts);
+    }
+    out
 }
 
 /// The polygons extruded `depth` along +Z, the front edge rounded by `f` in `QUARTER`
