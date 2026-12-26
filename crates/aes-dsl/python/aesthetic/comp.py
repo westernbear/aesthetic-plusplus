@@ -189,11 +189,14 @@ def transition(
     zoom_target: tuple[float, float] | None = None,
     tile_size: float | None = None,
     invert_flash: bool = False,
+    reverse: bool = False,
+    match_id: str | None = None,
 ) -> CompTransition:
-    """Scene transition between consecutive shots in a multi-shot timeline."""
+    """Overlap consecutive shots. match_move follows the same top-level layer ID in both."""
     return CompTransition(
         kind=kind, duration=duration, direction=float(direction), color=color, colors=tuple(colors),
         ease=ease, zoom_target=zoom_target, tile_size=tile_size, invert_flash=invert_flash,
+        reverse=reverse, match_id=match_id,
     )
 
 
@@ -236,6 +239,7 @@ def comp(
     if total is None:
         if len(shot_tuple) > 0:
             acc = 0
+            available = 0
             for idx in range(len(shot_tuple)):
                 sh = shot_tuple[idx]
                 overlap = 0
@@ -243,8 +247,9 @@ def comp(
                 if idx > 0:
                     if tr is not None:
                         if tr.kind != "cut":
-                            overlap = min(tr.duration, sh.frames, acc)
+                            overlap = min(tr.duration, sh.frames, available)
                 acc = acc + sh.frames - overlap
+                available = sh.frames - overlap
             total = max(1, acc)
         else:
             total = 90

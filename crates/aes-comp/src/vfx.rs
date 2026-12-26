@@ -1045,14 +1045,29 @@ pub(crate) fn render_particles(spec: &ParticlesSpec, width: u16, height: u16, f:
 
 // --- Multi-Shot Transition Compositor ---
 
+impl Transition {
+    pub(crate) fn progress(&self, raw: f64) -> f64 {
+        let p = raw.clamp(0.0, 1.0);
+        self.ease.map_or(p, |e| ease(e, p)).clamp(0.0, 1.0)
+    }
+}
+
 /// Blends outgoing shot `a` and incoming shot `b` at normalized transition progress `raw_p` in [0, 1].
 pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f64) -> Pixmap {
-    let p = tr.ease.map_or(raw_p.clamp(0.0, 1.0), |e| ease(e, raw_p.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+    let p = tr.progress(raw_p);
+    // Invert the geometry while preserving the outgoing and incoming endpoints.
+    let (a, b, p) = if tr.reverse == Some(true) { (b, a, 1.0 - p) } else { (a, b, p) };
+    if p <= 0.0 {
+        return a.clone();
+    }
+    if p >= 1.0 {
+        return b.clone();
+    }
     let (w, h) = (usize::from(a.width()), usize::from(a.height()));
     let mut out = Pixmap::new(a.width(), a.height());
     match tr.kind {
         TransitionKind::Cut => return if p < 0.5 { a.clone() } else { b.clone() },
-        TransitionKind::Crossfade => {
+        TransitionKind::Crossfade | TransitionKind::MatchMove => {
             for ((o, pa), pb) in out.data_mut().iter_mut().zip(a.data()).zip(b.data()) {
                 *o = PremulRgba8 {
                     r: mix_u8(pa.r, pb.r, p),
@@ -1062,13 +1077,7 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                 };
             }
         }
-        TransitionKind::WhipPan => {
-            if p <= 0.0 {
-                return a.clone();
-            }
-            if p >= 1.0 {
-                return b.clone();
-            }
+        TransitionKind::WhipPan | TransitionKind::Slide => {
             let (wf, hf) = (w as f64, h as f64);
             let rad = tr.direction.to_radians();
             let (dx, dy) = (rad.cos(), rad.sin());
@@ -1078,7 +1087,7 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
             let travel = scale_x.min(scale_y);
             let shift_x = dx * travel;
             let shift_y = dy * travel;
-            let blur_len = (p * PI).sin() * 28.0;
+            let blur_len = if tr.kind == TransitionKind::Slide { 0.0 } else { (p * PI).sin() * 28.0 };
             let taps = if blur_len > 1.0 { 7 } else { 1 };
             let sample_clamped = |img: &Pixmap, sx: f64, sy: f64| {
                 picture::sample(img, Point::new(sx.clamp(0.5, (wf - 0.5).max(0.5)), sy.clamp(0.5, (hf - 0.5).max(0.5))))
@@ -1146,7 +1155,9 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                     let bx = cx + (px - cx) / zoom_b;
                     let by = cy + (py - cy) / zoom_b;
                     let pa = picture::sample(a, Point::new(ax, ay));
-                    let pb = picture::sample(b, Point::new(bx, by));
+                    // Incoming pixels outside the zoom aperture must not darken the edges.
+                    let pb =
+                        picture::sample(b, Point::new(bx.clamp(0.5, w as f64 - 0.5), by.clamp(0.5, h as f64 - 0.5)));
                     let mix_t = ((p - 0.25) / 0.5).clamp(0.0, 1.0);
                     out.data_mut()[y * w + x] = PremulRgba8 {
                         r: mix_u8(pa.r, pb.r, mix_t),
@@ -1158,12 +1169,6 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
             }
         }
         TransitionKind::Wipe => {
-            if p <= 0.0 {
-                return a.clone();
-            }
-            if p >= 1.0 {
-                return b.clone();
-            }
             let rad = tr.direction.to_radians();
             let (dx, dy) = (rad.cos(), rad.sin());
             let norm = (dx.abs() + dy.abs()).max(1e-6);
@@ -1202,7 +1207,7 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                 }
             }
         }
-        TransitionKind::Flash => {
+        TransitionKind::Flash | TransitionKind::Dip => {
             let base = if p < 0.5 { a } else { b };
             if tr.invert_flash {
                 let amt = (p * PI).sin().powf(0.5);
@@ -1215,8 +1220,9 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                     };
                 }
             } else {
-                let fc = tr.color.as_deref().and_then(rgba).unwrap_or([255, 255, 255, 255]);
-                let amt = (p * PI).sin();
+                let dip = tr.kind == TransitionKind::Dip;
+                let fc = tr.color.as_deref().and_then(rgba).unwrap_or(if dip { [0, 0, 0, 255] } else { [255; 4] });
+                let amt = if dip { 1.0 - (2.0 * p - 1.0).abs() } else { (p * PI).sin() };
                 for (o, px) in out.data_mut().iter_mut().zip(base.data()) {
                     *o = PremulRgba8 {
                         r: mix_u8(px.r, fc[0], amt),
@@ -1228,12 +1234,6 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
             }
         }
         TransitionKind::TileMatrix | TransitionKind::HalftoneWave => {
-            if p <= 0.0 {
-                return a.clone();
-            }
-            if p >= 1.0 {
-                return b.clone();
-            }
             let tile = tr.tile_size.unwrap_or((w.min(h) as f64 / 18.0).max(8.0)).clamp(4.0, 256.0);
             let (dx, dy) = (tr.direction.to_radians().cos(), tr.direction.to_radians().sin());
             let norm = (dx.abs() + dy.abs()).max(1e-6);
@@ -1254,7 +1254,7 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                         TransitionKind::HalftoneWave => proj,
                         _ => 0.0,
                     };
-                    let local_p = ((p * 1.45 - order * 0.45) / 0.55).clamp(0.0, 1.0);
+                    let local_p = ((p - order * 0.45) / 0.55).clamp(0.0, 1.0);
                     let lx = (x as f64 + 0.5 - cx_t).abs();
                     let ly = (y as f64 + 0.5 - cy_t).abs();
                     let inside = match tr.kind {
@@ -1262,17 +1262,12 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                         _ => lx.max(ly) <= local_p * tile * 0.52,
                     };
                     let idx = y * w + x;
-                    out.data_mut()[idx] = if inside { b.data()[idx] } else { a.data()[idx] };
+                    out.data_mut()[idx] = if local_p > 0.0 && inside { b.data()[idx] } else { a.data()[idx] };
                 }
             }
         }
         TransitionKind::MosaicRing => {
-            if p <= 0.0 {
-                return a.clone();
-            }
-            if p >= 1.0 {
-                return b.clone();
-            }
+            let tint = tr.color.as_deref().and_then(rgba);
             let tile = tr.tile_size.unwrap_or((w.min(h) as f64 / 16.0).max(8.0)).clamp(4.0, 256.0);
             let [tx, ty] = tr.zoom_target.unwrap_or([0.5, 0.5]);
             let (cx, cy) = (tx * w as f64, ty * h as f64);
@@ -1309,10 +1304,14 @@ pub(crate) fn blend_transition(a: &Pixmap, b: &Pixmap, tr: &Transition, raw_p: f
                         let tile_pulse = (t_ring * PI).sin();
                         let inset = tile * (0.46 - 0.14 * tile_pulse);
                         if lx.max(ly) <= inset {
+                            let pulse = |a, b, c: usize| {
+                                let base = mix_u8(a, b, t_ring);
+                                tint.map_or(base, |t| mix_u8(base, t[c], tile_pulse * f64::from(t[3]) / 255.0))
+                            };
                             out.data_mut()[idx] = PremulRgba8 {
-                                r: mix_u8(pa.r, pb.r, t_ring),
-                                g: mix_u8(pa.g, pb.g, t_ring),
-                                b: mix_u8(pa.b, pb.b, t_ring),
+                                r: pulse(pa.r, pb.r, 0),
+                                g: pulse(pa.g, pb.g, 1),
+                                b: pulse(pa.b, pb.b, 2),
                                 a: 255,
                             };
                         } else {

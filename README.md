@@ -89,7 +89,7 @@ scene = ae.comp("reel", size=(1280, 720), fps=30.0, shots=[s0], audio=[audio_tra
 You need a stable Rust toolchain that supports edition 2024 (`rustup update stable`), cmake
 (it builds manifold), a Vulkan driver (Mesa's lavapipe will do), and ffmpeg for video.
 
-`cargo install aesthetic_plusplus` installs the command, `aes`. The examples are in this repository:
+`cargo install aesthetic_plusplus --version 0.0.3 --locked` installs the command, `aes`. The examples are in this repository:
 
 ```sh
 git clone https://github.com/westernbear/aesthetic-plusplus.git

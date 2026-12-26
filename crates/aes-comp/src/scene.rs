@@ -73,6 +73,9 @@ pub enum TransitionKind {
     #[default]
     Cut,
     Crossfade,
+    MatchMove,
+    Slide,
+    Dip,
     WhipPan,
     ZoomThrough,
     Wipe,
@@ -103,6 +106,30 @@ pub struct Transition {
     pub tile_size: Option<f64>,
     #[serde(default)]
     pub invert_flash: bool,
+    pub reverse: Option<bool>,
+    pub match_id: Option<String>,
+}
+
+impl Scene {
+    /// Global start and effective overlap. The compositor has two inputs, so
+    /// an incoming transition cannot consume a previous transition's frames.
+    pub fn shot_spans(&self) -> Vec<(u64, u64)> {
+        let (mut cursor, mut available) = (0u64, 0u64);
+        self.shots
+            .iter()
+            .map(|shot| {
+                let overlap = shot
+                    .transition_in
+                    .as_ref()
+                    .filter(|t| t.kind != TransitionKind::Cut)
+                    .map_or(0, |t| t.duration.min(shot.frames).min(available));
+                let start = cursor.saturating_sub(overlap);
+                available = shot.frames - overlap;
+                cursor = start.saturating_add(shot.frames);
+                (start, overlap)
+            })
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -2104,7 +2131,7 @@ impl Scene {
         };
         motion().map_err(|e| bad(Some("#motion_blur".into()), e))?;
         check_elements(&self.elements, depth)?;
-        for shot in &self.shots {
+        for (index, shot) in self.shots.iter().enumerate() {
             if shot.frames == 0 || shot.frames > MAX_FRAMES {
                 return Err(bad(Some(shot.id.clone()), "a shot has 1 to MAX_FRAMES frames".into()));
             }
@@ -2112,6 +2139,25 @@ impl Scene {
             check_camera(&shot.camera).map_err(|e| bad(Some(shot.id.clone()), e))?;
             check_post(&shot.post).map_err(|e| bad(Some(shot.id.clone()), e))?;
             check_elements(&shot.elements, depth)?;
+            if let Some(tr) = &shot.transition_in
+                && tr.kind == TransitionKind::MatchMove
+            {
+                let err = || {
+                    bad(
+                        Some(shot.id.clone()),
+                        "match_move needs an overlap and one shared top-level match_id in both adjacent shots".into(),
+                    )
+                };
+                let Some(id) = tr.match_id.as_deref().filter(|s| !s.is_empty()) else { return Err(err()) };
+                if index == 0
+                    || tr.duration == 0
+                    || self.shots[index - 1..=index]
+                        .iter()
+                        .any(|s| s.elements.iter().filter(|e| e.id == id).count() != 1)
+                {
+                    return Err(err());
+                }
+            }
         }
         for audio in &self.audio {
             if !audio.start.is_finite()

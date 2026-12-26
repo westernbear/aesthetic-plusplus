@@ -170,7 +170,7 @@ extends `/2` with multi-shot motion graphics, procedural VFX, reactive UI, audio
 
 | Feature | Details |
 |---|---|
-| Multi-shot timeline & transitions | `shots[]` with `transition_in`: `cut`, `crossfade`, `whip_pan`, `zoom_through`, `wipe`, `flash`, `tile_matrix`, `mosaic_ring`, `circle_wipe`, `band_wipe` |
+| Multi-shot timeline & transitions | `shots[]` with `transition_in`: `cut`, `crossfade`, `match_move`, `slide`, `whip_pan`, `zoom_through`, `wipe`, `flash`, `dip`, `tile_matrix`, `halftone_wave`, `mosaic_ring`, `iris` |
 | 2D/2.5D virtual camera | Per-shot `camera` tracks (`x`, `y`, `zoom`, `roll`, `rx`, `ry`) and deterministic `shake` |
 | Groups, viewports, mattes & adjustments | Real `group` hierarchy with `overflow_clip`/`corner_radius`/scroll tracks; `matte` (`alpha`, `alpha_invert`, `luma`, `luma_invert`); animated inset, SVG path, and gradient `clip`; region `adjustment` layers (`blur`, `grayscale`, `invert`, `tint`, `chromatic_aberration`) |
 | Extended blends, VFX & shaders | `add`, `color_dodge`, `difference`, `exclusion` blends; `vfx` stack (`bloom`, `sheen`, `chromatic`, `refract`, `barrel`, `halftone`, `mosaic`, `echo`); procedural `shader` (`aurora`, `swirl`, `noise`, `dot_grid`, `crosshair_grid`, `checkerboard`, `radial_glow`, `liquid_wave`) |

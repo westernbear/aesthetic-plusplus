@@ -4,6 +4,24 @@ use aesthetic_plusplus_dsl::{Compiled, compile_comp, compile_file, compile_with_
 use std::collections::BTreeMap;
 
 #[test]
+fn reference_bridges_are_typed_and_do_not_triple_overlap() {
+    let comp = compile_comp(
+        r#"
+import aesthetic as ae
+mark = ae.layer.shape("lead", 50, 24)
+a = ae.shot("a", 24, [mark])
+b = ae.shot("b", 12, [mark], transition_in=ae.transition("match_move", 8, match_id="lead"))
+c = ae.shot("c", 12, transition_in=ae.transition("iris", 10, reverse=True))
+scene = ae.comp("check", shots=[a,b,c])
+"#,
+    )
+    .unwrap();
+    assert_eq!(comp.frames, 36);
+    assert_eq!(comp.shots[1].transition_in.as_ref().unwrap().match_id.as_deref(), Some("lead"));
+    assert_eq!(comp.shots[2].transition_in.as_ref().unwrap().reverse, Some(true));
+}
+
+#[test]
 fn comp_program_compiles_to_keepframe_scene_3() {
     let src = r##"
 import aesthetic as ae

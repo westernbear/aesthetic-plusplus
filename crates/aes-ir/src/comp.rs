@@ -813,6 +813,9 @@ pub struct CompUiModel {
 pub enum CompTransitionKind {
     Cut,
     Crossfade,
+    MatchMove,
+    Slide,
+    Dip,
     WhipPan,
     ZoomThrough,
     Wipe,
@@ -835,6 +838,8 @@ pub struct CompTransition {
     pub zoom_target: Option<[f64; 2]>,
     pub tile_size: Option<f64>,
     pub invert_flash: bool,
+    pub reverse: Option<bool>,
+    pub match_id: Option<String>,
 }
 
 #[dsl]

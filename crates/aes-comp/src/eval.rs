@@ -163,6 +163,18 @@ impl PathFollow {
     }
 }
 
+pub(crate) fn tilt_view(w: f64, h: f64, rx_deg: f64, ry_deg: f64) -> Homography {
+    let (cx, cy) = (w * 0.5, h * 0.5);
+    let d = w * (50.0 / 36.0);
+    let (a, b) = (rx_deg.to_radians(), ry_deg.to_radians());
+    let axes = [[b.cos(), a.sin() * b.sin(), -a.cos() * b.sin()], [0.0, a.cos(), a.sin()]];
+    let axis = |u: f64, v: f64, z: f64| [u - cx * z / d, v - cy * z / d, -z / d];
+    let i = axis(axes[0][0], axes[0][1], axes[0][2]);
+    let j = axis(axes[1][0], axes[1][1], axes[1][2]);
+    let hom = Homography([[i[0], j[0], cx], [i[1], j[1], cy], [i[2], j[2], 1.0]]);
+    hom.then(Place::Flat(Affine::translate((-cx, -cy))).homography())
+}
+
 impl Camera2d {
     /// 2D view transform mapping world/stage coordinates into screen pixels on frame `f`.
     pub fn view_affine(&self, f: f64, fps: f64, size: [u32; 2]) -> Affine {
@@ -379,7 +391,22 @@ impl Element {
 
     /// The smallest upright box around it: x0, y0, x1, y1.
     pub fn bbox(&self, f: f64, size: [u32; 2]) -> Option<[f64; 4]> {
-        self.place_at(f, size, [0.0; 2]).homography().bbox(self.canonical.rect())
+        self.bounds_under(f, size, Affine::IDENTITY)
+    }
+
+    pub(crate) fn bounds_under(&self, f: f64, size: [u32; 2], view: Affine) -> Option<[f64; 4]> {
+        self.place_at(f, size, [0.0; 2]).under(view).homography().bbox(self.frame_rect(f))
+    }
+
+    fn frame_rect(&self, f: f64) -> Rect {
+        let mut rect = self.canonical.rect();
+        if let Some(shape) = &self.shape {
+            let w = shape.width.as_ref().map_or(rect.width(), |t| t.at(f)).max(0.0);
+            let h = shape.height.as_ref().map_or(rect.height(), |t| t.at(f)).max(0.0);
+            let [x, y] = self.canonical.anchor;
+            rect = Rect::new(-x * w, -y * h, (1.0 - x) * w, (1.0 - y) * h);
+        }
+        rect
     }
 
     /// Each glyph's column in the box's pixels, and how far it has come in; empty without any or
@@ -398,6 +425,58 @@ impl Element {
 }
 
 impl Scene {
+    /// Geometry used by inspect. Clip masks and transition mattes are not applied.
+    pub fn inspect_bounds(
+        &self,
+        el: &Element,
+        shot: Option<usize>,
+        local: f64,
+        global: f64,
+        matched: Option<[f64; 4]>,
+    ) -> Option<[f64; 4]> {
+        if !el.shows(local) {
+            return None;
+        }
+        let camera = shot.and_then(|i| self.shots.get(i)).and_then(|s| s.camera.as_ref());
+        let affine = |c: &Camera2d, t| c.view_affine(t, self.fps, self.size);
+        let local_view = camera.map_or(Affine::IDENTITY, |c| affine(c, local));
+        let tilt = |c: &Camera2d, t| {
+            let (x, y) = c.tilt_deg(t);
+            tilt_view(self.size[0] as f64, self.size[1] as f64, x, y)
+        };
+        let (mut matrix, rect) = if let Some([x, y, u, v]) = matched {
+            (Place::Flat(Affine::IDENTITY).homography(), Rect::new(x, y, u, v))
+        } else {
+            (el.place_at(local, self.size, [0.0; 2]).under(local_view).homography(), el.frame_rect(local))
+        };
+        if let Some(c) = camera {
+            matrix = tilt(c, local).then(matrix);
+        }
+        if let Some(c) = &self.camera {
+            matrix = tilt(c, global).then(Place::Flat(affine(c, global)).homography()).then(matrix);
+        }
+        matrix.bbox(rect)
+    }
+
+    /// Bounds for a shared element after the two camera views, before camera tilt.
+    pub fn match_box(&self, incoming: usize, fa: f64, fb: f64, raw: f64) -> Option<(&str, [f64; 4])> {
+        let tr = self.shots.get(incoming)?.transition_in.as_ref()?;
+        if tr.kind != crate::scene::TransitionKind::MatchMove {
+            return None;
+        }
+        let id = tr.match_id.as_deref()?;
+        let bounds = |i: usize, f: f64| {
+            let sh = &self.shots[i];
+            let el = sh.elements.iter().find(|e| e.id == id && e.shows(f))?;
+            let view = sh.camera.as_ref().map_or(Affine::IDENTITY, |c| c.view_affine(f, self.fps, self.size));
+            el.bounds_under(f, self.size, view)
+        };
+        let a = bounds(incoming.checked_sub(1)?, fa)?;
+        let b = bounds(incoming, fb)?;
+        let p = tr.progress(raw);
+        Some((id, std::array::from_fn(|k| a[k] + p * (b[k] - a[k]))))
+    }
+
     /// The elements that show on frame `f`, the lowest first.
     pub fn stack(&self, f: f64) -> Vec<usize> {
         stack_of(&self.elements, f)

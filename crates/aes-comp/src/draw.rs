@@ -287,17 +287,7 @@ impl Stage {
         };
         let mut shots = vec![];
         if !scene.shots.is_empty() {
-            let mut cursor = 0u64;
-            for (si, sh) in scene.shots.iter().enumerate() {
-                let overlap = if si > 0
-                    && let Some(tr) = &sh.transition_in
-                    && tr.kind != TransitionKind::Cut
-                {
-                    tr.duration.min(sh.frames).min(cursor)
-                } else {
-                    0
-                };
-                let start = cursor.saturating_sub(overlap);
+            for (sh, (start, overlap)) in scene.shots.iter().zip(scene.shot_spans()) {
                 let sub_scene = Scene {
                     schema: scene.schema.clone(),
                     size: scene.size,
@@ -317,11 +307,13 @@ impl Stage {
                         stage,
                         start,
                         frames: sh.frames,
-                        transition_in: sh.transition_in.clone(),
+                        transition_in: sh.transition_in.clone().map(|mut t| {
+                            t.duration = overlap;
+                            t
+                        }),
                     }),
                     None => whole = false,
                 }
-                cursor = start + sh.frames;
             }
         }
         let mut audio = vec![];
@@ -674,8 +666,21 @@ impl Stage {
 
     fn raw_draw(&self, pen: &mut Pen, clips: &Pictures, f: f64) -> Pixmap {
         if !self.shots.is_empty() {
-            return self.draw_shots(pen, clips, f);
+            let composite = self.draw_shots(pen, clips, f);
+            // The master camera runs on the film clock, including during overlaps.
+            if let Some(cam) = &self.scene.camera {
+                let view = cam.view_affine(f, self.scene.fps, self.scene.size);
+                let (rx, ry) = cam.tilt_deg(f);
+                if view != Affine::IDENTITY || rx != 0.0 || ry != 0.0 {
+                    return warp_camera(&composite, view, rx, ry);
+                }
+            }
+            return composite;
         }
+        self.draw_layers(pen, clips, f, None)
+    }
+
+    fn draw_layers(&self, pen: &mut Pen, clips: &Pictures, f: f64, target: Option<(&str, [f64; 4])>) -> Pixmap {
         let [w, h] = self.scene.size;
         let Pen { ctx, resources } = pen;
         ctx.reset();
@@ -693,7 +698,20 @@ impl Stage {
         let cam_view =
             self.scene.camera.as_ref().map_or(Affine::IDENTITY, |c| c.view_affine(f, self.scene.fps, self.scene.size));
         for i in self.scene.stack(f) {
-            self.element_item(ctx, resources, clips, &self.scene.elements[i], &self.looks[i], cam_view, f, true);
+            let el = &self.scene.elements[i];
+            let mut view = cam_view;
+            if let Some((id, [l, t, r, b])) = target
+                && el.id == id
+                && let Some([x, y, u, v]) = el.bounds_under(f, self.scene.size, cam_view)
+                && u - x > 1e-6
+                && v - y > 1e-6
+            {
+                view = Affine::translate((l, t))
+                    * Affine::scale_non_uniform((r - l) / (u - x), (b - t) / (v - y))
+                    * Affine::translate((-x, -y))
+                    * cam_view;
+            }
+            self.element_item(ctx, resources, clips, el, &self.looks[i], view, f, true);
         }
         ctx.flush();
         let mut out = Pixmap::new(w as u16, h as u16);
@@ -701,7 +719,7 @@ impl Stage {
         if let Some(cam) = &self.scene.camera {
             let (rx, ry) = cam.tilt_deg(f);
             if rx != 0.0 || ry != 0.0 {
-                out = warp_camera_tilt(&out, rx, ry);
+                out = warp_camera(&out, Affine::IDENTITY, rx, ry);
             }
         }
         out
@@ -711,30 +729,35 @@ impl Stage {
     /// Uses pre-decoded per-shot `Pictures` from `Reel::at` when available so video/3D decoding is O(N).
     fn draw_shots(&self, pen: &mut Pen, clips: &Pictures, f: f64) -> Pixmap {
         let [w, h] = self.scene.size;
-        let draw_shot = |pen: &mut Pen, si: usize, local_f: f64| -> Pixmap {
+        let draw_shot = |pen: &mut Pen, si: usize, local_f: f64, target: Option<(&str, [f64; 4])>| -> Pixmap {
             let s = &self.shots[si];
-            if let Some(shot_clips) = clips.shots.get(&si) {
-                s.stage.draw(pen, shot_clips, local_f)
+            let fallback;
+            let pictures = if let Some(items) = clips.shots.get(&si) {
+                items
             } else {
-                let shot_clips = Reel::new(&s.stage).at(local_f).unwrap_or_default();
-                s.stage.draw(pen, &shot_clips, local_f)
-            }
+                fallback = Reel::new(&s.stage).at(local_f).unwrap_or_default();
+                &fallback
+            };
+            let mut out = s.stage.draw_layers(pen, pictures, local_f, target);
+            s.stage.apply_post(&mut out, local_f);
+            out
         };
         let active = self.active_shots(f);
         match active.as_slice() {
             [(si_a, lf_a), (si_b, lf_b)] => {
                 let curr = &self.shots[*si_b];
-                let pa = draw_shot(pen, *si_a, *lf_a);
-                let pb = draw_shot(pen, *si_b, *lf_b);
                 if let Some(tr) = &curr.transition_in
                     && tr.duration > 0
                 {
-                    let p = ((f - curr.start as f64) / tr.duration as f64).clamp(0.0, 1.0);
+                    let p = if tr.duration == 1 { 0.5 } else { *lf_b / tr.duration as f64 };
+                    let target = self.scene.match_box(*si_b, *lf_a, *lf_b, p);
+                    let pa = draw_shot(pen, *si_a, *lf_a, target);
+                    let pb = draw_shot(pen, *si_b, *lf_b, target);
                     return vfx::blend_transition(&pa, &pb, tr, p);
                 }
-                pb
+                draw_shot(pen, *si_b, *lf_b, None)
             }
-            [(si, lf)] => draw_shot(pen, *si, *lf),
+            [(si, lf)] => draw_shot(pen, *si, *lf, None),
             _ => Pixmap::new(w as u16, h as u16),
         }
     }
@@ -1767,25 +1790,18 @@ impl Stage {
 }
 
 /// Applies optional 2.5D perspective tilt to a rendered camera frame.
-fn warp_camera_tilt(src: &Pixmap, rx_deg: f64, ry_deg: f64) -> Pixmap {
+fn warp_camera(src: &Pixmap, view: Affine, rx_deg: f64, ry_deg: f64) -> Pixmap {
     let (w, h) = (f64::from(src.width()), f64::from(src.height()));
-    let (cx, cy) = (w * 0.5, h * 0.5);
-    let d = w * (50.0 / 36.0);
-    let (a, b) = (rx_deg.to_radians(), ry_deg.to_radians());
-    let axes = [[b.cos(), a.sin() * b.sin(), -a.cos() * b.sin()], [0.0, a.cos(), a.sin()]];
-    let axis = |u: f64, v: f64, z: f64| [u - cx * z / d, v - cy * z / d, -z / d];
-    let i = axis(axes[0][0], axes[0][1], axes[0][2]);
-    let j = axis(axes[1][0], axes[1][1], axes[1][2]);
-    let hom = Homography([[i[0], j[0], cx], [i[1], j[1], cy], [i[2], j[2], 1.0]]);
-    let back = hom.inverse();
+    let back = crate::eval::tilt_view(w, h, rx_deg, ry_deg).inverse();
+    let unview = view.inverse();
     let mut out = Pixmap::new(src.width(), src.height());
     let across = usize::from(src.width());
     for (idx, px) in out.data_mut().iter_mut().enumerate() {
         let sx = (idx % across) as f64 + 0.5;
         let sy = (idx / across) as f64 + 0.5;
         let [lx, ly] = back.apply([sx, sy]);
-        let sampled = picture::sample(src, Point::new(lx + cx, ly + cy));
-        *px = PremulRgba8 { r: sampled.r, g: sampled.g, b: sampled.b, a: 255 };
+        let pt = unview * Point::new(lx, ly);
+        *px = picture::sample(src, Point::new(pt.x.clamp(0.5, w - 0.5), pt.y.clamp(0.5, h - 0.5)));
     }
     out
 }

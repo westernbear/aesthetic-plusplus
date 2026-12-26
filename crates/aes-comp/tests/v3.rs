@@ -88,6 +88,8 @@ fn p0_multishot_timeline_and_all_transitions_render() {
     for kind in [
         "cut",
         "crossfade",
+        "slide",
+        "dip",
         "whip_pan",
         "zoom_through",
         "wipe",
@@ -116,6 +118,69 @@ fn p0_multishot_timeline_and_all_transitions_render() {
         // Mid frame is always valid opaque pixels.
         assert_eq!(px(&mid, 32, 32)[3], 255, "{kind} mid opaque");
     }
+}
+
+#[test]
+fn master_camera_continues_through_an_overlap_and_zoom_has_no_black_rim() {
+    let dot = json!({"id":"dot","kind":"shape","visible":[0,19],
+        "canonical":{"width":6,"height":6,"anchor":[0.5,0.5]},
+        "tracks":{"x":{"keys":[{"t":0,"v":60}]},"y":{"keys":[{"t":0,"v":30}]}},
+        "shape":{"fill":"#ffffff"}});
+    let mut fixture = json!({
+        "schema":"keepframe.scene/3","size":[120,60],"fps":30,"frames":30,
+        "background":{"kind":"color","value":"#000000"},
+        "camera":{"x":{"keys":[{"t":0,"v":0},{"t":29,"v":29}]}},
+        "shots":[
+            {"id":"a","frames":20,"elements":[dot],"background":{"kind":"color","value":"#ff0000"}},
+            {"id":"b","frames":20,"elements":[dot],"background":{"kind":"color","value":"#ff0000"},
+             "transition_in":{"kind":"crossfade","duration":10}}
+        ]
+    });
+    let st = open_json(fixture.clone());
+    for f in [0, 9, 10, 15, 19, 20, 29] {
+        let image = draw_at(&st, f as f64);
+        assert_eq!(px(&image, 60 - f, 30), [255; 4]);
+    }
+    fixture["shots"][1]["transition_in"] = json!({"kind":"zoom_through","duration":10,"reverse":true});
+    let frame = draw_at(&open_json(fixture), 15.0);
+    assert_eq!(px(&frame, 0, 0), [255, 0, 0, 255]);
+}
+
+#[test]
+fn shared_layer_moves_without_ghosts_and_reverse_iris_closes() {
+    let stage = |tr: serde_json::Value| {
+        let mark = |x: u32| {
+            json!({
+                "id":"mark", "kind":"shape", "visible":[0,19],
+                "canonical":{"width":12,"height":12,"anchor":[0.5,0.5]},
+                "tracks":{"x":{"keys":[{"t":0,"v":x}]},"y":{"keys":[{"t":0,"v":32}]}},
+                "shape":{"fill":"#ffffff"}
+            })
+        };
+        open_json(json!({
+            "schema":"keepframe.scene/3","id":"match","size":[96,64],"fps":30,"frames":30,
+            "background":{"kind":"color","value":"#000000"},
+            "shots":[
+                {"id":"a","frames":20,"elements":[mark(16)],"background":{"kind":"color","value":"#ff0000"}},
+                {"id":"b","frames":20,"elements":[mark(80)],"background":{"kind":"color","value":"#0000ff"},"transition_in":tr}
+            ]
+        }))
+    };
+    let matched = stage(json!({"kind":"match_move","duration":10,"match_id":"mark"}));
+    let mid = draw_at(&matched, 15.0);
+    assert_eq!(px(&mid, 48, 32), [255; 4]);
+    assert_eq!(px(&mid, 16, 32)[1], 0);
+    assert_eq!(px(&mid, 80, 32)[1], 0);
+    let iris = stage(json!({"kind":"iris","duration":10,"reverse":true}));
+    let mid = draw_at(&iris, 15.0);
+    assert_eq!(px(&mid, 48, 32), [255, 0, 0, 255]);
+    assert_eq!(px(&mid, 1, 1), [0, 0, 255, 255]);
+    let dip = stage(json!({"kind":"dip","duration":10}));
+    assert_eq!(px(&draw_at(&dip, 15.0), 48, 32), [0, 0, 0, 255]);
+    let slide = stage(json!({"kind":"slide","duration":10}));
+    let mid = draw_at(&slide, 15.0);
+    assert_eq!(px(&mid, 47, 32), [255, 0, 0, 255]);
+    assert_eq!(px(&mid, 48, 32), [0, 0, 255, 255]);
 }
 
 #[test]

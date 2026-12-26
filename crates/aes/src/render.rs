@@ -185,29 +185,11 @@ impl Shot {
     fn inspect_comp(&self, file: Value) -> Result<Value, Fail> {
         let scene = self.load_comp(file)?;
         let total = scene.frames;
-        let shot_spans: Vec<(usize, f64, f64)> = {
-            let mut spans = Vec::with_capacity(scene.shots.len());
-            let mut cursor = 0.0f64;
-            for (i, sh) in scene.shots.iter().enumerate() {
-                let dur = sh.frames.max(1) as f64;
-                let overlap = if i > 0 {
-                    sh.transition_in
-                        .as_ref()
-                        .filter(|t| t.kind != aes_comp::TransitionKind::Cut)
-                        .map_or(0.0, |t| (t.duration as f64).min(dur).min(cursor))
-                } else {
-                    0.0
-                };
-                let start = (cursor - overlap).max(0.0);
-                spans.push((i, start, start + dur));
-                cursor = start + dur;
-            }
-            spans
-        };
+        let shot_spans = scene.shot_spans();
         let mut at = vec![];
         for f in self.comp_frames(&scene)? {
-            let element = |e: &aes_comp::Element, lf: f64| {
-                let bbox = if e.shows(lf) { e.bbox(lf, scene.size).map(round) } else { None };
+            let element = |e: &aes_comp::Element, lf: f64, shot: Option<usize>, matched: Option<[f64; 4]>| {
+                let bbox = scene.inspect_bounds(e, shot, lf, f, matched).map(round);
                 let mut said = Map::new();
                 said.insert("bbox".into(), json!(bbox));
                 said.insert("opacity".into(), json!(e.prop(Prop::Opacity, lf)));
@@ -223,14 +205,23 @@ impl Shot {
                 (e.id.clone(), Value::Object(said))
             };
             let elements: Map<String, Value> = if scene.shots.is_empty() {
-                scene.elements.iter().map(|e| element(e, f)).collect()
+                scene.elements.iter().map(|e| element(e, f, None, None)).collect()
             } else {
                 let mut map = Map::new();
-                for &(idx, start, end) in &shot_spans {
+                for (idx, &(start, overlap)) in shot_spans.iter().enumerate() {
+                    let end = (start + scene.shots[idx].frames) as f64;
+                    let start = start as f64;
                     if f >= start && f < end {
                         let lf = f - start;
+                        let matched = if lf < overlap as f64 {
+                            let p = if overlap == 1 { 0.5 } else { lf / overlap as f64 };
+                            scene.match_box(idx, f - shot_spans[idx - 1].0 as f64, lf, p)
+                        } else {
+                            None
+                        };
                         for e in &scene.shots[idx].elements {
-                            let (k, v) = element(e, lf);
+                            let bounds = matched.filter(|(id, _)| *id == e.id).map(|(_, rect)| rect);
+                            let (k, v) = element(e, lf, Some(idx), bounds);
                             map.insert(k, v);
                         }
                     }
