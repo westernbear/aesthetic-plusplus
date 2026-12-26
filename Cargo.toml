@@ -26,31 +26,31 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 quote = "1"
 proc-macro2 = "1"
 
 # 0.5 moved to manifold 4.0, whose API broke on 2026-12-09; 0.4.2 is the last on manifold 3.5.
 # No `parallel`: TBB would make CSG face order depend on thread timing.
-manifold3d = { version = "=0.4.2", default-features = false }
+manifold3d = { version = "=0.5.1", default-features = false }
 parry3d-f64 = "0.31"
 gltf = { version = "1.4", default-features = false, features = ["utils", "names", "extensions", "extras"] }
 wgpu = "31"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 # No `system`: only registry fonts, so a render never depends on the machine's fonts.
-parley = { version = "0.13", default-features = false, features = ["std"] }
+parley = { version = "0.14", default-features = false, features = ["std"] }
 vello_cpu = "0.5"
 skrifa = "0.50"
 # The version `parley` shapes with.
-harfrust = "0.15"
+harfrust = "0.16"
 # Keepframe's own fonts are all WOFF2.
 wuff = "0.2.10"
 ureq = { version = "3", features = ["json"] }
 # The official Claude SDK, async only: `aes-agent` blocks on a one-thread tokio runtime.
-anthropic = { version = "0.3", default-features = false, features = ["rustls"] }
+anthropic = { version = "0.5", default-features = false, features = ["rustls"] }
 tokio = { version = "1", features = ["rt"] }
-base64 = "0.22"
+base64 = "0.23"
 png = "0.18"
 # What texture files come in; `png` above only writes frames.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
