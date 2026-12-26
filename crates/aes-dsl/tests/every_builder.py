@@ -117,3 +117,86 @@ scene = ae.scene(
     look=look,
     fps=24, resolution=(1080, 1920), duration=s(10), shutter=deg(90),
 )
+
+# Exercise every 2D/hybrid composition builder without altering the 3D `scene` golden.
+import aesthetic.comp as comp_mod
+_k = comp_mod.key(0, 100, ease=(0.22, 1.0, 0.36, 1.0))
+_tr = comp_mod.track([_k, (30, 200)], modifiers=[comp_mod.wiggle(4), comp_mod.loop_track(0, 30), comp_mod.speed_ramp([_k])])
+_trs = comp_mod.tracks(x=_tr, y=comp_mod.track([(0, 100)]))
+_grad = comp_mod.gradient([comp_mod.stop(0.0, "#101020"), (1.0, "#304080")])
+_bgs = (
+    comp_mod.bg_color("#0b0d14"),
+    comp_mod.bg_gradient(_grad, [comp_mod.gradient_key(0, _grad)]),
+    comp_mod.bg_image("bg.png"),
+    comp_mod.bg_video("bg.mp4"),
+)
+_cam2d = comp_mod.camera(x=_tr, shake=comp_mod.camera_shake(6.0))
+_mb = comp_mod.motion_blur()
+_post = ae.fx.post(grain=ae.fx.grain(), vignette=ae.fx.vignette(), bloom_threshold=0.7)
+_vfx = [
+    ae.fx.bloom(), ae.fx.sheen(_tr), ae.fx.chromatic(_tr), ae.fx.refract(),
+    ae.fx.barrel(), ae.fx.halftone(), ae.fx.mosaic(_tr), ae.fx.echo(),
+]
+_flt = ae.fx.filter(blur=_tr)
+_shd = ae.fx.shadow()
+_clips = (
+    ae.layer.clip_inset((0.0, 0.0, 100.0, 100.0)),
+    ae.layer.clip_anim_inset(_tr, _tr, _tr, _tr),
+    ae.layer.clip_circle(50.0, 50.0, _tr),
+    ae.layer.clip_path("M0 0L10 10"),
+    ae.layer.clip_gradient([(0.0, 1.0), (1.0, 0.0)]),
+)
+_modes = (
+    ae.layer.typewriter_mode(), ae.layer.scramble_mode(), ae.layer.counter_mode(0, 30, 0, 100),
+    ae.layer.path_text_mode("M0 0L100 0"), ae.layer.slot_wheel_mode(["A", "B"], _tr),
+)
+_txt = ae.layer.text(
+    "t1", "Hi", 200, 60,
+    font_spec=ae.layer.font(),
+    style=ae.layer.text_style(effects=[ae.layer.text_effect("glow")], fade=ae.layer.text_fade([(0.0, 1.0), (1.0, 0.0)])),
+    text_steps=[ae.layer.text_step(0, "Hi")],
+    glyph_reveal=ae.layer.glyphs([0.2, 0.8], [0.0, 2.0]),
+    kinetic_anim=ae.layer.kinetic(),
+    mode=_modes[0],
+    filter=_flt, shadow=[_shd], clip=_clips[0], vfx=_vfx,
+    path_follow=ae.layer.path_follow("M0 0L100 100", _tr),
+)
+_rtxt = ae.layer.rich_text("rt1", [ae.layer.span("Hello")], 200, 60)
+_svg = ae.layer.svg(
+    "v1", (0.0, 0.0, 24.0, 24.0),
+    [ae.layer.svg_path("M0 0L24 24", stroke="#ffffff", dash=ae.layer.svg_dash(10.0), morph_keys=[ae.layer.morph_key(15, "M0 24L24 0")])],
+    100, 100,
+)
+_sp = ae.layer.sprite("sp1", "img.png", 100, 100, tracks=_trs)
+_vid = ae.layer.video("vd1", "clip.webm", 100, 100)
+_shp = ae.layer.shape("sh1", 200, 80, beam=ae.layer.border_beam(), matte=ae.layer.matte(_sp))
+_shdr = ae.layer.shader("sd1", "aurora", 400, 300)
+_adj = ae.layer.adjustment("ad1", 200, 200)
+_pts = ae.layer.particles("pt1", 400, 400)
+_mdl = ae.layer.model("md1", "box.glb", 200, 200)
+_grp2 = ae.layer.group("g1", [_sp, _txt])
+_vp = ae.layer.viewport("vp1", 300, 200, [_rtxt])
+_ui_btn = ae.ui.button("btn", (0.0, 0.0, 100.0, 36.0), "Go", states=[ae.ui.state((0, 30))])
+_ui_card = ae.ui.card("crd", (0.0, 0.0, 200.0, 120.0), children=[_ui_btn])
+_ui_chart = ae.ui.component("ch", (0.0, 0.0, 200.0, 100.0), kind="chart", ui_chart=ae.ui.chart("gauge", [75.0]))
+_ui_code = ae.ui.component("cd", (0.0, 0.0, 200.0, 100.0), kind="code", ui_code=ae.ui.code(["x = 1"]))
+_ui_row = ae.ui.flex_row("row", (0.0, 0.0, 400.0, 100.0), [_ui_card, _ui_chart])
+_ui_col = ae.ui.flex_col("col", (0.0, 0.0, 400.0, 200.0), [_ui_row, _ui_code])
+_ui_lay = ae.ui.layout(mode="flex_row")
+_ui_grid = ae.ui.grid("grd", (0.0, 0.0, 400.0, 200.0), [_ui_col])
+_ui_l = ae.ui.ui_layer("grd", 400, 200)
+_cur = ae.ui.cursor("cur", tracks=_trs)
+_ui_mod = ae.ui.model([_ui_grid])
+_sub_comp = ae.comp("sub", elements=[_shp], background=_bgs[0], camera=_cam2d, post=_post, motion_blur=_mb)
+_s3d = ae.layer.scene3d("s3d", scene, 400, 400, live_textures=[ae.layer.live_texture("screen", comp=_sub_comp)])
+_shot1 = ae.shot("s1", 30, elements=[_grp2, _vp, _svg, _vid, _shdr, _adj, _pts, _mdl, _s3d, _ui_l, _cur], ui=_ui_mod)
+_shot2 = ae.shot("s2", 30, elements=[_shp], transition_in=ae.transition("crossfade", duration=10))
+_aud = [ae.audio.track("bgm", "bgm.mp3"), ae.audio.sfx("pop", "pop.wav", at=0.5), ae.audio.vo("nar", "vo.wav")]
+_comp_full = ae.comp("full", shots=[_shot1, _shot2], audio=_aud)
+_extra_3d_motion = (
+    ae.motion.step(s(0.5)),
+    ae.motion.wiggle(s(1.0)),
+    ae.motion.repeat(ae.hold(s(0.2)), count=2, ping_pong=True),
+    ae.motion.camera_rig_keys("crk", cam, roll=[(s(0), deg(0)), (s(1), deg(15))], shift_x=[(s(0), 0.0)], shift_y=[(s(0), 0.0)]),
+    ae.motion.grade_keys("gk", exposure=[(s(0), 0.0)], contrast=[(s(0), 1.0)], saturation=[(s(0), 1.0)]),
+)

@@ -316,3 +316,95 @@ fn a_duration_of_n_frames_has_n_frames() {
         }
     }
 }
+
+#[test]
+fn step_wiggle_repeat_camera_rig_and_grade_keys_resolve() {
+    let src = r##"
+import aesthetic as ae
+from aesthetic.units import cm, deg, m, s
+
+a = ae.geo.sphere("a", cm(5))
+b = ae.geo.sphere("b", cm(5))
+c = ae.geo.sphere("c", cm(5))
+cam = ae.cam.shot("cam", target=a, distance=m(1))
+motion = ae.par(
+    ae.motion.rise("r", a, by=cm(20), driver=ae.motion.step(s(2))),
+    ae.motion.repeat(ae.motion.rise("r2", b, by=cm(10), driver=ae.motion.ease(s(1), curve="linear")), count=2, ping_pong=True),
+    ae.motion.rise("w", c, by=cm(10), driver=ae.motion.wiggle(s(2), amplitude=0.5, frequency=3.0, seed=7)),
+    ae.motion.camera_rig_keys("rig", cam, roll=[(s(0), deg(0)), (s(2), deg(10))], shift_x=[(s(0), 0.0), (s(2), 0.2)], shift_y=[(s(0), 0.0), (s(2), -0.1)], curve="linear"),
+    ae.motion.grade_keys("grade", exposure=[(s(0), 0.0), (s(2), 1.0)], contrast=[(s(0), 1.0), (s(2), 1.4)], saturation=[(s(0), 1.0), (s(2), 0.6)], curve="linear"),
+)
+look = ae.presets.clean().replace(environment=ae.light.flat("#000000"))
+scene = ae.scene("main", nodes=[a, b, c], camera=cam, look=look, motion=motion)
+"##;
+    let (r, out) = run(&aes_dsl::compile(src).unwrap_or_else(|e| panic!("{e:?}")));
+    let r = r.unwrap_or_else(|| panic!("{out:?}"));
+    let rest_a = r.rest_frame().nodes[&id("a")].0.translation[1];
+    let rest_b = r.rest_frame().nodes[&id("b")].0.translation[1];
+    let rest_c = r.rest_frame().nodes[&id("c")].0.translation[1];
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a}, not {b}");
+    // `rise` enters from -by up to rest (0.0).
+    // Step(2s): holds -0.20m until t=2.0s, then jumps to rest (0.0).
+    near(r.at(1.0).nodes[&id("a")].0.translation[1] - rest_a, -0.20);
+    near(r.at(2.0).nodes[&id("a")].0.translation[1] - rest_a, 0.0);
+    // Ping-pong repeat over 2x1s: t=0 -> -0.10, t=1.0 -> 0.0, t=1.5 -> -0.05, t=2.0 -> -0.10.
+    near(r.at(1.0).nodes[&id("b")].0.translation[1] - rest_b, 0.0);
+    near(r.at(1.5).nodes[&id("b")].0.translation[1] - rest_b, -0.05);
+    near(r.at(2.0).nodes[&id("b")].0.translation[1] - rest_b, -0.10);
+    // Deterministic wiggle moves c away from rest at mid-clip.
+    let wc = r.at(0.73).nodes[&id("c")].0.translation[1] - rest_c;
+    assert!(wc.abs() > 1e-4 && wc.is_finite(), "wiggle offset: {wc}");
+    assert_eq!(wc, r.at(0.73).nodes[&id("c")].0.translation[1] - rest_c);
+    // Camera rig keys interpolate roll and shift.
+    let f1 = r.at(1.0);
+    near(f1.camera.roll, 5f64.to_radians());
+    near(f1.camera.shift[0], 0.1);
+    near(f1.camera.shift[1], -0.05);
+    // Grade keys interpolate exposure/contrast/saturation via Resolved::grade_at.
+    let g1 = r.grade_at(1.0);
+    near(g1.exposure, 0.5);
+    near(g1.contrast, 1.2);
+    near(g1.saturation, 0.8);
+}
+
+#[test]
+fn repeat_ping_pong_reverses_seq_child_order_and_rejects_zero_count() {
+    let src = r##"
+import aesthetic as ae
+from aesthetic.units import cm, m, s
+
+a = ae.geo.sphere("a", cm(5))
+cam = ae.cam.shot("cam", target=a, distance=m(1))
+motion = ae.motion.repeat(
+    ae.seq(
+        ae.motion.move("m1", a, start=(cm(0), cm(0), cm(0)), end=(cm(100), cm(0), cm(0)), driver=ae.motion.ease(s(1), curve="linear")),
+        ae.motion.move("m2", a, start=(cm(100), cm(0), cm(0)), end=(cm(100), cm(200), cm(0)), driver=ae.motion.ease(s(1), curve="linear")),
+    ),
+    count=2,
+    ping_pong=True,
+)
+look = ae.presets.clean().replace(environment=ae.light.flat("#000000"))
+scene = ae.scene("main", nodes=[a], camera=cam, look=look, motion=motion)
+"##;
+    let mut s = aes_dsl::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let (r, out) = run(&s);
+    let r = r.unwrap_or_else(|| panic!("{out:?}"));
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a}, not {b}");
+    let rest = r.rest_frame().nodes[&id("a")].0.translation;
+    // Forward pass: t=0..1 moves X 0->1, t=1..2 moves Y 0->2.
+    // Reverse pass (ping_pong): t=2..3 reverses m2 FIRST (Y 2->0 at X=1), then t=3..4 reverses m1 (X 1->0 at Y=0)!
+    let p25 = r.at(2.5).nodes[&id("a")].0.translation;
+    near(p25[0] - rest[0], 1.0);
+    near(p25[1] - rest[1], 1.0);
+    let p35 = r.at(3.5).nodes[&id("a")].0.translation;
+    near(p35[0] - rest[0], 0.5);
+    near(p35[1] - rest[1], 0.0);
+
+    // count == 0 must be rejected under SLV006.
+    if let Some(Clip::Repeat { count, .. }) = &mut s.motion {
+        *count = 0;
+    }
+    let (r0, found) = run(&s);
+    assert!(r0.is_none());
+    assert!(found.iter().any(|d| d.code == "SLV006"), "expected SLV006 for count=0: {found:?}");
+}

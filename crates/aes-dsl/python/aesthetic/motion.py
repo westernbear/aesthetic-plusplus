@@ -28,6 +28,56 @@ def anticipate(dur: Duration, amount: float = _BACK) -> Driver:
     return _ir.Anticipate(amount=amount, dur=dur)
 
 
+def step(dur: Duration) -> Driver:
+    """Holds the start value for `dur`, then steps instantaneously to the end."""
+    return _ir.Step(dur=dur)
+
+
+def wiggle(dur: Duration, amplitude: float = 0.15, frequency: float = 6.0, seed: int = 1) -> Driver:
+    """Deterministic seeded procedural wiggle driver over `dur`."""
+    return _ir.Wiggle(amplitude=float(amplitude), frequency=float(frequency), dur=dur, seed=seed)
+
+
+def repeat(clip: Clip, count: int = 2, ping_pong: bool = False) -> Clip:
+    """Repeats `clip` `count` times, optionally reversing every alternate cycle."""
+    return _ir.Repeat(clip=clip, count=count, ping_pong=ping_pong)
+
+
+def camera_rig_keys(
+    id: str,
+    target: Camera,
+    roll: Sequence[tuple[Duration, Angle]] = (),
+    shift_x: Sequence[tuple[Duration, float]] = (),
+    shift_y: Sequence[tuple[Duration, float]] = (),
+    curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
+) -> Clip:
+    """Keyframes camera `roll` and lens `shift` offsets."""
+    return _ir.CameraRigKeys(
+        id=id, target=target.id, curve=curve,
+        roll=tuple(_ir.AngleKey(t=t, value=v, bezier=bezier) for t, v in roll),
+        shift_x=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in shift_x),
+        shift_y=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in shift_y),
+    )
+
+
+def grade_keys(
+    id: str,
+    exposure: Sequence[tuple[Duration, float]] = (),
+    contrast: Sequence[tuple[Duration, float]] = (),
+    saturation: Sequence[tuple[Duration, float]] = (),
+    curve: Curve = _CURVE,
+    bezier: tuple[float, float, float, float] | None = None,
+) -> Clip:
+    """Keyframes post-process grade exposure, contrast and saturation."""
+    return _ir.GradeKeys(
+        id=id, curve=curve,
+        exposure=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in exposure),
+        contrast=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in contrast),
+        saturation=tuple(_ir.FactorKey(t=t, value=v, bezier=bezier) for t, v in saturation),
+    )
+
+
 def seq(*clips: Clip) -> Clip:
     return _ir.Seq(clips=clips)
 

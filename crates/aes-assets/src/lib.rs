@@ -156,6 +156,11 @@ impl Registry {
 
     /// A registry in memory, of files the user of a scene brought along.
     pub fn held<const N: usize>(files: [(&str, Kind, Vec<u8>); N]) -> Self {
+        Self::held_iter(files)
+    }
+
+    /// A registry in memory from an iterator of `(key, kind, bytes)` entries.
+    pub fn held_iter<'a>(files: impl IntoIterator<Item = (&'a str, Kind, Vec<u8>)>) -> Self {
         let (mut entries, mut held) = (BTreeMap::new(), BTreeMap::new());
         for (key, kind, bytes) in files {
             let hash = blake3::hash(&bytes).to_hex().to_string();
@@ -164,6 +169,19 @@ impl Registry {
             held.insert(hash, bytes);
         }
         Self { roots: vec![], entries, held }
+    }
+
+    /// Returns a clone of this registry with additional or overridden in-memory files.
+    pub fn with_held<'a>(&self, files: impl IntoIterator<Item = (&'a str, Kind, Vec<u8>)>) -> Self {
+        let mut entries = self.entries.clone();
+        let mut held = self.held.clone();
+        for (key, kind, bytes) in files {
+            let hash = blake3::hash(&bytes).to_hex().to_string();
+            let asset = Asset { kind, license: License::Owned, source: String::new(), parts: vec![] };
+            entries.insert(key.to_owned(), Entry { hash: hash.clone(), asset });
+            held.insert(hash, bytes);
+        }
+        Self { roots: self.roots.clone(), entries, held }
     }
 
     /// The image `key`, or image `n` inside the mesh `m` for `m#n`; RGBA from 0 to 1 as stored.

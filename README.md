@@ -3,10 +3,11 @@
 [![CI](https://github.com/westernbear/aesthetic-plusplus/actions/workflows/ci.yml/badge.svg)](https://github.com/westernbear/aesthetic-plusplus/actions/workflows/ci.yml)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](https://github.com/westernbear/aesthetic-plusplus/blob/main/LICENSE)
 
-A typed subset of Python for describing 3D product shots: geometry, placement, camera, light,
-materials, motion, screen text and look. LLMs write the programs and people read them. The
-compiler reports every error with its line, the expected type and the type it found, so a model
-can repair its own program.
+A typed subset of Python for describing 3D product shots (`ae.scene`) and multi-shot 2D/2.5D/3D
+hybrid motion-graphics compositions (`ae.comp`): geometry, placement, camera, light, materials,
+motion, kinetic typography, reactive UI, shaders, transitions, audio and look. LLMs write the
+programs and people read them. The compiler reports every error with its line, the expected type
+and the type it found, so a model can repair its own program.
 
 aesthetic++ is a research prototype. It tests one hypothesis: given the same model and the same
 budget, an LLM working through this language, its checkers and a render-and-critique loop makes
@@ -17,8 +18,9 @@ better product hero shots than the same LLM writing Blender `bpy` directly.
 
 | Part | State |
 |---|---|
-| Language front end (`aes-dsl`): lexer, parser, type checker, interpreter, IR-to-program emitter | Works. Every example compiles to its golden IR. |
-| IR (`aes-ir`): types, canonical JSON, validation, diff | Works |
+| Language front end (`aes-dsl`): lexer, parser, type checker, interpreter, IR-to-program emitter | Works. Compiles 3D `ae.scene` (32 KiB single-file sandbox) and multi-file 2D/2.5D/3D `ae.comp` (`keepframe.scene/3`, up to 512 KiB). |
+| IR (`aes-ir`): 3D `Scene` + 2D/hybrid `CompScene` (`keepframe.scene/3`), canonical JSON, validation, diff | Works |
+| 2D/2.5D/3D hybrid compositor (`aes-comp`): `keepframe.scene/1–3`, multi-shot transitions, 2D camera, groups/viewports, mattes/VFX/shaders, kinetic text, Flex/Grid UI, cursor, particles, embedded `ae.scene` + live 2D textures, FFmpeg audio muxing | Works. Verified by 22 Chromium pixel-parity tests and v3 regression/CLI tests. |
 | Assets, geometry, scene resolution, checkers, media | Works. The example meshes are primitive stand-ins (`cargo xtask assets`). |
 | Rendering: draft views, AgX grade, GPU path tracer | Works. Tested on lavapipe (software Vulkan); speed on a real GPU is unmeasured. |
 | LLM loop (`aes-agent`): Anthropic, OpenAI, Gemini and OpenAI-compatible clients, repair, judge | Works against mock servers; not yet run against a real model's API. |
@@ -54,6 +56,34 @@ scene = ae.scene(
 )
 ```
 
+For multi-shot 2D/2.5D/3D motion graphics (`keepframe.scene/3`), bind `ae.comp(...)` to `scene`
+(local sibling `.py` modules such as `theme.py` can be imported):
+
+```python
+import aesthetic as ae
+from aesthetic.comp import bg_color, key, track, tracks
+from aesthetic.layer import font, text
+from aesthetic.audio import track as audio_track
+
+s0 = ae.shot(
+    "hero",
+    frames=60,
+    background=bg_color("#0b0c10"),
+    elements=[
+        text(
+            "title",
+            "aesthetic++",
+            600,
+            96,
+            font_spec=font("Inter", size_px=72, weight=700, source="bundled"),
+            color="#f5f6f7",
+            tracks=tracks(x=track([key(0, 340.0)]), y=track([key(0, 312.0)])),
+        ),
+    ],
+)
+scene = ae.comp("reel", size=(1280, 720), fps=30.0, shots=[s0], audio=[audio_track("bgm", "bgm.wav")])
+```
+
 ## Getting started
 
 You need a stable Rust toolchain that supports edition 2024 (`rustup update stable`), cmake
@@ -87,6 +117,7 @@ cargo run -q --bin aes -- compile examples/serum_reveal.py > serum.json
 cargo run -q --bin aes -- render serum.json --out views/            # four draft views as PNG
 cargo run -q --bin aes -- render serum.json --out serum.mp4 --spp 64  # path-traced video
 cargo run -q --bin aes -- render serum.json --out frames/ --spp 64  # PNGs with alpha
+cargo run -q --bin aes -- render reel.py --out reel.mp4            # direct ae.comp render (+ audio)
 cargo run -q --bin aes -- export serum.json --out serum.glb
 ```
 

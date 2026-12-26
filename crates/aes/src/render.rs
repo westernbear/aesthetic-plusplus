@@ -4,7 +4,7 @@ use crate::{Assets, Fail, found, io, read_json};
 use aes_assets::{Registry, write_whole};
 use aes_comp::{Fonts, FrameStats, Kind, Prop, Stage};
 use aes_ir::{Diagnostic, RevealUnit, Scene};
-use aes_media::{Codec, Encoder, Image, nvenc};
+use aes_media::{AudioInput, Codec, Encoder, Image, nvenc};
 use aes_render::{Gpu, Tracer, grade};
 use aes_scene::Resolved;
 use serde_json::{Map, Value, json};
@@ -109,6 +109,20 @@ impl Pick {
     }
 }
 
+/// Reads a `.json` IR/Keepframe scene or compiles a `.py` DSL program into JSON.
+fn read_source(path: &Path) -> Result<Value, Fail> {
+    if path.extension().and_then(|e| e.to_str()) == Some("py") {
+        let compiled = aes_dsl::compile_file(path, &std::collections::BTreeMap::new()).map_err(Fail::Found)?;
+        let val = match compiled {
+            aes_dsl::Compiled::Scene(s) => serde_json::to_value(&s).expect("Scene serializes"),
+            aes_dsl::Compiled::Comp(c) => serde_json::to_value(&c).expect("CompScene serializes"),
+        };
+        Ok(val)
+    } else {
+        read_json(path)
+    }
+}
+
 /// Whether a file is a Keepframe scene: an IR names no schema.
 fn is_comp(file: &Value) -> bool {
     file.get("schema").is_some()
@@ -158,7 +172,7 @@ impl Shot {
 
     /// Where everything is on each frame, in pixels from the top left corner.
     pub fn inspect(&self) -> Result<Value, Fail> {
-        let file = read_json(&self.ir)?;
+        let file = read_source(&self.ir)?;
         if is_comp(&file) { self.inspect_comp(file) } else { self.inspect_ir(file) }
     }
 
@@ -171,17 +185,36 @@ impl Shot {
     fn inspect_comp(&self, file: Value) -> Result<Value, Fail> {
         let scene = self.load_comp(file)?;
         let total = scene.frames;
+        let shot_spans: Vec<(usize, f64, f64)> = {
+            let mut spans = Vec::with_capacity(scene.shots.len());
+            let mut cursor = 0.0f64;
+            for (i, sh) in scene.shots.iter().enumerate() {
+                let dur = sh.frames.max(1) as f64;
+                let overlap = if i > 0 {
+                    sh.transition_in
+                        .as_ref()
+                        .filter(|t| t.kind != aes_comp::TransitionKind::Cut)
+                        .map_or(0.0, |t| (t.duration as f64).min(dur).min(cursor))
+                } else {
+                    0.0
+                };
+                let start = (cursor - overlap).max(0.0);
+                spans.push((i, start, start + dur));
+                cursor = start + dur;
+            }
+            spans
+        };
         let mut at = vec![];
         for f in self.comp_frames(&scene)? {
-            let element = |e: &aes_comp::Element| {
-                let bbox = if e.shows(f) { e.bbox(f, scene.size).map(round) } else { None };
+            let element = |e: &aes_comp::Element, lf: f64| {
+                let bbox = if e.shows(lf) { e.bbox(lf, scene.size).map(round) } else { None };
                 let mut said = Map::new();
                 said.insert("bbox".into(), json!(bbox));
-                said.insert("opacity".into(), json!(e.prop(Prop::Opacity, f)));
+                said.insert("opacity".into(), json!(e.prop(Prop::Opacity, lf)));
                 if e.kind == Kind::Text
                     && let Some(font) = &e.canonical.font
                 {
-                    let scale = e.prop(Prop::Sx, f).abs().max(e.prop(Prop::Sy, f).abs());
+                    let scale = e.prop(Prop::Sx, lf).abs().max(e.prop(Prop::Sy, lf).abs());
                     let px = font.size_px * scale;
                     if px.is_finite() && px > 0.0 {
                         said.insert("size_px".into(), json!(hundredths(px)));
@@ -189,7 +222,21 @@ impl Shot {
                 }
                 (e.id.clone(), Value::Object(said))
             };
-            let elements: Map<String, Value> = scene.elements.iter().map(element).collect();
+            let elements: Map<String, Value> = if scene.shots.is_empty() {
+                scene.elements.iter().map(|e| element(e, f)).collect()
+            } else {
+                let mut map = Map::new();
+                for &(idx, start, end) in &shot_spans {
+                    if f >= start && f < end {
+                        let lf = f - start;
+                        for e in &scene.shots[idx].elements {
+                            let (k, v) = element(e, lf);
+                            map.insert(k, v);
+                        }
+                    }
+                }
+                map
+            };
             at.push(json!({"frame": number(f), "time": f / scene.fps, "elements": elements}));
         }
         Ok(json!({
@@ -320,7 +367,7 @@ impl Delivery<'_> {
 
 impl Render {
     pub fn run(self) -> Result<(), Fail> {
-        let file = read_json(&self.shot.ir)?;
+        let file = read_source(&self.shot.ir)?;
         let rendered: Result<Option<RenderStats>, Fail> =
             if is_comp(&file) { self.draw(file).map(Some) } else { self.trace(file).map(|()| None) };
         match rendered {
@@ -363,15 +410,71 @@ impl Render {
         let fonts = Fonts::open(&self.fonts).map_err(Fail::Io)?;
         let mut found = vec![];
         let dir = self.shot.ir.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        let Some(mut stage) = Stage::open(scene, dir, fonts, &mut found) else { return Err(Fail::Found(found)) };
-        stage.samples = self.spp.unwrap_or(stage.samples);
+        let Some(mut stage) = Stage::open_with_assets(scene, dir, fonts, &self.shot.assets.roots, &mut found) else {
+            return Err(Fail::Found(found));
+        };
+        if let Some(spp) = self.spp {
+            stage.set_samples(spp);
+        }
         stage.with_motion_blur(self.shutter, self.samples);
         if !found.is_empty() {
             self.say_found(&found)?;
         }
         let scene = stage.scene();
         let frames = self.shot.comp_frames(scene)?;
-        let sink = self.sink(&frames, |codec| Encoder::start_bytes(&self.out, codec, scene.fps, scene.size))?;
+        let fps = scene.fps.max(1.0);
+        let range_start_sec = frames.first().copied().unwrap_or(0.0) / fps;
+        let duration_sec = frames.len() as f64 / fps;
+        let range_end_sec = range_start_sec + duration_sec;
+        let audio: Vec<AudioInput> = stage
+            .resolved_audio()
+            .iter()
+            .filter_map(|(path, clip)| {
+                if clip.start >= range_end_sec {
+                    return None;
+                }
+                let skip = (range_start_sec - clip.start).max(0.0);
+                let start_sec = (clip.start - range_start_sec).max(0.0);
+                let trim_start = if clip.loop_audio {
+                    if let Some(end) = clip.trim_end {
+                        let period = (end - clip.trim_start).max(1e-6);
+                        clip.trim_start + skip.rem_euclid(period)
+                    } else {
+                        clip.trim_start + skip
+                    }
+                } else {
+                    let ts = clip.trim_start + skip;
+                    if let Some(end) = clip.trim_end
+                        && ts >= end
+                    {
+                        return None;
+                    }
+                    ts
+                };
+                let fade_in = (clip.fade_in - skip).max(0.0);
+                let fade_out = if !clip.loop_audio
+                    && let Some(end) = clip.trim_end
+                {
+                    let clip_end = clip.start + (end - clip.trim_start);
+                    if clip_end - clip.fade_out >= range_end_sec { 0.0 } else { clip.fade_out }
+                } else {
+                    clip.fade_out
+                };
+                Some(AudioInput {
+                    path: path.clone(),
+                    start_sec,
+                    trim_start,
+                    trim_end: clip.trim_end,
+                    volume: clip.volume,
+                    fade_in,
+                    fade_out,
+                    loop_audio: clip.loop_audio,
+                })
+            })
+            .collect();
+        let sink = self.sink(&frames, |codec| {
+            Encoder::start_bytes_with_audio(&self.out, codec, scene.fps, scene.size, duration_sec, &audio)
+        })?;
         let mut delivery = self.delivery(sink, frames.len());
         stage.play_with_stats(&frames, |f, stats, drawn| {
             delivery.push_stats(f, &Shown::Drawn(scene.size, drawn.data_as_u8_slice()), stats)
@@ -488,8 +591,9 @@ fn finish(
     traced: Receiver<(f64, Result<Image, String>)>,
 ) -> Result<Sink, Fail> {
     for (f, image) in traced {
-        let mut image = grade(&image.map_err(Fail::Io)?, &scene.scene.look.grade, f.round() as u64);
-        let frame = scene.at(f / f64::from(scene.scene.output.fps));
+        let t = f / f64::from(scene.scene.output.fps);
+        let mut image = grade(&image.map_err(Fail::Io)?, &scene.grade_at(t), f.round() as u64);
+        let frame = scene.at(t);
         io(aes_render::overlay(&mut image, scene, &frame, registry), &delivery.render.out)?;
         delivery.push(f, &Shown::Traced(&image))?;
     }

@@ -12,6 +12,7 @@ pub enum Curve {
     CubicOut,
     QuintOut,
     ExpoOut,
+    Step,
 }
 
 /// How a track travels from `start` to `end`, and so how long it lasts.
@@ -28,6 +29,10 @@ pub enum Driver {
     Overshoot { amount: f64, dur: Duration },
     /// Pull back before moving (ease-in-back); same `amount` scale as Overshoot.
     Anticipate { amount: f64, dur: Duration },
+    /// Holds `start` until `dur`, then steps instantaneously to `end`.
+    Step { dur: Duration },
+    /// Deterministic seeded noise oscillation around the linear ramp over `dur`.
+    Wiggle { amplitude: f64, frequency: f64, dur: Duration, seed: u64 },
 }
 
 #[dsl]
@@ -188,6 +193,25 @@ pub enum Clip {
     },
     /// `rotation` turns an HDRI; `color` is a flat sky's.
     SkyKeys { id: NodeId, curve: Curve, exposure: Vec<FactorKey>, rotation: Vec<AngleKey>, color: Vec<ColorKey> },
+    /// Keyframed camera `roll` and lens `shift` (x, y) offsets.
+    CameraRigKeys {
+        id: NodeId,
+        target: NodeId,
+        curve: Curve,
+        roll: Vec<AngleKey>,
+        shift_x: Vec<FactorKey>,
+        shift_y: Vec<FactorKey>,
+    },
+    /// Keyframed post-process grade parameters (`exposure`, `contrast`, `saturation`).
+    GradeKeys {
+        id: NodeId,
+        curve: Curve,
+        exposure: Vec<FactorKey>,
+        contrast: Vec<FactorKey>,
+        saturation: Vec<FactorKey>,
+    },
+    /// Repeats a clip `count` times, optionally ping-ponging back and forth.
+    Repeat { clip: Box<Clip>, count: u32, ping_pong: bool },
 }
 
 impl RevealUnit {

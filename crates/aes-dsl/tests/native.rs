@@ -24,7 +24,7 @@ fn names_are_unique_and_shapes_map_as_documented() {
     }
     assert!(matches!(kind("Ease"), Kind::Class { tag: Some(_), .. }));
     let constants: Vec<_> = constants().into_iter().map(|(n, _, _)| n).collect();
-    assert_eq!(constants, ["IR_VERSION", "NEUTRAL_KELVIN", "DEFAULT_MATERIAL"]);
+    assert_eq!(constants, ["IR_VERSION", "COMP_SCHEMA", "NEUTRAL_KELVIN", "DEFAULT_MATERIAL"]);
 }
 
 /// Everything the prelude takes from `aesthetic._ir` must exist there.

@@ -1,28 +1,30 @@
 //! One frame, drawn: the background, then each element in its place, the way Chromium lays out
 //! Keepframe's page. Colors mix in 8-bit sRGB, as they do there.
 
-use crate::eval::{Homography, Place};
+use crate::eval::{Homography, Place, stack_of};
 use crate::fonts::Faces;
 use crate::model::Model;
 use crate::picture::Picture;
 use crate::post::PostPass;
 use crate::scene::{
-    Background, BackgroundKind, Blend, Clip, Element, Font, Gradient, GradientKey, GradientKind, Kind, MotionBlur,
-    Prop, Rgb, Scene, Shadow, Track, UiComponent, rgba,
+    AudioClip, Background, BackgroundKind, Blend, ChartKind, Clip, Element, Font, Gradient, GradientKey, GradientKind,
+    Kind, MotionBlur, Prop, Rgba, Scene, Shadow, Track, Transition, TransitionKind, UiComponent, Vfx2d, load_path,
+    rgba,
 };
 use crate::svg::SvgLook;
-use crate::text::{Text, lacking};
+use crate::text::{AdvancedTextFrame, Text, draw_advanced_text, lacking};
 use crate::ui::Ui;
+use crate::vfx;
 use crate::video::{Clip as VideoClip, Layer, Pictures, Playing, Reel};
 use crate::{BAD_CLIP, BAD_SVG, Fonts, MISSING_ASSET, NO_GLYPH, picture};
 use aes_ir::Diagnostic;
 use aes_render::Gpu;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use vello_cpu::color::{AlphaColor, DynamicColor, PremulRgba8, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Circle, Point, Rect, RoundedRect, Shape, Vec2};
+use vello_cpu::kurbo::{Affine, BezPath, Circle, ParamCurve, PathSeg, Point, Rect, RoundedRect, Shape, Vec2};
 use vello_cpu::peniko::{self, BlendMode, ColorStop, Compose, ImageQuality, Mix};
 use vello_cpu::{Pixmap, RenderContext, Resources};
 
@@ -40,23 +42,51 @@ pub struct MotionBlurOverride {
     pub samples: Option<u32>,
 }
 
+pub(crate) struct ShotStage {
+    pub(crate) stage: Stage,
+    pub(crate) start: u64,
+    pub(crate) frames: u64,
+    pub(crate) transition_in: Option<Transition>,
+}
+
+/// Path from `Scene.elements` down to any element (including inside `Group` or `Matte`).
+#[derive(Clone, Copy)]
+enum ElementStep {
+    Root(usize),
+    Child(usize),
+    Matte,
+}
+
 /// A scene with everything it is drawn from.
 pub struct Stage {
     scene: Scene,
     background: Option<Arc<Picture>>,
     /// What fills each element's box, in the scene's order.
-    looks: Vec<Look>,
+    looks: Vec<ElementLook>,
+    /// Tree path for every opened element indexed by its monotonic `LayerId`.
+    layer_paths: Vec<Vec<ElementStep>>,
+    /// Multi-shot timeline sub-stages (empty for single-shot scenes).
+    pub(crate) shots: Vec<ShotStage>,
+    /// Validated audio clips (absolute resolved paths inside the scene folder).
+    audio: Vec<(PathBuf, AudioClip)>,
     /// The clips among them, and the background's.
     pub(crate) playing: Vec<Playing>,
     pub(crate) models: Vec<Model>,
     /// How many paths a pixel of a model gets.
     pub samples: u32,
-    /// Vignette and grain, drawn over finished frames; absent on `/1` and scenes without `post`.
+    /// Vignette, grain, bloom and color grade, drawn over finished frames.
     post: Option<PostPass>,
     /// Overrides of the scene's `motion_blur`, set before drawing.
     motion: MotionBlurOverride,
     /// Opened for the first model.
     gpu: OnceLock<Gpu>,
+}
+
+struct ElementLook {
+    /// Unique monotonic index across every opened element (top-level, Group children, Matte sources).
+    layer: usize,
+    look: Look,
+    matte: Option<Box<ElementLook>>,
 }
 
 enum Look {
@@ -66,8 +96,17 @@ enum Look {
     /// Text whose content or letter spacing changes over time; shaped once per distinct step
     /// and tracking, shared across drawing threads.
     DynamicText(Box<DynamicText>),
+    /// `/3` rich text, kinetic text, typewriter, scramble, counter, path text or slot wheel.
+    AdvancedText(Box<AdvancedText>),
     Ui(Box<Ui>),
     Svg(Box<SvgLook>),
+    Group(Vec<ElementLook>),
+    Cursor(Option<Box<Faces>>),
+}
+
+struct AdvancedText {
+    font: Font,
+    faces: Faces,
 }
 
 struct DynamicText {
@@ -140,7 +179,7 @@ impl Gradient {
                 peniko::Gradient::new_radial(center, (self.radius * r.width().hypot(r.height()) / 2.0) as f32)
             }
         };
-        paint(kind, self.stops.iter().map(|s| (s.offset, color([s.color.0[0], s.color.0[1], s.color.0[2], 255]))))
+        paint(kind, self.stops.iter().map(|s| (s.offset, color(s.color.0))))
     }
 
     /// A frame filled with it, each pixel the nearest color. A paint takes its colors from a
@@ -162,10 +201,18 @@ impl Gradient {
             let a = &self.stops[next.saturating_sub(1)];
             let b = &self.stops[next.min(self.stops.len() - 1)];
             let u = if b.offset > a.offset { (t - a.offset) / (b.offset - a.offset) } else { 0.0 };
-            let [r, g, b] = Rgb::mix(a.color, b.color, u).0;
-            *pixel = PremulRgba8 { r, g, b, a: 255 };
+            let [r, g, b, alpha] = Rgba::mix(a.color, b.color, u).0;
+            let af = f64::from(alpha) / 255.0;
+            *pixel = PremulRgba8 {
+                r: (f64::from(r) * af).round().clamp(0.0, 255.0) as u8,
+                g: (f64::from(g) * af).round().clamp(0.0, 255.0) as u8,
+                b: (f64::from(b) * af).round().clamp(0.0, 255.0) as u8,
+                a: alpha,
+            };
         }
-        out.set_may_have_transparency(false);
+        if self.stops.iter().all(|s| s.color.0[3] == 255) {
+            out.set_may_have_transparency(false);
+        }
         Picture::new(out)
     }
 }
@@ -190,7 +237,19 @@ pub(crate) fn show(ctx: &mut RenderContext, picture: &Picture, r: Rect) {
 impl Stage {
     /// Reads what `scene`, saved in the folder `dir`, is drawn from. `None` where something is
     /// missing: `found` says what.
-    pub fn open(scene: Scene, dir: &Path, mut fonts: Fonts, found: &mut Vec<Diagnostic>) -> Option<Stage> {
+    pub fn open(scene: Scene, dir: &Path, fonts: Fonts, found: &mut Vec<Diagnostic>) -> Option<Stage> {
+        Self::open_with_assets(scene, dir, fonts, &[], found)
+    }
+
+    /// Like [`Stage::open`], also threading external 3D asset registry roots (`--assets`) into
+    /// embedded `scene_3d` layers and multi-shot sub-stages.
+    pub fn open_with_assets(
+        scene: Scene,
+        dir: &Path,
+        mut fonts: Fonts,
+        asset_roots: &[PathBuf],
+        found: &mut Vec<Diagnostic>,
+    ) -> Option<Stage> {
         let mut read = BTreeMap::new();
         let mut whole = true;
         let mut open = |at: &str, path: &str, found: &mut Vec<Diagnostic>| -> Option<Arc<Picture>> {
@@ -226,24 +285,140 @@ impl Stage {
             }
             _ => None,
         };
-        let (mut looks, mut models) = (vec![], vec![]);
-        // Fonts that draw `text`, and a warning for what they lack.
-        let mut faces = |at: &str, font: &Font, text: &str, found: &mut Vec<Diagnostic>| {
-            let faces = fonts.resolve(at, font, text, dir, found)?;
-            let lacking = lacking(text, &faces);
-            if !lacking.is_empty() {
-                let message = format!("no font here has a glyph for {lacking:?}");
-                found.push(Diagnostic::new(&NO_GLYPH, Some(at.into()), message));
+        let mut shots = vec![];
+        if !scene.shots.is_empty() {
+            let mut cursor = 0u64;
+            for (si, sh) in scene.shots.iter().enumerate() {
+                let overlap = if si > 0
+                    && let Some(tr) = &sh.transition_in
+                    && tr.kind != TransitionKind::Cut
+                {
+                    tr.duration.min(sh.frames).min(cursor)
+                } else {
+                    0
+                };
+                let start = cursor.saturating_sub(overlap);
+                let sub_scene = Scene {
+                    schema: scene.schema.clone(),
+                    size: scene.size,
+                    fps: scene.fps,
+                    frames: sh.frames,
+                    background: sh.background.clone(),
+                    camera: sh.camera.clone(),
+                    elements: sh.elements.clone(),
+                    shots: vec![],
+                    ui: sh.ui.clone(),
+                    audio: vec![],
+                    post: sh.post.clone(),
+                    motion_blur: None,
+                };
+                match Stage::open_with_assets(sub_scene, dir, fonts.clone(), asset_roots, found) {
+                    Some(stage) => shots.push(ShotStage {
+                        stage,
+                        start,
+                        frames: sh.frames,
+                        transition_in: sh.transition_in.clone(),
+                    }),
+                    None => whole = false,
+                }
+                cursor = start + sh.frames;
             }
-            Some(faces)
-        };
-        for (i, e) in scene.elements.iter().enumerate() {
+        }
+        let mut audio = vec![];
+        for clip in &scene.audio {
+            match picture::inside(dir, &clip.path) {
+                Ok(path) => audio.push((path, clip.clone())),
+                Err(why) => {
+                    found.push(Diagnostic::new(&MISSING_ASSET, Some(clip.id.clone()), why));
+                    whole = false;
+                }
+            }
+        }
+        let (mut looks, mut models, mut layer_paths) = (vec![], vec![], vec![]);
+        let mut cur_path = vec![];
+        #[allow(clippy::too_many_arguments)]
+        fn open_one(
+            scene: &Scene,
+            e: &Element,
+            cur_path: &mut Vec<ElementStep>,
+            layer_paths: &mut Vec<Vec<ElementStep>>,
+            dir: &Path,
+            asset_roots: &[PathBuf],
+            fonts: &mut Fonts,
+            read: &mut BTreeMap<String, Result<Arc<Picture>, String>>,
+            playing: &mut Vec<Playing>,
+            models: &mut Vec<Model>,
+            found: &mut Vec<Diagnostic>,
+        ) -> Option<ElementLook> {
+            let layer = layer_paths.len();
+            layer_paths.push(cur_path.clone());
+            let mut open_pic = |at: &str, path: &str, found: &mut Vec<Diagnostic>| -> Option<Arc<Picture>> {
+                let picture = read.entry(path.to_owned()).or_insert_with(|| picture::read(dir, path).map(Arc::new));
+                let missing = |e: &String| found.push(Diagnostic::new(&MISSING_ASSET, Some(at.into()), e));
+                picture.as_ref().map_err(missing).ok().cloned()
+            };
+            let mut play = |layer: Layer, at: &str, path: &str, rate: f64, found: &mut Vec<Diagnostic>| {
+                let file = picture::inside(dir, path)
+                    .and_then(|f| VideoClip::open(&f).map(|_| f).map_err(|e| format!("{path}: {e}")));
+                match file {
+                    Ok(file) => playing.push(Playing { layer, file, rate }),
+                    Err(e) => found.push(Diagnostic::new(&BAD_CLIP, Some(at.into()), e)),
+                }
+                playing.last().is_some_and(|p| p.layer == layer)
+            };
+            let mut faces = |at: &str, font: &Font, text: &str, found: &mut Vec<Diagnostic>| {
+                let faces = fonts.resolve(at, font, text, dir, found)?;
+                let lacking = lacking(text, &faces);
+                if !lacking.is_empty() {
+                    let message = format!("no font here has a glyph for {lacking:?}");
+                    found.push(Diagnostic::new(&NO_GLYPH, Some(at.into()), message));
+                }
+                Some(faces)
+            };
             let c = &e.canonical;
-            // What the page puts into the element's box.
-            let look = if let (Kind::Model, Some(path)) = (e.kind, &c.model) {
-                let model = Model::open(i, e, path, dir, scene.frames);
+            let look = if e.kind == Kind::Model
+                && let Some(s3d) = &e.scene_3d
+            {
+                let model = Model::open_scene3d(layer, e, s3d, dir, scene.fps, &e.live_textures, fonts, asset_roots);
                 let missing = |why| found.push(Diagnostic::new(&MISSING_ASSET, Some(e.id.clone()), why));
                 model.map(|m| models.push(m)).map_err(missing).ok().map(|()| Look::Nothing)
+            } else if let (Kind::Model, Some(path)) = (e.kind, &c.model) {
+                let model = Model::open(layer, e, path, dir, scene.frames);
+                let missing = |why| found.push(Diagnostic::new(&MISSING_ASSET, Some(e.id.clone()), why));
+                model.map(|m| models.push(m)).map_err(missing).ok().map(|()| Look::Nothing)
+            } else if e.kind == Kind::Group {
+                let mut children = Vec::with_capacity(e.children.len());
+                let mut ok = true;
+                for (ci, ch) in e.children.iter().enumerate() {
+                    cur_path.push(ElementStep::Child(ci));
+                    match open_one(
+                        scene,
+                        ch,
+                        cur_path,
+                        layer_paths,
+                        dir,
+                        asset_roots,
+                        fonts,
+                        read,
+                        playing,
+                        models,
+                        found,
+                    ) {
+                        Some(cl) => children.push(cl),
+                        None => ok = false,
+                    }
+                    cur_path.pop();
+                }
+                ok.then_some(Look::Group(children))
+            } else if e.kind == Kind::Cursor {
+                let tag_faces = e
+                    .cursor
+                    .as_ref()
+                    .and_then(|cur| cur.tag.as_deref())
+                    .and_then(|tag| fonts.resolve(&e.id, &Font::default(), tag, dir, &mut vec![]).map(Box::new));
+                Some(Look::Cursor(tag_faces))
+            } else if matches!(e.kind, Kind::Shape | Kind::Shader | Kind::Adjustment | Kind::Particles) {
+                Some(Look::Nothing)
             } else if e.kind == Kind::Ui {
                 match scene.ui.iter().flat_map(|ui| &ui.components).find(|c| c.id == e.id) {
                     Some(root) => {
@@ -257,33 +432,54 @@ impl Stage {
                     }
                     None => Some(Look::Nothing),
                 }
-            } else if e.kind == Kind::Text && c.font.is_some() && (c.text.is_some() || !c.text_steps.is_empty()) {
-                let font = c.font.as_ref().expect("checked above");
-                // Text whose steps or tracking move is shaped per frame from a cache; static
-                // text keeps the exact `/1` path.
-                let dynamic =
-                    !c.text_steps.is_empty() || e.tracks.contains_key(&Prop::Tracking) || c.tracking.is_some();
-                if dynamic {
-                    let mut all = String::new();
-                    if let Some(text) = &c.text {
-                        all.push_str(text);
+            } else if e.kind == Kind::Text
+                && let Some(font) = c.font.as_ref()
+                && (c.text.is_some() || !c.text_steps.is_empty() || c.rich_text.is_some() || c.text_mode.is_some())
+            {
+                let advanced = c.rich_text.is_some() || c.kinetic.is_some() || c.text_mode.is_some();
+                if advanced {
+                    let mut sample = c.text.clone().unwrap_or_default();
+                    if let Some(rt) = &c.rich_text {
+                        for sp in &rt.spans {
+                            sample.push_str(&sp.text);
+                        }
                     }
-                    for step in &c.text_steps {
-                        all.push_str(&step.text);
+                    if let Some(crate::scene::TextMode::SlotWheel { items, .. }) = &c.text_mode {
+                        for it in items {
+                            sample.push_str(it);
+                        }
                     }
-                    if all.is_empty() {
-                        Some(Look::Nothing)
-                    } else {
-                        faces(&e.id, font, &all, found)
-                            .map(|faces| Look::DynamicText(Box::new(DynamicText::new(c.clone(), font.clone(), faces))))
+                    if sample.is_empty() {
+                        sample.push('0');
                     }
+                    faces(&e.id, font, &sample, found)
+                        .map(|faces| Look::AdvancedText(Box::new(AdvancedText { font: font.clone(), faces })))
                 } else {
-                    let text = c.text.as_deref().unwrap_or("");
-                    if text.is_empty() {
-                        Some(Look::Nothing)
+                    let dynamic =
+                        !c.text_steps.is_empty() || e.tracks.contains_key(&Prop::Tracking) || c.tracking.is_some();
+                    if dynamic {
+                        let mut all = String::new();
+                        if let Some(text) = &c.text {
+                            all.push_str(text);
+                        }
+                        for step in &c.text_steps {
+                            all.push_str(&step.text);
+                        }
+                        if all.is_empty() {
+                            Some(Look::Nothing)
+                        } else {
+                            faces(&e.id, font, &all, found).map(|faces| {
+                                Look::DynamicText(Box::new(DynamicText::new(c.clone(), font.clone(), faces)))
+                            })
+                        }
                     } else {
-                        faces(&e.id, font, text, found)
-                            .map(|faces| Look::Text(Box::new(Text::set(c, text, font, &faces))))
+                        let text = c.text.as_deref().unwrap_or("");
+                        if text.is_empty() {
+                            Some(Look::Nothing)
+                        } else {
+                            faces(&e.id, font, text, found)
+                                .map(|faces| Look::Text(Box::new(Text::set(c, text, font, &faces))))
+                        }
                     }
                 }
             } else if e.kind == Kind::Svg {
@@ -300,21 +496,69 @@ impl Stage {
                     }
                 }
             } else if let Some(path) = &c.texture {
-                // A clip that plays covers its poster.
                 match &c.video {
-                    Some(clip) if play(Some(i), &e.id, clip, c.video_rate, found) => Some(Look::Nothing),
-                    _ => open(&e.id, path, found).map(Look::Picture),
+                    Some(clip) if play(Some(layer), &e.id, clip, c.video_rate, found) => Some(Look::Nothing),
+                    _ => open_pic(&e.id, path, found).map(Look::Picture),
                 }
+            } else if let Some(clip) = &c.video {
+                let _ = play(Some(layer), &e.id, clip, c.video_rate, found);
+                Some(Look::Nothing)
             } else {
                 Some(Look::Nothing)
             };
-            whole &= look.is_some();
-            looks.push(look.unwrap_or(Look::Nothing));
+            let matte = match &e.matte {
+                Some(m) => {
+                    cur_path.push(ElementStep::Matte);
+                    let ml = open_one(
+                        scene,
+                        &m.source,
+                        cur_path,
+                        layer_paths,
+                        dir,
+                        asset_roots,
+                        fonts,
+                        read,
+                        playing,
+                        models,
+                        found,
+                    );
+                    cur_path.pop();
+                    Some(Box::new(ml?))
+                }
+                None => None,
+            };
+            look.map(|look| ElementLook { layer, look, matte })
+        }
+        for (i, e) in scene.elements.iter().enumerate() {
+            cur_path.clear();
+            cur_path.push(ElementStep::Root(i));
+            match open_one(
+                &scene,
+                e,
+                &mut cur_path,
+                &mut layer_paths,
+                dir,
+                asset_roots,
+                &mut fonts,
+                &mut read,
+                &mut playing,
+                &mut models,
+                found,
+            ) {
+                Some(el) => looks.push(el),
+                None => {
+                    whole = false;
+                    looks.push(ElementLook { layer: 0, look: Look::Nothing, matte: None });
+                }
+            }
         }
         let post = scene.post.as_ref().map(PostPass::new);
         whole.then_some(Stage {
             background,
             looks,
+            layer_paths,
+            shots,
+            audio,
             playing,
             models,
             samples: 64,
@@ -323,6 +567,56 @@ impl Stage {
             gpu: OnceLock::new(),
             scene,
         })
+    }
+
+    /// Sets path-tracing samples per pixel for 3D layers on this stage and all shot sub-stages.
+    pub fn set_samples(&mut self, samples: u32) {
+        self.samples = samples;
+        for sh in &mut self.shots {
+            sh.stage.set_samples(samples);
+        }
+    }
+
+    /// Looks up an element anywhere in the scene tree by its monotonic `layer` id.
+    pub(crate) fn element_by_layer(&self, layer: usize) -> &Element {
+        let steps = &self.layer_paths[layer];
+        let ElementStep::Root(root_i) = steps[0] else { unreachable!("element path starts with Root") };
+        let mut cur = &self.scene.elements[root_i];
+        for step in &steps[1..] {
+            cur = match *step {
+                ElementStep::Child(ci) => &cur.children[ci],
+                ElementStep::Matte => &cur.matte.as_ref().expect("matte exists").source,
+                ElementStep::Root(_) => unreachable!("Root only at index 0"),
+            };
+        }
+        cur
+    }
+
+    /// Which shot indices (1 or 2 during a transition) are active at global frame `f`, with each
+    /// shot's local frame number.
+    pub(crate) fn active_shots(&self, f: f64) -> Vec<(usize, f64)> {
+        let local = |s: &ShotStage| (f - s.start as f64).clamp(0.0, (s.frames.saturating_sub(1)) as f64);
+        for idx in 1..self.shots.len() {
+            let curr = &self.shots[idx];
+            if let Some(tr) = &curr.transition_in
+                && tr.kind != TransitionKind::Cut
+                && tr.duration > 0
+            {
+                let t0 = curr.start as f64;
+                let t1 = t0 + tr.duration as f64;
+                if f >= t0 && f < t1 {
+                    return vec![(idx - 1, local(&self.shots[idx - 1])), (idx, local(curr))];
+                }
+            }
+        }
+        let active =
+            self.shots.iter().rposition(|s| f >= s.start as f64).or_else(|| (!self.shots.is_empty()).then_some(0));
+        active.map(|idx| vec![(idx, local(&self.shots[idx]))]).unwrap_or_default()
+    }
+
+    /// Resolved audio clips inside the scene's directory, ready for `aes_media::Encoder`.
+    pub fn resolved_audio(&self) -> &[(PathBuf, AudioClip)] {
+        &self.audio
     }
 
     pub(crate) fn gpu(&self) -> io::Result<&Gpu> {
@@ -379,6 +673,9 @@ impl Stage {
     }
 
     fn raw_draw(&self, pen: &mut Pen, clips: &Pictures, f: f64) -> Pixmap {
+        if !self.shots.is_empty() {
+            return self.draw_shots(pen, clips, f);
+        }
         let [w, h] = self.scene.size;
         let Pen { ctx, resources } = pen;
         ctx.reset();
@@ -388,18 +685,58 @@ impl Stage {
             if bg.kind == BackgroundKind::Color { rgba(&bg.value) } else { None }.unwrap_or([0, 0, 0, 255]),
         ));
         ctx.fill_rect(&all);
-        if let Some(picture) = clips.0.get(&None).or(self.background.as_ref()) {
+        if let Some(picture) = clips.layers.get(&None).or(self.background.as_ref()) {
             show(ctx, picture, all);
         } else if let (BackgroundKind::Gradient, Some(g)) = (bg.kind, bg.gradient_at(f)) {
             show(ctx, &g.fill(self.scene.size), all);
         }
+        let cam_view =
+            self.scene.camera.as_ref().map_or(Affine::IDENTITY, |c| c.view_affine(f, self.scene.fps, self.scene.size));
         for i in self.scene.stack(f) {
-            self.element(ctx, resources, clips, i, f);
+            self.element_item(ctx, resources, clips, &self.scene.elements[i], &self.looks[i], cam_view, f, true);
         }
         ctx.flush();
         let mut out = Pixmap::new(w as u16, h as u16);
         ctx.render(&mut out, resources);
+        if let Some(cam) = &self.scene.camera {
+            let (rx, ry) = cam.tilt_deg(f);
+            if rx != 0.0 || ry != 0.0 {
+                out = warp_camera_tilt(&out, rx, ry);
+            }
+        }
         out
+    }
+
+    /// Evaluates a multi-shot timeline at global frame `f`, blending overlapping transitions.
+    /// Uses pre-decoded per-shot `Pictures` from `Reel::at` when available so video/3D decoding is O(N).
+    fn draw_shots(&self, pen: &mut Pen, clips: &Pictures, f: f64) -> Pixmap {
+        let [w, h] = self.scene.size;
+        let draw_shot = |pen: &mut Pen, si: usize, local_f: f64| -> Pixmap {
+            let s = &self.shots[si];
+            if let Some(shot_clips) = clips.shots.get(&si) {
+                s.stage.draw(pen, shot_clips, local_f)
+            } else {
+                let shot_clips = Reel::new(&s.stage).at(local_f).unwrap_or_default();
+                s.stage.draw(pen, &shot_clips, local_f)
+            }
+        };
+        let active = self.active_shots(f);
+        match active.as_slice() {
+            [(si_a, lf_a), (si_b, lf_b)] => {
+                let curr = &self.shots[*si_b];
+                let pa = draw_shot(pen, *si_a, *lf_a);
+                let pb = draw_shot(pen, *si_b, *lf_b);
+                if let Some(tr) = &curr.transition_in
+                    && tr.duration > 0
+                {
+                    let p = ((f - curr.start as f64) / tr.duration as f64).clamp(0.0, 1.0);
+                    return vfx::blend_transition(&pa, &pb, tr, p);
+                }
+                pb
+            }
+            [(si, lf)] => draw_shot(pen, *si, *lf),
+            _ => Pixmap::new(w as u16, h as u16),
+        }
     }
 
     /// Draws frame `f` into `out` with the scene's post pass and adaptive motion blur, and
@@ -535,11 +872,83 @@ impl Stage {
         Ok(())
     }
 
-    fn element(&self, ctx: &mut RenderContext, resources: &mut Resources, clips: &Pictures, i: usize, f: f64) {
-        let e = &self.scene.elements[i];
+    #[allow(clippy::too_many_arguments)]
+    fn element_item(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        outer: Affine,
+        f: f64,
+        allow_echo: bool,
+    ) {
+        if allow_echo {
+            let (ow, oh) = (ctx.width(), ctx.height());
+            let full_r = Rect::new(0.0, 0.0, f64::from(ow), f64::from(oh));
+            for pass in &e.vfx {
+                if let Vfx2d::Echo { copies, step_frames, decay } = pass {
+                    let n = (*copies).min(16);
+                    for k in (1..=n).rev() {
+                        let ef = f - f64::from(k) * step_frames;
+                        if ef < e.visible[0] as f64 {
+                            continue;
+                        }
+                        let ghost_op = decay.clamp(0.0, 1.0).powi(k as i32);
+                        if ghost_op > 0.01 {
+                            let mut off = RenderContext::new(ow, oh);
+                            self.element_item(&mut off, resources, clips, e, el_look, outer, ef, false);
+                            off.flush();
+                            let mut ghost = Pixmap::new(ow, oh);
+                            off.render(&mut ghost, resources);
+                            let blend = e.blend.unwrap_or(Blend::Normal);
+                            if matches!(blend, Blend::Add | Blend::ColorDodge | Blend::Difference | Blend::Exclusion) {
+                                ctx.set_transform(Affine::IDENTITY);
+                                ctx.flush();
+                                let mut canvas = Pixmap::new(ow, oh);
+                                ctx.render(&mut canvas, resources);
+                                vfx::composite_blend(&mut canvas, &ghost, 0, 0, blend, ghost_op);
+                                ctx.reset();
+                                show(ctx, &Picture::new(canvas), full_r);
+                            } else {
+                                let mode = match blend {
+                                    Blend::Screen => Some(BlendMode::new(Mix::Screen, Compose::SrcOver)),
+                                    Blend::Overlay => Some(BlendMode::new(Mix::Overlay, Compose::SrcOver)),
+                                    Blend::Multiply => Some(BlendMode::new(Mix::Multiply, Compose::SrcOver)),
+                                    _ => None,
+                                };
+                                ctx.set_transform(Affine::IDENTITY);
+                                ctx.push_layer(None, mode, Some(ghost_op as f32), None, None);
+                                show(ctx, &Picture::new(ghost), full_r);
+                                ctx.pop_layer();
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let opacity = e.prop(Prop::Opacity, f).clamp(0.0, 1.0);
         let r = e.canonical.rect();
         if opacity == 0.0 || r.area() == 0.0 {
+            return;
+        }
+        if e.kind == Kind::Adjustment {
+            self.draw_adjustment(ctx, resources, clips, e, el_look, outer, f, opacity);
+            ctx.reset_transform();
+            return;
+        }
+        let custom_blend =
+            matches!(e.blend, Some(Blend::Add | Blend::ColorDodge | Blend::Difference | Blend::Exclusion));
+        let ext_filter = e.filter.as_ref().is_some_and(|fl| {
+            fl.contrast.is_some() || fl.grayscale.is_some() || fl.invert.is_some() || fl.hue_rotate.is_some()
+        });
+        let has_pixel_vfx = e.vfx.iter().any(|v| !matches!(v, Vfx2d::Echo { .. }));
+        let special_clip = matches!(e.clip, Some(Clip::Gradient { .. } | Clip::Path { invert: true, .. }));
+        let v3_offscreen = e.matte.is_some() || custom_blend || ext_filter || has_pixel_vfx || special_clip;
+        if v3_offscreen {
+            self.element_v3_offscreen(ctx, resources, clips, e, el_look, outer, f, opacity);
+            ctx.reset_transform();
             return;
         }
         let v2 = e.filter.is_some()
@@ -548,10 +957,12 @@ impl Stage {
             || e.clip.is_some()
             || e.backdrop_blur.is_some();
         if !v2 {
-            match e.place(f, self.scene.size) {
-                Place::Flat(at) => self.content(ctx, clips, i, f, at, opacity),
+            match e.place(f, self.scene.size).under(outer) {
+                Place::Flat(at) => self.content_item(ctx, resources, clips, e, el_look, f, at, opacity),
                 Place::Tilted(h) => {
-                    let Some((picture, at)) = self.tilted(clips, i, f, h, false) else { return };
+                    let Some((picture, at)) = self.tilted_item(clips, e, el_look, f, h, false, false) else {
+                        return;
+                    };
                     ctx.push_opacity_layer(opacity as f32);
                     ctx.set_transform(Affine::translate(at.origin().to_vec2()));
                     ctx.set_paint(picture.brush([at.width(), at.height()], ImageQuality::Low).0);
@@ -562,33 +973,390 @@ impl Stage {
             ctx.reset_transform();
             return;
         }
-        self.element_v2(ctx, resources, clips, i, f);
+        self.element_v2_item(ctx, resources, clips, e, el_look, outer, f);
         ctx.reset_transform();
     }
 
+    /// Draws a regional adjustment layer over the pixels already painted beneath its shape/mask.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_adjustment(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        outer: Affine,
+        f: f64,
+        opacity: f64,
+    ) {
+        let Some(adj) = &e.adjustment else { return };
+        let (cw_ctx, ch_ctx) = (ctx.width(), ctx.height());
+        let [w, h] = [u32::from(cw_ctx), u32::from(ch_ctx)];
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.flush();
+        let mut canvas = Pixmap::new(cw_ctx, ch_ctx);
+        ctx.render(&mut canvas, resources);
+
+        let place = e.place(f, self.scene.size).under(outer);
+        let r = e.canonical.rect();
+        let Some(bbox) = place_bbox(&place, r) else { return };
+        let x0 = bbox[0].clamp(0.0, f64::from(w)).floor() as u32;
+        let y0 = bbox[1].clamp(0.0, f64::from(h)).floor() as u32;
+        let x1 = bbox[2].clamp(0.0, f64::from(w)).ceil() as u32;
+        let y1 = bbox[3].clamp(0.0, f64::from(h)).ceil() as u32;
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (cw, ch) = ((x1 - x0) as u16, (y1 - y0) as u16);
+        let mut crop = Pixmap::new(cw, ch);
+        for yy in 0..ch {
+            for xx in 0..cw {
+                crop.set_pixel(xx, yy, canvas.sample((x0 + u32::from(xx)) as u16, (y0 + u32::from(yy)) as u16));
+            }
+        }
+        vfx::apply_adjustment_spec(&mut crop, adj, f);
+
+        let clip_region = placed_box_path(r, &place, corner_round(e));
+        if let (Some(matte_spec), Some(matte_look)) = (&e.matte, &el_look.matte) {
+            let mut full_adj = Pixmap::new(cw_ctx, ch_ctx);
+            let mut mctx = RenderContext::new(cw_ctx, ch_ctx);
+            mctx.push_clip_layer(&clip_region);
+            show(&mut mctx, &Picture::new(crop), Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)));
+            mctx.pop_layer();
+            mctx.flush();
+            mctx.render(&mut full_adj, resources);
+            let matte_pix = self.render_element_offscreen(
+                clips,
+                &matte_spec.source,
+                matte_look,
+                outer,
+                f,
+                cw_ctx,
+                ch_ctx,
+                resources,
+            );
+            vfx::apply_matte(&mut full_adj, &matte_pix, matte_spec.mode);
+            ctx.set_transform(Affine::IDENTITY);
+            ctx.push_opacity_layer(opacity as f32);
+            show(ctx, &Picture::new(full_adj), Rect::new(0.0, 0.0, f64::from(w), f64::from(h)));
+            ctx.pop_layer();
+            return;
+        }
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.push_layer(Some(&clip_region), None, Some(opacity as f32), None, None);
+        show(ctx, &Picture::new(crop), Rect::new(f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1)));
+        ctx.pop_layer();
+    }
+
+    /// Renders any single element (such as a track-matte source) into an offscreen Pixmap.
+    #[allow(clippy::too_many_arguments)]
+    fn render_element_offscreen(
+        &self,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        outer: Affine,
+        f: f64,
+        w: u16,
+        h: u16,
+        resources: &mut Resources,
+    ) -> Pixmap {
+        let mut off = RenderContext::new(w, h);
+        self.element_item(&mut off, resources, clips, e, el_look, outer, f, false);
+        off.flush();
+        let mut pix = Pixmap::new(w, h);
+        off.render(&mut pix, resources);
+        pix
+    }
+
+    /// Full `/3` offscreen element path supporting backdrop blur, track mattes, custom blends,
+    /// extended color filters, inverted SVG/gradient clips and element-local 2D optical VFX.
+    #[allow(clippy::too_many_arguments)]
+    fn element_v3_offscreen(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        outer: Affine,
+        f: f64,
+        opacity: f64,
+    ) {
+        let (cw, ch) = (ctx.width(), ctx.height());
+        let [w, h] = [u32::from(cw), u32::from(ch)];
+        let stage_r = Rect::new(0.0, 0.0, f64::from(w), f64::from(h));
+        let place = e.place(f, self.scene.size).under(outer);
+        let r = e.canonical.rect();
+
+        let backdrop = e
+            .backdrop_blur
+            .filter(|b| *b > 0.0)
+            .and_then(|px| self.backdrop_blur(ctx, resources, e, &place, px.clamp(0.0, FILTER_BLUR_LIMIT)));
+
+        let mut off = RenderContext::new(cw, ch);
+        match place {
+            Place::Flat(at) => self.content_v2_item(&mut off, resources, clips, e, el_look, f, at),
+            Place::Tilted(hom) => {
+                // Shadows yes, filter NO — filter is applied once below on `pix`.
+                if let Some((pic, rect)) = self.tilted_item(clips, e, el_look, f, hom, true, false) {
+                    off.set_transform(Affine::translate(rect.origin().to_vec2()));
+                    off.set_paint(pic.brush([rect.width(), rect.height()], ImageQuality::Low).0);
+                    off.fill_rect(&rect.with_origin(Point::ZERO));
+                }
+            }
+        }
+        off.reset_transform();
+        off.flush();
+        let mut pix = Pixmap::new(cw, ch);
+        off.render(&mut pix, resources);
+
+        // Apply filter (blur + extended color adjust) once.
+        if let Some(fl) = &e.filter {
+            let blur = fl.blur.as_ref().map_or(0.0, |t| t.at(f)).clamp(0.0, FILTER_BLUR_LIMIT);
+            if blur > 0.0 {
+                pix = picture::blur_picture(&Picture::new(pix), blur).pixmap().clone();
+            }
+            let adj = vfx::ColorAdjust {
+                brightness: fl.brightness.as_ref().map_or(1.0, |t| t.at(f)),
+                saturate: fl.saturate.as_ref().map_or(1.0, |t| t.at(f)),
+                contrast: fl.contrast.as_ref().map_or(1.0, |t| t.at(f)),
+                grayscale: fl.grayscale.as_ref().map_or(0.0, |t| t.at(f)),
+                invert: fl.invert.as_ref().map_or(0.0, |t| t.at(f)),
+                hue_rotate: fl.hue_rotate.as_ref().map_or(0.0, |t| t.at(f)),
+                ..vfx::ColorAdjust::default()
+            };
+            vfx::apply_color_adjust(&mut pix, adj);
+        }
+
+        // Composite rounded backdrop blur behind the element's content.
+        if let Some(backdrop) = &backdrop {
+            let mut bctx = RenderContext::new(cw, ch);
+            paint_backdrop(&mut bctx, backdrop, &place, r, corner_round(e));
+            show(&mut bctx, &Picture::new(pix), stage_r);
+            bctx.flush();
+            let mut combined = Pixmap::new(cw, ch);
+            bctx.render(&mut combined, resources);
+            pix = combined;
+        }
+
+        // Apply per-layer optical VFX relative to the element's screen bbox.
+        if !e.vfx.is_empty() {
+            let roi = place_bbox(&place, r)
+                .filter(|b| b.iter().all(|v| v.is_finite()) && b[2] > b[0] && b[3] > b[1])
+                .unwrap_or([0.0, 0.0, f64::from(w), f64::from(h)]);
+            vfx::apply_vfx_list(&mut pix, &e.vfx, f, roi);
+        }
+
+        // Apply stage clip (including Gradient fade clip and inverted SVG Path clip)
+        if let Some(clip) = &e.clip {
+            match clip {
+                Clip::Gradient { angle, stops } => {
+                    let (from, to) = ends(*angle, stage_r);
+                    let along = to - from;
+                    let len2 = along.hypot2().max(1e-6);
+                    let mut sorted: Vec<[f64; 2]> =
+                        stops.iter().map(|s| [s.offset.clamp(0.0, 1.0), s.alpha.clamp(0.0, 1.0)]).collect();
+                    sorted.sort_by(|a, b| a[0].total_cmp(&b[0]));
+                    let pw = usize::from(pix.width());
+                    let ph = usize::from(pix.height());
+                    for y in 0..ph {
+                        for x in 0..pw {
+                            let pt = Point::new(x as f64 + 0.5, y as f64 + 0.5);
+                            let t = ((pt - from).dot(along) / len2).clamp(0.0, 1.0);
+                            let idx = sorted.partition_point(|s| s[0] <= t);
+                            let a = if idx == 0 {
+                                sorted[0][1]
+                            } else if idx >= sorted.len() {
+                                sorted[sorted.len() - 1][1]
+                            } else {
+                                let (a0, a1) = (sorted[idx - 1], sorted[idx]);
+                                let u = if a1[0] > a0[0] { (t - a0[0]) / (a1[0] - a0[0]) } else { 0.0 };
+                                a0[1] + (a1[1] - a0[1]) * u
+                            };
+                            let p = &mut pix.data_mut()[y * pw + x];
+                            p.r = (f64::from(p.r) * a).round().clamp(0.0, 255.0) as u8;
+                            p.g = (f64::from(p.g) * a).round().clamp(0.0, 255.0) as u8;
+                            p.b = (f64::from(p.b) * a).round().clamp(0.0, 255.0) as u8;
+                            p.a = (f64::from(p.a) * a).round().clamp(0.0, 255.0) as u8;
+                        }
+                    }
+                }
+                Clip::Path { d, view_box, invert: true } => {
+                    if let Ok((mut path, _)) = load_path(d, view_box.unwrap_or([0.0, 0.0, f64::from(w), f64::from(h)]))
+                    {
+                        if let Some([vx, vy, vw, vh]) = view_box {
+                            path.apply_affine(
+                                Affine::scale_non_uniform(f64::from(w) / vw.max(1e-4), f64::from(h) / vh.max(1e-4))
+                                    * Affine::translate((-*vx, -*vy)),
+                            );
+                        }
+                        let mut mctx = RenderContext::new(cw, ch);
+                        mctx.set_paint(color([255, 255, 255, 255]));
+                        mctx.fill_path(&path);
+                        mctx.flush();
+                        let mut mask = Pixmap::new(cw, ch);
+                        mctx.render(&mut mask, resources);
+                        vfx::apply_matte(&mut pix, &mask, crate::scene::MatteMode::AlphaInvert);
+                    }
+                }
+                _ => {
+                    if let Some(Some(path)) = clip_path(e, f, self.scene.size) {
+                        let mut mctx = RenderContext::new(cw, ch);
+                        mctx.set_paint(color([255, 255, 255, 255]));
+                        mctx.fill_path(&path);
+                        mctx.flush();
+                        let mut mask = Pixmap::new(cw, ch);
+                        mctx.render(&mut mask, resources);
+                        vfx::apply_matte(&mut pix, &mask, crate::scene::MatteMode::Alpha);
+                    } else if matches!(clip_path(e, f, self.scene.size), Some(None)) {
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Apply arbitrary track matte
+        if let (Some(matte_spec), Some(matte_look)) = (&e.matte, &el_look.matte) {
+            let matte_pix =
+                self.render_element_offscreen(clips, &matte_spec.source, matte_look, outer, f, cw, ch, resources);
+            vfx::apply_matte(&mut pix, &matte_pix, matte_spec.mode);
+        }
+
+        let blend = e.blend.unwrap_or(Blend::Normal);
+        if matches!(blend, Blend::Add | Blend::ColorDodge | Blend::Difference | Blend::Exclusion) {
+            ctx.set_transform(Affine::IDENTITY);
+            ctx.flush();
+            let mut canvas = Pixmap::new(cw, ch);
+            ctx.render(&mut canvas, resources);
+            vfx::composite_blend(&mut canvas, &pix, 0, 0, blend, opacity);
+            ctx.reset();
+            show(ctx, &Picture::new(canvas), stage_r);
+        } else {
+            let mode = match blend {
+                Blend::Screen => Some(BlendMode::new(Mix::Screen, Compose::SrcOver)),
+                Blend::Overlay => Some(BlendMode::new(Mix::Overlay, Compose::SrcOver)),
+                Blend::Multiply => Some(BlendMode::new(Mix::Multiply, Compose::SrcOver)),
+                _ => None,
+            };
+            ctx.set_transform(Affine::IDENTITY);
+            ctx.push_layer(None, mode, Some(opacity as f32), None, None);
+            show(ctx, &Picture::new(pix), stage_r);
+            ctx.pop_layer();
+        }
+    }
+
     /// An element's box, cut to what is revealed of it, with `at` taking its pixels to the context's.
-    fn content(&self, ctx: &mut RenderContext, clips: &Pictures, i: usize, f: f64, at: Affine, opacity: f64) {
-        let e = &self.scene.elements[i];
+    #[allow(clippy::too_many_arguments)]
+    fn content_item(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        f: f64,
+        at: Affine,
+        opacity: f64,
+    ) {
         let r = e.canonical.rect();
         ctx.set_transform(at);
         let reveal = e.prop(Prop::Reveal, f).clamp(0.0, 1.0);
         let revealed = Rect { x1: r.x0 + r.width() * reveal, ..r }.to_path(0.1);
         ctx.push_layer((reveal < 1.0).then_some(&revealed), None, Some(opacity as f32), None, None);
-        // Chromium fits a picture to whole pixels.
         let whole = r.with_size((r.width().round(), r.height().round()));
-        match &self.looks[i] {
-            Look::Nothing => {
-                if let Some(picture) = clips.0.get(&Some(i)) {
-                    show(ctx, picture, whole);
+        match &el_look.look {
+            Look::Nothing => match e.kind {
+                Kind::Shape => {
+                    if let Some(sh) = &e.shape {
+                        vfx::draw_shape(ctx, e, sh, f);
+                    }
                 }
-            }
-            Look::Picture(p) => show(ctx, p, whole),
+                Kind::Shader => {
+                    if let Some(sh) = &e.shader
+                        && let Some((sw, shh)) = picture::whole_size(r.width().round(), r.height().round())
+                    {
+                        let pic = vfx::render_shader(sh, sw, shh, f, self.scene.fps);
+                        vfx::show_rounded(ctx, &pic, whole, e.corner_radius);
+                    }
+                }
+                Kind::Particles => {
+                    if let Some(pt) = &e.particles
+                        && let Some((pw, ph)) = picture::whole_size(r.width().round(), r.height().round())
+                    {
+                        let pic = vfx::render_particles(pt, pw, ph, f, self.scene.fps);
+                        show(ctx, &pic, whole);
+                    }
+                }
+                _ => {
+                    if let Some(picture) = clips.layers.get(&Some(el_look.layer)) {
+                        vfx::show_rounded(ctx, picture, whole, e.corner_radius);
+                    }
+                }
+            },
+            Look::Picture(p) => vfx::show_rounded(ctx, p, whole, e.corner_radius),
             Look::Text(t) => t.draw(ctx, r.origin()),
             Look::DynamicText(d) => d.at(e, f).draw(ctx, r.origin()),
+            Look::AdvancedText(a) => {
+                draw_advanced_text(
+                    ctx,
+                    &e.canonical,
+                    &a.font,
+                    &a.faces,
+                    AdvancedTextFrame {
+                        corner: r.origin(),
+                        tracking_em: e.tracking_em(f),
+                        frame: f,
+                        fps: self.scene.fps,
+                    },
+                );
+            }
             Look::Ui(ui) => ui.draw(ctx, r.origin(), f),
             Look::Svg(svg) => {
                 let base = at * Affine::translate(r.origin().to_vec2());
                 svg.draw(ctx, (r.width(), r.height()), base, f);
+                ctx.set_transform(at);
+            }
+            Look::Cursor(faces) => {
+                if let Some(cur) = &e.cursor {
+                    vfx::draw_cursor(ctx, e, cur, faces.as_deref(), f);
+                }
+            }
+            Look::Group(child_looks) => {
+                // Flatten children into an offscreen RenderContext with no open layers so nested
+                // Adjustment, backdrop_blur and custom Blend children never panic or reset parent state.
+                let (ow, oh) = (ctx.width(), ctx.height());
+                let mut off = RenderContext::new(ow, oh);
+                let sx = e.scroll_x.as_ref().map_or(0.0, |t| t.at(f));
+                let sy = e.scroll_y.as_ref().map_or(0.0, |t| t.at(f));
+                let child_outer = at * Affine::translate((r.x0 - sx, r.y0 - sy));
+                for ci in stack_of(&e.children, f) {
+                    self.element_item(
+                        &mut off,
+                        resources,
+                        clips,
+                        &e.children[ci],
+                        &child_looks[ci],
+                        child_outer,
+                        f,
+                        true,
+                    );
+                }
+                off.flush();
+                let mut grp_pix = Pixmap::new(ow, oh);
+                off.render(&mut grp_pix, resources);
+                let full_r = Rect::new(0.0, 0.0, f64::from(ow), f64::from(oh));
+                ctx.set_transform(Affine::IDENTITY);
+                if e.overflow_clip {
+                    let mut vp = box_shape(r, e.corner_radius);
+                    vp.apply_affine(at);
+                    ctx.push_clip_layer(&vp);
+                    show(ctx, &Picture::new(grp_pix), full_r);
+                    ctx.pop_layer();
+                } else {
+                    show(ctx, &Picture::new(grp_pix), full_r);
+                }
                 ctx.set_transform(at);
             }
         }
@@ -605,23 +1373,29 @@ impl Stage {
 
     /// `keepframe.scene/2` compositing: backdrop blur, stage clip, blend, shadows and filter,
     /// in the order Chromium applies them. Every layer pushed here is popped before returning.
-    fn element_v2(&self, ctx: &mut RenderContext, resources: &mut Resources, clips: &Pictures, i: usize, f: f64) {
-        let e = &self.scene.elements[i];
+    #[allow(clippy::too_many_arguments)]
+    fn element_v2_item(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        outer: Affine,
+        f: f64,
+    ) {
         let r = e.canonical.rect();
         let opacity = e.prop(Prop::Opacity, f).clamp(0.0, 1.0);
         if opacity == 0.0 || r.area() == 0.0 {
             return;
         }
-        let place = e.place(f, self.scene.size);
-        let clip = match clip_path(e, f) {
+        let place = e.place(f, self.scene.size).under(outer);
+        let clip = match clip_path(e, f, self.scene.size) {
             Some(Some(path)) => Some(path),
-            // A circle of no radius (or an empty inset) hides the element completely.
             Some(None) => return,
             None => None,
         };
 
-        // Backdrop blur reads the canvas before any element layer is pushed (`render` needs no
-        // open layers), so the blurred picture is ready to paint inside the element layer below.
         let backdrop = e
             .backdrop_blur
             .filter(|b| *b > 0.0)
@@ -629,19 +1403,18 @@ impl Stage {
 
         let (blur, brightness, saturate) = filter_at(e, f);
         let filtered = blur > 0.0 || brightness != 1.0 || saturate != 1.0;
-        let blend = e.blend.filter(|b| *b != Blend::Normal).map(|b| match b {
-            Blend::Screen => Mix::Screen,
-            Blend::Overlay => Mix::Overlay,
-            Blend::Multiply => Mix::Multiply,
-            Blend::Normal => unreachable!("filtered above"),
+        let blend = e.blend.filter(|b| *b != Blend::Normal).and_then(|b| match b {
+            Blend::Screen => Some(Mix::Screen),
+            Blend::Overlay => Some(Mix::Overlay),
+            Blend::Multiply => Some(Mix::Multiply),
+            _ => None,
         });
         let blend_mode = blend.map(|m| BlendMode::new(m, Compose::SrcOver));
 
-        // Filtered and tilted content are drawn offscreen first, so a missing or oversized tile
-        // returns before any layer is pushed.
         let filtered_tile = match (&place, filtered) {
             (Place::Flat(at), true) => {
-                let Some(tile) = self.filtered_flat(clips, i, f, e, r, blur, brightness, saturate, *at, resources)
+                let Some(tile) =
+                    self.filtered_flat_item(clips, f, e, el_look, r, blur, brightness, saturate, *at, resources)
                 else {
                     return;
                 };
@@ -651,41 +1424,42 @@ impl Stage {
         };
         let tilted_tile = match &place {
             Place::Tilted(h) => {
-                let Some(tile) = self.tilted(clips, i, f, *h, true) else { return };
+                let Some(tile) = self.tilted_item(clips, e, el_look, f, *h, true, true) else { return };
                 Some(tile)
             }
             Place::Flat(_) => None,
         };
 
+        let round = corner_round(e);
         ctx.set_transform(Affine::IDENTITY);
         ctx.push_layer(clip.as_ref(), blend_mode, Some(opacity as f32), None, None);
         match place {
             Place::Flat(at) => {
                 if let Some((picture, rect)) = filtered_tile {
                     if let Some(backdrop) = &backdrop {
-                        paint_backdrop(ctx, backdrop, &place, r);
+                        paint_backdrop(ctx, backdrop, &place, r, round);
                     }
                     ctx.set_transform(at);
                     show(ctx, &picture, rect);
                 } else {
                     ctx.set_transform(at);
                     if !e.shadow.is_empty() {
-                        self.outer_shadows(ctx, i, f, r);
+                        self.outer_shadows_item(ctx, e, el_look, f, r);
                     }
                     if let Some(backdrop) = &backdrop {
-                        paint_backdrop(ctx, backdrop, &place, r);
+                        paint_backdrop(ctx, backdrop, &place, r, round);
                         ctx.set_transform(at);
                     }
                     if e.shadow.iter().any(|s| s.inset) {
                         inset_shadows(ctx, e, r);
                     }
-                    self.content(ctx, clips, i, f, at, 1.0);
+                    self.content_item(ctx, resources, clips, e, el_look, f, at, 1.0);
                 }
             }
             Place::Tilted(_) => {
                 let Some((picture, at)) = tilted_tile else { unreachable!("prepared above") };
                 if let Some(backdrop) = &backdrop {
-                    paint_backdrop(ctx, backdrop, &place, r);
+                    paint_backdrop(ctx, backdrop, &place, r, round);
                 }
                 ctx.set_transform(Affine::translate(at.origin().to_vec2()));
                 ctx.set_paint(picture.brush([at.width(), at.height()], ImageQuality::Low).0);
@@ -708,10 +1482,11 @@ impl Stage {
         place: &Place,
         blur_px: f64,
     ) -> Option<(Picture, Rect)> {
-        let [w, h] = self.scene.size;
+        let (cw_ctx, ch_ctx) = (ctx.width(), ctx.height());
+        let [w, h] = [u32::from(cw_ctx), u32::from(ch_ctx)];
         ctx.set_transform(Affine::IDENTITY);
         ctx.flush();
-        let mut canvas = Pixmap::new(w as u16, h as u16);
+        let mut canvas = Pixmap::new(cw_ctx, ch_ctx);
         ctx.render(&mut canvas, resources);
 
         let r = e.canonical.rect();
@@ -742,26 +1517,34 @@ impl Stage {
     }
 
     /// Draws outer shadows, inset shadows and the element's content, all with `at` mapping the
-    /// element's own box into the context. Used by the filtered and tilted paths.
-    fn content_v2(&self, ctx: &mut RenderContext, clips: &Pictures, i: usize, f: f64, at: Affine) {
-        let e = &self.scene.elements[i];
+    /// element's own box into the context. Used by the filtered, tilted and v3 offscreen paths.
+    #[allow(clippy::too_many_arguments)]
+    fn content_v2_item(
+        &self,
+        ctx: &mut RenderContext,
+        resources: &mut Resources,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        f: f64,
+        at: Affine,
+    ) {
         let r = e.canonical.rect();
         if !e.shadow.is_empty() {
             ctx.set_transform(at);
-            self.outer_shadows(ctx, i, f, r);
+            self.outer_shadows_item(ctx, e, el_look, f, r);
         }
         if e.shadow.iter().any(|s| s.inset) {
             ctx.set_transform(at);
             inset_shadows(ctx, e, r);
         }
-        self.content(ctx, clips, i, f, at, 1.0);
+        self.content_item(ctx, resources, clips, e, el_look, f, at, 1.0);
     }
 
     /// Outer shadows in the element's own box coordinates. An SVG casts the shadow of its own
     /// fill and stroke; every other element casts its box's shadow.
-    fn outer_shadows(&self, ctx: &mut RenderContext, i: usize, f: f64, r: Rect) {
-        let e = &self.scene.elements[i];
-        match &self.looks[i] {
+    fn outer_shadows_item(&self, ctx: &mut RenderContext, e: &Element, el_look: &ElementLook, f: f64, r: Rect) {
+        match &el_look.look {
             Look::Svg(svg) => svg.outer_shadows(ctx, e, r, f),
             _ => box_outer_shadows(ctx, e, r),
         }
@@ -770,12 +1553,12 @@ impl Stage {
     /// Draws the element into a padded local-space offscreen, applies the filter and returns the
     /// picture with the local rect it fills.
     #[allow(clippy::too_many_arguments)]
-    fn filtered_flat(
+    fn filtered_flat_item(
         &self,
         clips: &Pictures,
-        i: usize,
         f: f64,
         e: &Element,
+        el_look: &ElementLook,
         r: Rect,
         blur: f64,
         brightness: f64,
@@ -783,7 +1566,7 @@ impl Stage {
         at: Affine,
         resources: &mut Resources,
     ) -> Option<(Picture, Rect)> {
-        let base = match &self.looks[i] {
+        let base = match &el_look.look {
             Look::Text(t) => t.extent + r.origin().to_vec2(),
             Look::DynamicText(d) => d.at(e, f).extent + r.origin().to_vec2(),
             Look::Ui(ui) => ui.extent() + r.origin().to_vec2(),
@@ -811,7 +1594,6 @@ impl Stage {
         if blur > 0.0 {
             bounds = bounds.inflate(pad, pad);
         }
-        // Pixels off-screen beyond the frame and its blur bleed can never show.
         if let Some(frame) = local_frame(at, self.scene.size) {
             let bleed = pad + shadow_reach;
             bounds = bounds.intersect(frame.inflate(bleed, bleed));
@@ -824,7 +1606,7 @@ impl Stage {
             if blur > 0.0 { picture::blur_size(x1 - x0, y1 - y0)? } else { picture::whole_size(x1 - x0, y1 - y0)? };
         let at = Affine::translate((-x0, -y0));
         let mut off = RenderContext::new(cw, ch);
-        self.content_v2(&mut off, clips, i, f, at);
+        self.content_v2_item(&mut off, resources, clips, e, el_look, f, at);
         off.reset_transform();
         off.flush();
         let mut pix = Pixmap::new(cw, ch);
@@ -838,24 +1620,31 @@ impl Stage {
     }
 
     /// An element drawn flat, then seen at a tilt: the picture, and the frame's pixels it covers.
-    fn tilted(&self, clips: &Pictures, i: usize, f: f64, h: Homography, v2: bool) -> Option<(Picture, Rect)> {
-        let e = &self.scene.elements[i];
-        let base = match &self.looks[i] {
+    #[allow(clippy::too_many_arguments)]
+    fn tilted_item(
+        &self,
+        clips: &Pictures,
+        e: &Element,
+        el_look: &ElementLook,
+        f: f64,
+        h: Homography,
+        with_shadows: bool,
+        with_filter: bool,
+    ) -> Option<(Picture, Rect)> {
+        let base = match &el_look.look {
             Look::Text(t) => t.extent + e.canonical.rect().origin().to_vec2(),
             Look::DynamicText(d) => d.at(e, f).extent + e.canonical.rect().origin().to_vec2(),
             Look::Ui(ui) => ui.extent() + e.canonical.rect().origin().to_vec2(),
             _ => e.canonical.rect(),
         };
-        let r = visual_extent(e, base, e.canonical.rect(), f, v2);
+        let r = visual_extent(e, base, e.canonical.rect(), f, with_shadows, with_filter);
         let corners = [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| [x, y]);
-        // ponytail: an element that reaches behind the camera is not drawn; clip it there if one ever does.
         let [x0, y0, x1, y1] = h.bbox(r)?;
         let frame = Rect::new(0.0, 0.0, f64::from(self.scene.size[0]), f64::from(self.scene.size[1]));
         let at = Rect::new(x0 - 1.0, y0 - 1.0, x1 + 1.0, y1 + 1.0).expand().intersect(frame);
         if at.area() <= 0.0 {
             return None;
         }
-        // Drawn as large as its nearest corner shows it, so that it is sharp there.
         let far = |c: [f64; 2], by: [f64; 2]| {
             let ([x, y], [u, v]) = (h.apply(c), h.apply([c[0] + by[0], c[1] + by[1]]));
             (u - x).hypot(v - y)
@@ -870,13 +1659,10 @@ impl Stage {
         if !scale.is_finite() || scale <= 0.0 {
             return None;
         }
-        // A clear border smooths the edges below.
-        let (blur, brightness, saturate) = if v2 { filter_at(e, f) } else { (0.0, 1.0, 1.0) };
+        let (blur, brightness, saturate) = if with_filter { filter_at(e, f) } else { (0.0, 1.0, 1.0) };
         let back = h.inverse();
         let side = |s: f64| (s * scale).ceil() + 2.0;
         let full = (side(r.width()), side(r.height()));
-        // Only draw the local area the frame can sample, plus blur bleed and the clear border.
-        // The crop is whole pixels of the full picture, so its pixel grid stays aligned.
         let crop = (|| -> Option<[f64; 4]> {
             let (full_w, full_h) = full;
             if !full_w.is_finite() || !full_h.is_finite() || full_w < 1.0 || full_h < 1.0 {
@@ -912,21 +1698,25 @@ impl Stage {
             (px1 > px0 && py1 > py0).then_some([px0, py0, px1 - px0, py1 - py0])
         })();
         let [ox, oy, crop_w, crop_h] = crop.unwrap_or([0.0, 0.0, full.0, full.1]);
-        let (w, h_) =
-            if v2 && blur > 0.0 { picture::blur_size(crop_w, crop_h)? } else { picture::whole_size(crop_w, crop_h)? };
-        let mut ctx = RenderContext::new(w, h_);
-        let flat = Affine::translate((1.0 - r.x0 * scale - ox, 1.0 - r.y0 * scale - oy)) * Affine::scale(scale);
-        if v2 {
-            self.content_v2(&mut ctx, clips, i, f, flat);
+        let (w, h_) = if with_filter && blur > 0.0 {
+            picture::blur_size(crop_w, crop_h)?
         } else {
-            self.content(&mut ctx, clips, i, f, flat, 1.0);
+            picture::whole_size(crop_w, crop_h)?
+        };
+        let mut ctx = RenderContext::new(w, h_);
+        let mut local_res = Resources::new();
+        let flat = Affine::translate((1.0 - r.x0 * scale - ox, 1.0 - r.y0 * scale - oy)) * Affine::scale(scale);
+        if with_shadows {
+            self.content_v2_item(&mut ctx, &mut local_res, clips, e, el_look, f, flat);
+        } else {
+            self.content_item(&mut ctx, &mut local_res, clips, e, el_look, f, flat, 1.0);
         }
         ctx.flush();
         let mut drawn = Pixmap::new(w, h_);
-        ctx.render(&mut drawn, &mut Resources::new());
+        ctx.render(&mut drawn, &mut local_res);
         let drawn_picture = {
             let mut picture = Picture::new(drawn);
-            if v2 {
+            if with_filter {
                 if blur > 0.0 {
                     picture = picture::blur_picture(&picture, blur * scale);
                 }
@@ -949,6 +1739,14 @@ impl Stage {
 impl Stage {
     /// Whether nothing that reaches the frame changes over `[lo, hi]`; conservative.
     fn is_static(&self, lo: f64, mid: f64, hi: f64) -> bool {
+        if !self.shots.is_empty() {
+            return false;
+        }
+        if let Some(cam) = &self.scene.camera
+            && !cam.is_static(lo, mid, hi)
+        {
+            return false;
+        }
         let bg = &self.scene.background;
         if bg.kind == BackgroundKind::Gradient && !gradient_static(bg, lo, mid, hi) {
             return false;
@@ -956,9 +1754,9 @@ impl Stage {
         for playing in &self.playing {
             match playing.layer {
                 None => return false,
-                Some(i) => {
-                    let e = &self.scene.elements[i];
-                    if (e.visible[0] as f64) <= lo && hi <= (e.visible[1] as f64) {
+                Some(id) => {
+                    let e = self.element_by_layer(id);
+                    if (e.visible[0] as f64) <= hi && lo <= (e.visible[1] as f64) {
                         return false;
                     }
                 }
@@ -966,6 +1764,30 @@ impl Stage {
         }
         self.scene.elements.iter().all(|e| element_static(&self.scene, e, lo, mid, hi))
     }
+}
+
+/// Applies optional 2.5D perspective tilt to a rendered camera frame.
+fn warp_camera_tilt(src: &Pixmap, rx_deg: f64, ry_deg: f64) -> Pixmap {
+    let (w, h) = (f64::from(src.width()), f64::from(src.height()));
+    let (cx, cy) = (w * 0.5, h * 0.5);
+    let d = w * (50.0 / 36.0);
+    let (a, b) = (rx_deg.to_radians(), ry_deg.to_radians());
+    let axes = [[b.cos(), a.sin() * b.sin(), -a.cos() * b.sin()], [0.0, a.cos(), a.sin()]];
+    let axis = |u: f64, v: f64, z: f64| [u - cx * z / d, v - cy * z / d, -z / d];
+    let i = axis(axes[0][0], axes[0][1], axes[0][2]);
+    let j = axis(axes[1][0], axes[1][1], axes[1][2]);
+    let hom = Homography([[i[0], j[0], cx], [i[1], j[1], cy], [i[2], j[2], 1.0]]);
+    let back = hom.inverse();
+    let mut out = Pixmap::new(src.width(), src.height());
+    let across = usize::from(src.width());
+    for (idx, px) in out.data_mut().iter_mut().enumerate() {
+        let sx = (idx % across) as f64 + 0.5;
+        let sy = (idx / across) as f64 + 0.5;
+        let [lx, ly] = back.apply([sx, sy]);
+        let sampled = picture::sample(src, Point::new(lx + cx, ly + cy));
+        *px = PremulRgba8 { r: sampled.r, g: sampled.g, b: sampled.b, a: 255 };
+    }
+    out
 }
 
 /// Whether a track's value holds still over `[lo, hi]`.
@@ -993,13 +1815,32 @@ fn gradient_static(bg: &Background, lo: f64, mid: f64, hi: f64) -> bool {
     keys.windows(2).all(|w| w[0].gradient == w[1].gradient || !(w[0].t < hi && w[1].t > lo))
 }
 
-/// Whether a UI component or one inside it changes state at a frame boundary within `[lo, hi]`.
-fn component_changes(c: &UiComponent, lo: f64, hi: f64) -> bool {
+/// Whether a UI component or one inside it changes state or animated layout/chart/code within `[lo, hi]`.
+fn component_changes(c: &UiComponent, lo: f64, mid: f64, hi: f64) -> bool {
     let crosses = |frames: [i64; 2]| {
         let (start, end) = (frames[0] as f64, frames[1] as f64);
         (start > lo && start <= hi) || (end >= lo && end < hi)
     };
-    c.states.iter().any(|s| crosses(s.frames)) || c.children.iter().any(|child| component_changes(child, lo, hi))
+    if c.states.iter().any(|s| crosses(s.frames)) {
+        return true;
+    }
+    if let Some(lay) = &c.layout
+        && [&lay.gap, &lay.width, &lay.height].into_iter().flatten().any(|t| !track_static(t, lo, mid, hi))
+    {
+        return true;
+    }
+    if let Some(ch) = &c.chart
+        && (ch.chart_kind == ChartKind::Equalizer
+            || ch.progress.as_ref().is_some_and(|t| !track_static(t, lo, mid, hi)))
+    {
+        return true;
+    }
+    if let Some(code) = &c.code
+        && [&code.reveal_chars, &code.glow_line].into_iter().flatten().any(|t| !track_static(t, lo, mid, hi))
+    {
+        return true;
+    }
+    c.children.iter().any(|child| component_changes(child, lo, mid, hi))
 }
 
 /// Whether an element's drawing and visibility hold still over `[lo, hi]`; conservative.
@@ -1013,13 +1854,37 @@ fn element_static(scene: &Scene, e: &Element, lo: f64, mid: f64, hi: f64) -> boo
     if hidden {
         return true;
     }
-    // Models trace from the frame's own time, and a UI changes when a state boundary crosses.
-    if e.kind == Kind::Model {
+    if matches!(e.kind, Kind::Model | Kind::Shader | Kind::Particles | Kind::Adjustment | Kind::Cursor)
+        || e.path_follow.is_some()
+        || e.matte.is_some()
+        || !e.vfx.is_empty()
+        || e.canonical.kinetic.is_some()
+        || e.canonical.text_mode.is_some()
+    {
+        return false;
+    }
+    if let Some(sh) = &e.shape {
+        if [&sh.width, &sh.height, &sh.corner_radius].into_iter().flatten().any(|t| !track_static(t, lo, mid, hi)) {
+            return false;
+        }
+        if let Some(beam) = &sh.border_beam {
+            match &beam.progress {
+                Some(t) if !track_static(t, lo, mid, hi) => return false,
+                None if beam.speed != 0.0 => return false,
+                _ => {}
+            }
+        }
+    }
+    if e.kind == Kind::Group
+        && (e.scroll_x.as_ref().is_some_and(|t| !track_static(t, lo, mid, hi))
+            || e.scroll_y.as_ref().is_some_and(|t| !track_static(t, lo, mid, hi))
+            || e.children.iter().any(|c| !element_static(scene, c, lo, mid, hi)))
+    {
         return false;
     }
     if e.kind == Kind::Ui {
         let root = scene.ui.iter().flat_map(|ui| &ui.components).find(|c| c.id == e.id);
-        if root.is_some_and(|root| component_changes(root, lo, hi)) {
+        if root.is_some_and(|root| component_changes(root, lo, mid, hi)) {
             return false;
         }
     }
@@ -1027,7 +1892,18 @@ fn element_static(scene: &Scene, e: &Element, lo: f64, mid: f64, hi: f64) -> boo
         return false;
     }
     if let Some(filter) = &e.filter {
-        for track in [&filter.blur, &filter.brightness, &filter.saturate].into_iter().flatten() {
+        for track in [
+            &filter.blur,
+            &filter.brightness,
+            &filter.saturate,
+            &filter.contrast,
+            &filter.grayscale,
+            &filter.invert,
+            &filter.hue_rotate,
+        ]
+        .into_iter()
+        .flatten()
+        {
             if !track_static(track, lo, mid, hi) {
                 return false;
             }
@@ -1038,6 +1914,13 @@ fn element_static(scene: &Scene, e: &Element, lo: f64, mid: f64, hi: f64) -> boo
     {
         return false;
     }
+    if let Some(rt) = &e.canonical.rich_text {
+        for sp in &rt.spans {
+            if [&sp.highlight_progress, &sp.inline_width].into_iter().flatten().any(|t| !track_static(t, lo, mid, hi)) {
+                return false;
+            }
+        }
+    }
     if e.canonical.text_steps.iter().any(|s| lo < s.t && s.t <= hi) {
         return false;
     }
@@ -1046,10 +1929,19 @@ fn element_static(scene: &Scene, e: &Element, lo: f64, mid: f64, hi: f64) -> boo
     {
         return false;
     }
-    if let Some(Clip::Circle { radius, .. }) = &e.clip
-        && !track_static(radius, lo, mid, hi)
-    {
-        return false;
+    if let Some(clip) = &e.clip {
+        match clip {
+            Clip::Circle { radius, .. } if !track_static(radius, lo, mid, hi) => return false,
+            Clip::AnimInset { x, y, w, h, round }
+                if [Some(x), Some(y), Some(w), Some(h), round.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .any(|t| !track_static(t, lo, mid, hi)) =>
+            {
+                return false;
+            }
+            _ => {}
+        }
     }
     if let Some(svg) = &e.svg {
         for path in &svg.paths {
@@ -1057,6 +1949,12 @@ fn element_static(scene: &Scene, e: &Element, lo: f64, mid: f64, hi: f64) -> boo
                 && !track_static(offset, lo, mid, hi)
             {
                 return false;
+            }
+            if !path.morph_keys.is_empty() {
+                let max_t = path.morph_keys.iter().map(|mk| mk.t).fold(0.0_f64, f64::max);
+                if lo < max_t {
+                    return false;
+                }
             }
         }
     }
@@ -1126,7 +2024,7 @@ fn filter_at(e: &Element, f: f64) -> (f64, f64, f64) {
 
 /// The stage-space clip path of an element. `None` means no clip; `Some(None)` means the clip is
 /// empty on this frame and nothing should be drawn.
-fn clip_path(e: &Element, f: f64) -> Option<Option<BezPath>> {
+fn clip_path(e: &Element, f: f64, size: [u32; 2]) -> Option<Option<BezPath>> {
     let clip = e.clip.as_ref()?;
     let path = match clip {
         Clip::Inset { rect: [x, y, w, h], round } => {
@@ -1140,6 +2038,19 @@ fn clip_path(e: &Element, f: f64) -> Option<Option<BezPath>> {
                 r.to_path(0.1)
             }
         }
+        Clip::AnimInset { x, y, w, h, round } => {
+            let (xv, yv, wv, hv) = (x.at(f), y.at(f), w.at(f), h.at(f));
+            if !wv.is_finite() || !hv.is_finite() || wv <= 0.0 || hv <= 0.0 {
+                return Some(None);
+            }
+            let r = Rect::new(xv, yv, xv + wv, yv + hv);
+            let rv = round.as_ref().map_or(0.0, |t| t.at(f)).max(0.0);
+            if rv > 0.0 {
+                RoundedRect::from_rect(r, rv.min(wv / 2.0).min(hv / 2.0)).to_path(0.1)
+            } else {
+                r.to_path(0.1)
+            }
+        }
         Clip::Circle { cx, cy, radius } => {
             let r = radius.at(f);
             if !r.is_finite() || r <= 0.0 {
@@ -1147,6 +2058,18 @@ fn clip_path(e: &Element, f: f64) -> Option<Option<BezPath>> {
             }
             Circle::new((*cx, *cy), r).to_path(0.1)
         }
+        Clip::Path { d, view_box, .. } => {
+            let vb = view_box.unwrap_or([0.0, 0.0, f64::from(size[0]), f64::from(size[1])]);
+            let Ok((mut p, _)) = load_path(d, vb) else { return Some(None) };
+            if let Some([vx, vy, vw, vh]) = view_box {
+                p.apply_affine(
+                    Affine::scale_non_uniform(f64::from(size[0]) / vw.max(1e-4), f64::from(size[1]) / vh.max(1e-4))
+                        * Affine::translate((-*vx, -*vy)),
+                );
+            }
+            p
+        }
+        Clip::Gradient { .. } => return None,
     };
     Some(Some(path))
 }
@@ -1185,10 +2108,10 @@ fn local_frame(at: Affine, size: [u32; 2]) -> Option<Rect> {
     [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then(|| Rect::new(x0, y0, x1, y1))
 }
 
-/// A blurred backdrop snapshot clipped to the element's placed box, painted inside the
-/// element's layer so its opacity and blend mode apply to it too.
-fn paint_backdrop(ctx: &mut RenderContext, backdrop: &(Picture, Rect), place: &Place, r: Rect) {
-    let box_path = placed_box_path(r, place);
+/// A blurred backdrop snapshot clipped to the element's placed (optionally rounded) box, painted
+/// inside the element's layer so its opacity and blend mode apply to it too.
+fn paint_backdrop(ctx: &mut RenderContext, backdrop: &(Picture, Rect), place: &Place, r: Rect, round: f64) {
+    let box_path = placed_box_path(r, place, round);
     ctx.set_transform(Affine::IDENTITY);
     ctx.push_layer(Some(&box_path), None, None, None, None);
     show(ctx, &backdrop.0, backdrop.1);
@@ -1196,19 +2119,43 @@ fn paint_backdrop(ctx: &mut RenderContext, backdrop: &(Picture, Rect), place: &P
     ctx.pop_layer();
 }
 
-/// The element's canonical box after its place, as a stage-space path (used to clip backdrop blur).
-fn placed_box_path(r: Rect, place: &Place) -> BezPath {
+/// The element's canonical box (with optional corner rounding) after its place, as a stage-space
+/// path (used to clip backdrop blur and regional adjustments).
+fn placed_box_path(r: Rect, place: &Place, round: f64) -> BezPath {
+    let radius = round.clamp(0.0, r.width().min(r.height()) / 2.0);
     match place {
         Place::Flat(at) => {
-            let mut path = r.to_path(0.1);
+            let mut path = box_shape(r, radius);
             path.apply_affine(*at);
             path
         }
         Place::Tilted(h) => {
-            polygon([r.origin(), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)].map(|p| {
-                let [x, y] = h.apply([p.x, p.y]);
-                [x, y]
-            }))
+            if radius > 0.0 {
+                let rr = RoundedRect::from_rect(r, radius).to_path(0.5);
+                let mut out = BezPath::new();
+                for seg in rr.segments() {
+                    let steps = match seg {
+                        PathSeg::Line(_) => 1,
+                        _ => 8,
+                    };
+                    for i in 0..=steps {
+                        let pt = seg.eval(i as f64 / steps as f64);
+                        let [x, y] = h.apply([pt.x, pt.y]);
+                        if out.elements().is_empty() {
+                            out.move_to((x, y));
+                        } else if i > 0 {
+                            out.line_to((x, y));
+                        }
+                    }
+                }
+                out.close_path();
+                out
+            } else {
+                polygon([r.origin(), Point::new(r.x1, r.y0), Point::new(r.x1, r.y1), Point::new(r.x0, r.y1)].map(|p| {
+                    let [x, y] = h.apply([p.x, p.y]);
+                    [x, y]
+                }))
+            }
         }
     }
 }
@@ -1247,15 +2194,18 @@ fn rect_path(r: Rect, clockwise: bool) -> BezPath {
 }
 
 fn box_shape(rect: Rect, round: f64) -> BezPath {
-    if round > 0.0 { RoundedRect::from_rect(rect, round).to_path(0.1) } else { rect.to_path(0.1) }
+    let r = round.clamp(0.0, rect.width().min(rect.height()) / 2.0);
+    if r > 0.0 { RoundedRect::from_rect(rect, r).to_path(0.1) } else { rect.to_path(0.1) }
 }
 
-/// The corner radius shadows respect: an inset clip's `round`, when the element has one.
+/// The corner radius shadows, backdrop blur and adjustments respect: `corner_radius` or an inset
+/// clip's `round`, whichever is larger.
 fn corner_round(e: &Element) -> f64 {
-    match &e.clip {
+    let inset = match &e.clip {
         Some(Clip::Inset { round, .. }) if *round > 0.0 => *round,
         _ => 0.0,
-    }
+    };
+    e.corner_radius.max(inset)
 }
 
 pub(crate) fn shadow_color(s: &Shadow) -> Option<AlphaColor<Srgb>> {
@@ -1312,30 +2262,34 @@ fn inset_shadows(ctx: &mut RenderContext, e: &Element, r: Rect) {
 }
 
 /// The local box whose content an element's shadows and filter can touch.
-fn visual_extent(e: &Element, base: Rect, r: Rect, f: f64, v2: bool) -> Rect {
-    if !v2 {
+fn visual_extent(e: &Element, base: Rect, r: Rect, f: f64, with_shadows: bool, with_filter: bool) -> Rect {
+    if !with_shadows && !with_filter {
         return base;
     }
     let mut out = base.union(r);
-    for s in e.shadow.iter().filter(|s| !s.inset) {
-        let dx = s.dx.clamp(-SHADOW_LIMIT, SHADOW_LIMIT);
-        let dy = s.dy.clamp(-SHADOW_LIMIT, SHADOW_LIMIT);
-        let blur = s.blur.clamp(0.0, SHADOW_BLUR_LIMIT);
-        let spread = s.spread.clamp(-SHADOW_LIMIT, SHADOW_LIMIT);
-        let boxed = r.inflate(spread, spread) + Vec2::new(dx, dy);
-        if boxed.width() <= 0.0
-            || boxed.height() <= 0.0
-            || ![boxed.x0, boxed.y0, boxed.x1, boxed.y1].iter().all(|v| v.is_finite())
-        {
-            continue;
+    if with_shadows {
+        for s in e.shadow.iter().filter(|s| !s.inset) {
+            let dx = s.dx.clamp(-SHADOW_LIMIT, SHADOW_LIMIT);
+            let dy = s.dy.clamp(-SHADOW_LIMIT, SHADOW_LIMIT);
+            let blur = s.blur.clamp(0.0, SHADOW_BLUR_LIMIT);
+            let spread = s.spread.clamp(-SHADOW_LIMIT, SHADOW_LIMIT);
+            let boxed = r.inflate(spread, spread) + Vec2::new(dx, dy);
+            if boxed.width() <= 0.0
+                || boxed.height() <= 0.0
+                || ![boxed.x0, boxed.y0, boxed.x1, boxed.y1].iter().all(|v| v.is_finite())
+            {
+                continue;
+            }
+            let reach = picture::blur_reach(blur / 2.0) + 2.0;
+            out = out.union(boxed.inflate(reach, reach));
         }
-        let reach = picture::blur_reach(blur / 2.0) + 2.0;
-        out = out.union(boxed.inflate(reach, reach));
     }
-    let (blur, _, _) = filter_at(e, f);
-    if blur > 0.0 {
-        let pad = picture::blur_reach(blur);
-        out = out.inflate(pad, pad);
+    if with_filter {
+        let (blur, _, _) = filter_at(e, f);
+        if blur > 0.0 {
+            let pad = picture::blur_reach(blur);
+            out = out.inflate(pad, pad);
+        }
     }
     out
 }

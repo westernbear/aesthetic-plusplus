@@ -211,6 +211,11 @@ fn prelude_symbols() -> Vec<Symbol> {
     let mut out = vec![];
     for (module, src) in aes_dsl::prelude::MODULES {
         let Some(module) = module.strip_prefix("aesthetic.") else { continue };
+        // `DslEngine` targets 3D `ae.scene(...)` / `ae.edit(...)`; Keepframe 2D composition
+        // modules belong to `ae.comp(...)` and are not accepted by `DslEngine::scene`.
+        if matches!(module, "comp" | "layer" | "audio" | "fx" | "ui") {
+            continue;
+        }
         let lines: Vec<&str> = src.lines().collect();
         for (i, line) in lines.iter().enumerate() {
             let Some(rest) = line.strip_prefix("def ") else { continue };
@@ -270,6 +275,9 @@ fn classes() -> String {
     };
     let mut out = String::new();
     for t in types() {
+        if t.name.starts_with("Comp") {
+            continue;
+        }
         let line = match &t.shape {
             Shape::Newtype(Ty::Str) => continue,
             Shape::Newtype(inner) => format!("{}({})", t.name, ty(inner)),

@@ -81,7 +81,9 @@ pub(crate) fn tracks<'a>(clip: &'a Clip, f: &mut impl FnMut(&'a Clip)) {
         Clip::Seq { clips } | Clip::Par { clips } | Clip::Stagger { clips, .. } => {
             clips.iter().for_each(|c| tracks(c, f));
         }
-        Clip::Delay { clip, .. } | Clip::Sync { clip, .. } | Clip::OnBeat { clip, .. } => tracks(clip, f),
+        Clip::Delay { clip, .. } | Clip::Sync { clip, .. } | Clip::OnBeat { clip, .. } | Clip::Repeat { clip, .. } => {
+            tracks(clip, f)
+        }
         _ => {}
     }
 }
@@ -98,9 +100,11 @@ pub(crate) fn track_id(c: &Clip) -> Option<&NodeId> {
         | Clip::Reveal { id, .. }
         | Clip::Keys { id, .. }
         | Clip::CameraKeys { id, .. }
+        | Clip::CameraRigKeys { id, .. }
         | Clip::LightKeys { id, .. }
         | Clip::MaterialKeys { id, .. }
-        | Clip::SkyKeys { id, .. } => Some(id),
+        | Clip::SkyKeys { id, .. }
+        | Clip::GradeKeys { id, .. } => Some(id),
         _ => None,
     }
 }
@@ -135,9 +139,11 @@ impl Checker<'_> {
 
     fn driver(&mut self, at: &str, d: &Driver) {
         match d {
-            Driver::Ease { dur, .. } | Driver::Overshoot { dur, .. } | Driver::Anticipate { dur, .. } => {
-                self.positive(at, "the duration", dur.0, false)
-            }
+            Driver::Ease { dur, .. }
+            | Driver::Overshoot { dur, .. }
+            | Driver::Anticipate { dur, .. }
+            | Driver::Step { dur }
+            | Driver::Wiggle { dur, .. } => self.positive(at, "the duration", dur.0, false),
             Driver::Spring { period, damping } => {
                 self.positive(at, "the spring period", period.0, false);
                 self.positive(at, "the damping", *damping, false);
@@ -246,9 +252,12 @@ pub(crate) fn check(scene: &Scene, kinds: &BTreeMap<NodeId, Kind>, out: &mut Vec
                 c.driver(&at, driver);
             }
             Clip::Keys { id, target, .. } | Clip::MaterialKeys { id, target, .. } => c.refer(id, target, &node),
-            Clip::CameraKeys { id, target, .. } => c.refer(id, target, &[Kind::Camera]),
+            Clip::CameraKeys { id, target, .. } | Clip::CameraRigKeys { id, target, .. } => {
+                c.refer(id, target, &[Kind::Camera])
+            }
             Clip::LightKeys { id, target, .. } => c.refer(id, target, &[Kind::Light]),
-            Clip::SkyKeys { .. } => {}
+            Clip::Repeat { count, .. } => c.positive(&at, "the repeat count", f64::from(*count), false),
+            Clip::SkyKeys { .. } | Clip::GradeKeys { .. } => {}
             Clip::Seq { .. } | Clip::Par { .. } => {}
         }
         let flat = matches!(scene.look.environment.sky, Sky::Flat { .. });

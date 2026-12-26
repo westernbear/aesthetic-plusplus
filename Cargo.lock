@@ -84,11 +84,13 @@ name = "aesthetic_plusplus_comp"
 version = "0.0.1"
 dependencies = [
  "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_dsl",
  "aesthetic_plusplus_ir",
  "aesthetic_plusplus_render",
  "aesthetic_plusplus_scene",
  "harfrust",
  "image",
+ "png",
  "serde",
  "serde_json",
  "skrifa 0.50.0",

@@ -1,9 +1,10 @@
 # aesthetic: language specification
 
-aesthetic is a statically typed Python DSL in which an LLM describes a 3D product shot: geometry,
-placement, camera, light, materials, motion, screen text and look. A program builds immutable
-values and binds the final one to `scene`. The engine turns that value into an IR, then
-into pixels. People read programs; LLMs write them.
+aesthetic is a statically typed Python DSL in which an LLM describes either a 3D product shot
+(`ae.scene`) or a multi-shot 2D/2.5D/3D hybrid motion-graphics composition (`ae.comp`): geometry,
+placement, camera, light, materials, motion, kinetic typography, reactive UI, shaders, transitions,
+audio and look. A program builds immutable values and binds the final one to `scene`. The engine
+turns that value into an IR, then into pixels. People read programs; LLMs write them.
 
 This document is for people. Every rule lives in one place in the code, as a doc comment or
 a docstring, and §2 says where; this document states only what no single code item owns. The
@@ -46,3 +47,4 @@ checker rejects.
 | Syntax, types, evaluation, budgets | [frontend-spec.md](frontend-spec.md), `aes_dsl::compile` |
 | From Rust types to JSON and schema | `#[dsl]`, the `aes_dsl_derive` crate doc |
 | From IR types to the names a program sees | the `aes_dsl::native` module doc |
+| 2D/2.5D/3D hybrid compositions (`keepframe.scene/3`, `ae.comp`) | `aes_ir::comp::CompScene`, `aesthetic/{comp,layer,fx,ui,audio}.py`, `aes-comp` |

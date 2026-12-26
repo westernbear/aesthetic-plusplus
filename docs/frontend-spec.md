@@ -153,11 +153,18 @@ comprehensions cover the rest). `elif` is sugar for `else:` holding an `if`.
 
 ## 4. Modules and imports
 
-- A program may import `aesthetic` (and its submodules) and `math`. Anything else, including
-  `random`, `time`, `datetime`, `os`, is `DSL002`. The prelude additionally imports `typing`.
+- A program may import `aesthetic` (and its submodules) and `math`. When compiled from disk via
+  `compile_file` (or with explicit user modules via `compile_with_modules`), it may also import
+  sandboxed sibling `.py` modules located inside the program's directory (no `..` escape, no
+  cycles). Anything else, including `random`, `time`, `datetime`, `os`, is `DSL002`. The prelude
+  additionally imports `typing`.
 - Modules are `prelude::MODULES` (source) plus the native ones below. `aesthetic` is
   `aesthetic/__init__.py`, whose `from X import a as a` lines are the re-exports (`as` with the
   same name marks one; an import without it is private to that module).
+- A program's module-level `scene` binds either a 3D `Scene` (`ae.scene(...)`, checked under the
+  32 KiB `MAX_SOURCE` budget) or a 2D/2.5D/3D hybrid `CompScene` (`ae.comp(...)`, compiled to
+  `keepframe.scene/3` via `compile_program` / `compile_comp` / `compile_file`, with a 512 KiB
+  `MAX_COMP_SOURCE` budget for multi-shot compositions).
 - `from aesthetic import _ir` and `from aesthetic import cam as cam`: when the package has no
   attribute of that name, the submodule `aesthetic.<name>` is imported. A submodule is loaded once,
   when first imported. An import cycle is a prelude bug (report it as `DSL001` on the prelude).

@@ -14,7 +14,7 @@
 //! An optional field defaults to None and a list field to `()`; every other default belongs to
 //! the prelude's builders.
 use aes_ir::schema::{Dsl, Field, Shape, Ty, types};
-use aes_ir::{IR_VERSION, Material, NEUTRAL_KELVIN};
+use aes_ir::{COMP_SCHEMA, IR_VERSION, Material, NEUTRAL_KELVIN};
 use serde_json::{Value, json};
 use std::sync::OnceLock;
 
@@ -102,6 +102,7 @@ fn build() -> Vec<Native> {
 pub fn constants() -> Vec<(&'static str, Ty, Value)> {
     vec![
         ("IR_VERSION", Ty::Int, json!(IR_VERSION)),
+        ("COMP_SCHEMA", Ty::Str, json!(COMP_SCHEMA)),
         ("NEUTRAL_KELVIN", Ty::Float, json!(NEUTRAL_KELVIN)),
         (
             "DEFAULT_MATERIAL",
