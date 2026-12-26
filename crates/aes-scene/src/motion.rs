@@ -30,10 +30,18 @@ pub(crate) enum Prop {
     SkyExposure,
     SkyRotation,
     SkyColor,
+    CameraRoll,
+    CameraShiftX,
+    CameraShiftY,
+    GradeExposure,
+    GradeContrast,
+    GradeSaturation,
 }
 
 /// The target of the sky's tracks, which no node can be named.
 pub(crate) const SKY: &str = "#sky";
+/// The target of the grade's tracks, which no node can be named.
+pub(crate) const GRADE: &str = "#grade";
 
 #[derive(Debug, Clone)]
 pub(crate) struct Track {
@@ -93,6 +101,16 @@ pub(crate) fn keyed(clip: &Clip) -> Vec<(Prop, Vec<Key>)> {
             (Prop::SkyExposure, keys!(exposure, v => vec![*v])),
             (Prop::SkyRotation, keys!(rotation, v => vec![v.0])),
             (Prop::SkyColor, keys!(color, v => v.0.into())),
+        ],
+        Clip::CameraRigKeys { roll, shift_x, shift_y, .. } => vec![
+            (Prop::CameraRoll, keys!(roll, v => vec![v.0])),
+            (Prop::CameraShiftX, keys!(shift_x, v => vec![*v])),
+            (Prop::CameraShiftY, keys!(shift_y, v => vec![*v])),
+        ],
+        Clip::GradeKeys { exposure, contrast, saturation, .. } => vec![
+            (Prop::GradeExposure, keys!(exposure, v => vec![*v])),
+            (Prop::GradeContrast, keys!(contrast, v => vec![*v])),
+            (Prop::GradeSaturation, keys!(saturation, v => vec![*v])),
         ],
         _ => vec![],
     };
@@ -307,9 +325,39 @@ impl Scheduler<'_> {
             }
             Clip::Keys { target, curve, .. }
             | Clip::CameraKeys { target, curve, .. }
+            | Clip::CameraRigKeys { target, curve, .. }
             | Clip::LightKeys { target, curve, .. }
             | Clip::MaterialKeys { target, curve, .. } => return self.keys(clip, target.clone(), *curve, t0),
             Clip::SkyKeys { curve, .. } => return self.keys(clip, NodeId(SKY.into()), *curve, t0),
+            Clip::GradeKeys { curve, .. } => return self.keys(clip, NodeId(GRADE.into()), *curve, t0),
+            Clip::Repeat { clip, count, ping_pong } => {
+                let mut cur = t0;
+                for i in 0..*count {
+                    let before = self.tracks.len();
+                    let next = self.place(clip, cur);
+                    if *ping_pong && i % 2 == 1 {
+                        for tr in &mut self.tracks[before..] {
+                            let (old_start, old_end) = (tr.start, tr.end);
+                            tr.start = cur + (next - old_end);
+                            tr.end = cur + (next - old_start);
+                            match &mut tr.what {
+                                What::Lerp { from, to, .. } => std::mem::swap(from, to),
+                                What::Keys { keys, .. } => {
+                                    let dur = tr.end - tr.start;
+                                    keys.reverse();
+                                    for k in keys {
+                                        k.t = (dur - k.t).max(0.0);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        self.tracks[before..].reverse();
+                    }
+                    cur = next;
+                }
+                return cur;
+            }
         };
         let len = match &what {
             What::Lerp { driver, .. } => duration(driver),
@@ -337,7 +385,11 @@ impl Scheduler<'_> {
 /// How long a driver runs: its `dur`, or until a spring stays within 0.1 % of rest.
 pub(crate) fn duration(d: &Driver) -> f64 {
     match d {
-        Driver::Ease { dur, .. } | Driver::Overshoot { dur, .. } | Driver::Anticipate { dur, .. } => dur.0,
+        Driver::Ease { dur, .. }
+        | Driver::Overshoot { dur, .. }
+        | Driver::Anticipate { dur, .. }
+        | Driver::Step { dur }
+        | Driver::Wiggle { dur, .. } => dur.0,
         Driver::Spring { period, damping } => settle(period.0, *damping),
     }
 }
@@ -355,6 +407,29 @@ pub fn drive(d: &Driver, t: f64) -> f64 {
             let u = (t / dur.0).clamp(0.0, 1.0);
             (amount + 1.0) * u.powi(3) - amount * u.powi(2)
         }
+        Driver::Step { dur } => {
+            if t >= dur.0 {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        Driver::Wiggle { amplitude, frequency, dur, seed } => {
+            let u = (t / dur.0).clamp(0.0, 1.0);
+            let x = t * frequency;
+            let i = x.floor() as i64;
+            let f = x - x.floor();
+            let s = f * f * (3.0 - 2.0 * f);
+            let hash = |n: i64| {
+                let mut z = (n as u64).wrapping_add(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^= z >> 31;
+                (z as f64 / u64::MAX as f64) * 2.0 - 1.0
+            };
+            let n = hash(i) + (hash(i + 1) - hash(i)) * s;
+            u + amplitude * n * (u * PI).sin()
+        }
     }
 }
 
@@ -369,6 +444,8 @@ pub(crate) fn ease(curve: Curve, u: f64) -> f64 {
         Curve::QuintOut => 1.0 - (1.0 - u).powi(5),
         Curve::ExpoOut if u >= 1.0 => 1.0,
         Curve::ExpoOut => 1.0 - 2f64.powf(-10.0 * u),
+        Curve::Step if u >= 1.0 => 1.0,
+        Curve::Step => 0.0,
     }
 }
 

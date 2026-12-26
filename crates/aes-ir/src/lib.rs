@@ -11,6 +11,7 @@
 //! states what is bit-exact, and randomness comes only from [`seed`].
 
 mod canon;
+mod comp;
 mod edits;
 mod field;
 mod look;
@@ -24,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 pub use blake3::Hash;
 pub use canon::{CODES, canonical_json, ir_hash, seed};
+pub use comp::*;
 pub use edits::*;
 pub use field::*;
 pub use look::*;

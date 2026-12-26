@@ -1,15 +1,17 @@
 //! `Kind::Svg`: SVG path data parsed once, then filled and stroked by `vello_cpu`.
-//!
-//! The view box maps onto the element's canonical box, so strokes stay in view box user units
-//! and scale with the element, as SVG does.
+//! Supports `/2` animated trim-path dashes and `/3` path morphing, gradient fills/strokes,
+//! and tapered strokes.
 
 use crate::draw::{SHADOW_BLUR_LIMIT, SHADOW_LIMIT, color, shadow_color, show};
+use crate::eval::{ease, sample_path};
 use crate::picture::{self, Picture};
-use crate::scene::{Element, LineCap, LineJoin, MAX_DASHES, Svg, Track, load_path, rgba};
+use crate::scene::{Element, Gradient, LineCap, LineJoin, MAX_DASHES, Svg, Track, load_path, rgba};
 use vello_cpu::color::PremulRgba8;
-use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, Point, Rect, Shape, Stroke, Vec2};
+use vello_cpu::kurbo::{Affine, BezPath, Cap, Join, PathEl, Point, Rect, Shape, Stroke, Vec2};
 use vello_cpu::peniko::Fill;
 use vello_cpu::{Pixmap, RenderContext, Resources};
+
+const MORPH_SAMPLES: usize = 64;
 
 /// The paths of an SVG element, parsed once when the stage opens.
 pub(crate) struct SvgLook {
@@ -17,17 +19,29 @@ pub(crate) struct SvgLook {
     paths: Vec<ParsedPath>,
 }
 
+struct MorphTarget {
+    t: f64,
+    points: Vec<Point>,
+    closed: bool,
+    ease: Option<[f64; 4]>,
+}
+
 struct ParsedPath {
     path: BezPath,
     length: f64,
     fill: Option<[u8; 4]>,
+    fill_gradient: Option<Gradient>,
     stroke: Option<[u8; 4]>,
+    stroke_gradient: Option<Gradient>,
     stroke_width: f64,
     cap: Cap,
     join: Join,
     opacity: f64,
     dashes: Option<Vec<f64>>,
     dash_offset: Option<Track>,
+    morphs: Vec<MorphTarget>,
+    taper_start: f64,
+    taper_end: f64,
 }
 
 fn paint_color(color: &Option<String>) -> Result<Option<[u8; 4]>, String> {
@@ -35,6 +49,36 @@ fn paint_color(color: &Option<String>) -> Result<Option<[u8; 4]>, String> {
         None | Some("none") => Ok(None),
         Some(text) => rgba(text).map(Some).ok_or_else(|| format!("{text:?} is not a hex color like #5b6cff")),
     }
+}
+
+fn resample_path(path: &BezPath, n: usize) -> (Vec<Point>, bool) {
+    let closed = path.elements().iter().any(|e| matches!(e, PathEl::ClosePath));
+    let mut pts = Vec::with_capacity(n);
+    for i in 0..n {
+        let u = if n <= 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
+        if let Some((pt, _)) = sample_path(path, u) {
+            pts.push(pt);
+        }
+    }
+    if pts.is_empty() {
+        pts.push(Point::ZERO);
+    }
+    (pts, closed)
+}
+
+fn points_to_path(pts: &[Point], closed: bool) -> BezPath {
+    let mut p = BezPath::new();
+    for (i, pt) in pts.iter().enumerate() {
+        if i == 0 {
+            p.move_to(*pt);
+        } else {
+            p.line_to(*pt);
+        }
+    }
+    if closed {
+        p.close_path();
+    }
+    p
 }
 
 impl SvgLook {
@@ -69,17 +113,41 @@ impl SvgLook {
                 LineJoin::Round => Join::Round,
                 LineJoin::Bevel => Join::Bevel,
             };
+            let mut morphs = vec![];
+            if !p.morph_keys.is_empty() {
+                let (base_pts, base_closed) = resample_path(&path, MORPH_SAMPLES);
+                morphs.push(MorphTarget { t: 0.0, points: base_pts, closed: base_closed, ease: None });
+                for mk in &p.morph_keys {
+                    let (mp, _) = load_path(&mk.d, svg.view_box)?;
+                    let (pts, closed) = resample_path(&mp, MORPH_SAMPLES);
+                    if let Some(prev) = morphs.last_mut()
+                        && (prev.t - mk.t).abs() < 1e-9
+                    {
+                        prev.points = pts;
+                        prev.closed = closed;
+                        prev.ease = mk.ease;
+                    } else {
+                        morphs.push(MorphTarget { t: mk.t, points: pts, closed, ease: mk.ease });
+                    }
+                }
+                morphs.sort_by(|a, b| a.t.total_cmp(&b.t));
+            }
             paths.push(ParsedPath {
                 path,
                 length,
                 fill,
+                fill_gradient: p.fill_gradient.clone(),
                 stroke,
+                stroke_gradient: p.stroke_gradient.clone(),
                 stroke_width: p.stroke_width,
                 cap,
                 join,
                 opacity: p.opacity,
                 dashes,
                 dash_offset: p.dash.as_ref().and_then(|d| d.offset.clone()),
+                morphs,
+                taper_start: p.taper_start.clamp(0.0, 1.0),
+                taper_end: p.taper_end.clamp(0.0, 1.0),
             });
         }
         Ok(SvgLook { view_box: [vx, vy, vw, vh], paths })
@@ -92,9 +160,15 @@ impl SvgLook {
     }
 
     pub(crate) fn draw(&self, ctx: &mut RenderContext, box_size: (f64, f64), base_at: Affine, f: f64) {
+        let vb = Rect::new(
+            self.view_box[0],
+            self.view_box[1],
+            self.view_box[0] + self.view_box[2],
+            self.view_box[1] + self.view_box[3],
+        );
         ctx.set_transform(base_at * self.map(box_size.0, box_size.1));
         for path in &self.paths {
-            path.paint(ctx, f, false);
+            path.paint(ctx, vb, f, false);
         }
     }
 
@@ -104,11 +178,17 @@ impl SvgLook {
         if !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0 {
             return;
         }
+        let vb = Rect::new(
+            self.view_box[0],
+            self.view_box[1],
+            self.view_box[0] + self.view_box[2],
+            self.view_box[1] + self.view_box[3],
+        );
         let map = self.map(w, h);
         let scale = (w / self.view_box[2]).abs().max((h / self.view_box[3]).abs());
         let mut geometry: Option<Rect> = None;
         for path in &self.paths {
-            let Some(b) = path.bounds(map, scale) else { continue };
+            let Some(b) = path.bounds(map, scale, f) else { continue };
             geometry = Some(match geometry {
                 Some(all) => all.union(b),
                 None => b,
@@ -125,7 +205,6 @@ impl SvgLook {
             let deviation = blur / 2.0;
             let reach = picture::blur_reach(deviation) + 1.0;
             let mut area = geometry.inflate(reach, reach);
-            // Only the box area that can show on the target canvas, plus blur bleed, is drawn.
             let to_target = ctx_transform * Affine::translate(Vec2::new(r.x0 + dx, r.y0 + dy));
             if let Some(visible) = visible_in(to_target, target, reach) {
                 area = area.intersect(visible);
@@ -141,7 +220,7 @@ impl SvgLook {
             let mut off = RenderContext::new(cw, ch);
             off.set_transform(Affine::translate((-x0, -y0)) * map);
             for path in &self.paths {
-                path.paint(&mut off, f, true);
+                path.paint(&mut off, vb, f, true);
             }
             off.flush();
             let mut mask = Pixmap::new(cw, ch);
@@ -188,47 +267,148 @@ fn visible_in(to_target: Affine, target: Rect, pad: f64) -> Option<Rect> {
 }
 
 impl ParsedPath {
+    fn path_at(&self, f: f64) -> std::borrow::Cow<'_, BezPath> {
+        if self.morphs.len() < 2 {
+            return std::borrow::Cow::Borrowed(&self.path);
+        }
+        let next = self.morphs.partition_point(|m| m.t <= f);
+        if next == 0 {
+            return std::borrow::Cow::Owned(points_to_path(&self.morphs[0].points, self.morphs[0].closed));
+        }
+        let a = &self.morphs[next - 1];
+        let Some(b) = self.morphs.get(next) else {
+            return std::borrow::Cow::Owned(points_to_path(&a.points, a.closed));
+        };
+        let u = ((f - a.t) / (b.t - a.t).max(1e-9)).clamp(0.0, 1.0);
+        let t = a.ease.map_or(u, |e| ease(e, u));
+        let pts: Vec<Point> = a
+            .points
+            .iter()
+            .zip(&b.points)
+            .map(|(p, q)| Point::new(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t))
+            .collect();
+        std::borrow::Cow::Owned(points_to_path(&pts, a.closed || b.closed))
+    }
+
     /// Paints this path's fill and then its stroke. `white` draws the silhouette a shadow casts.
-    fn paint(&self, ctx: &mut RenderContext, f: f64, white: bool) {
+    fn paint(&self, ctx: &mut RenderContext, vb: Rect, f: f64, white: bool) {
         let opacity = self.opacity.clamp(0.0, 1.0);
+        let path = self.path_at(f);
         let tone = |[r, g, b, a]: [u8; 4]| {
             let alpha = (f64::from(a) * opacity).round().clamp(0.0, 255.0) as u8;
             if white { [255, 255, 255, alpha] } else { [r, g, b, alpha] }
         };
-        if let Some(fill) = self.fill {
+        if let Some(grad) = &self.fill_gradient {
+            if white {
+                let alpha = (255.0 * opacity).round().clamp(0.0, 255.0) as u8;
+                if alpha > 0 {
+                    ctx.set_paint(color([255, 255, 255, alpha]));
+                    ctx.set_fill_rule(Fill::NonZero);
+                    ctx.fill_path(&path);
+                }
+            } else {
+                ctx.push_opacity_layer(opacity as f32);
+                ctx.set_paint(grad.paint(vb));
+                ctx.set_fill_rule(Fill::NonZero);
+                ctx.fill_path(&path);
+                ctx.pop_layer();
+            }
+        } else if let Some(fill) = self.fill {
             let rgba = tone(fill);
             if rgba[3] > 0 {
                 ctx.set_paint(color(rgba));
                 ctx.set_fill_rule(Fill::NonZero);
-                ctx.fill_path(&self.path);
+                ctx.fill_path(&path);
             }
         }
-        if let Some(stroke) = self.stroke
-            && self.stroke_width > 0.0
-        {
-            let rgba = tone(stroke);
-            if rgba[3] > 0 {
-                ctx.set_paint(color(rgba));
-                let mut style = Stroke::new(self.stroke_width).with_caps(self.cap).with_join(self.join);
-                if let Some(dashes) = &self.dashes {
-                    let period: f64 = dashes.iter().sum();
-                    if period.is_finite() && period > 0.0 && self.length / period <= MAX_DASHES {
-                        let offset = self.dash_offset.as_ref().map_or(0.0, |t| t.at(f));
-                        style = style.with_dashes(offset, dashes.iter());
-                    }
+        if self.stroke_width > 0.0 && (self.stroke.is_some() || self.stroke_gradient.is_some()) {
+            if (self.taper_start > 0.0 || self.taper_end > 0.0) && self.dashes.is_none() {
+                self.paint_tapered(ctx, vb, &path, opacity, white);
+                return;
+            }
+            let mut style = Stroke::new(self.stroke_width).with_caps(self.cap).with_join(self.join);
+            if let Some(dashes) = &self.dashes {
+                let period: f64 = dashes.iter().sum();
+                if period.is_finite() && period > 0.0 && self.length / period <= MAX_DASHES {
+                    let offset = self.dash_offset.as_ref().map_or(0.0, |t| t.at(f));
+                    style = style.with_dashes(offset, dashes.iter());
                 }
-                ctx.set_stroke(style);
-                ctx.stroke_path(&self.path);
+            }
+            ctx.set_stroke(style);
+            if let Some(grad) = &self.stroke_gradient {
+                if white {
+                    let alpha = (255.0 * opacity).round().clamp(0.0, 255.0) as u8;
+                    if alpha > 0 {
+                        ctx.set_paint(color([255, 255, 255, alpha]));
+                        ctx.stroke_path(&path);
+                    }
+                } else {
+                    ctx.push_opacity_layer(opacity as f32);
+                    ctx.set_paint(grad.paint(vb));
+                    ctx.stroke_path(&path);
+                    ctx.pop_layer();
+                }
+            } else if let Some(stroke) = self.stroke {
+                let rgba = tone(stroke);
+                if rgba[3] > 0 {
+                    ctx.set_paint(color(rgba));
+                    ctx.stroke_path(&path);
+                }
             }
         }
     }
 
+    fn paint_tapered(&self, ctx: &mut RenderContext, vb: Rect, path: &BezPath, opacity: f64, white: bool) {
+        let steps = 40usize;
+        let mut pts = Vec::with_capacity(steps + 1);
+        for i in 0..=steps {
+            let u = i as f64 / steps as f64;
+            if let Some((pt, _)) = sample_path(path, u) {
+                pts.push((pt, u));
+            }
+        }
+        let pushed_grad = if let Some(grad) = &self.stroke_gradient {
+            if white {
+                let a = (255.0 * opacity).round().clamp(0.0, 255.0) as u8;
+                ctx.set_paint(color([255, 255, 255, a]));
+                false
+            } else {
+                ctx.push_opacity_layer(opacity as f32);
+                ctx.set_paint(grad.paint(vb));
+                true
+            }
+        } else if let Some(stroke) = self.stroke {
+            let a = (f64::from(stroke[3]) * opacity).round().clamp(0.0, 255.0) as u8;
+            let c = if white { [255, 255, 255, a] } else { [stroke[0], stroke[1], stroke[2], a] };
+            ctx.set_paint(color(c));
+            false
+        } else {
+            return;
+        };
+        for seg in pts.windows(2) {
+            let ((p0, u0), (p1, u1)) = (seg[0], seg[1]);
+            let um = 0.5 * (u0 + u1);
+            let s_fac = if self.taper_start > 0.0 { (um / self.taper_start).clamp(0.0, 1.0) } else { 1.0 };
+            let e_fac = if self.taper_end > 0.0 { ((1.0 - um) / self.taper_end).clamp(0.0, 1.0) } else { 1.0 };
+            let w = (self.stroke_width * s_fac.min(e_fac)).max(0.1);
+            let mut line = BezPath::new();
+            line.move_to(p0);
+            line.line_to(p1);
+            ctx.set_stroke(Stroke::new(w).with_caps(Cap::Round));
+            ctx.stroke_path(&line);
+        }
+        if pushed_grad {
+            ctx.pop_layer();
+        }
+    }
+
     /// The path's box after `map`, with room for its stroke.
-    fn bounds(&self, map: Affine, scale: f64) -> Option<Rect> {
-        if self.path.elements().is_empty() {
+    fn bounds(&self, map: Affine, scale: f64, f: f64) -> Option<Rect> {
+        let path = self.path_at(f);
+        if path.elements().is_empty() {
             return None;
         }
-        let b = self.path.bounding_box();
+        let b = path.bounding_box();
         let corners = [(b.x0, b.y0), (b.x1, b.y0), (b.x1, b.y1), (b.x0, b.y1)].map(|(x, y)| {
             let p = map * Point::new(x, y);
             [p.x, p.y]
@@ -242,9 +422,11 @@ impl ParsedPath {
         if ![min_x, min_y, max_x, max_y].iter().all(|v| v.is_finite()) {
             return None;
         }
-        // Miter joins reach at most `4` half widths past the path, plus antialiasing.
-        let pad =
-            if self.stroke.is_some() && self.stroke_width > 0.0 { self.stroke_width * 2.0 * scale + 2.0 } else { 2.0 };
+        let pad = if (self.stroke.is_some() || self.stroke_gradient.is_some()) && self.stroke_width > 0.0 {
+            self.stroke_width * 2.0 * scale + 2.0
+        } else {
+            2.0
+        };
         Some(Rect::new(min_x, min_y, max_x, max_y).inflate(pad, pad))
     }
 }
@@ -281,6 +463,18 @@ mod tests {
             look(json!({"d": "M0 0L10 0", "dash": {"len": 1.0, "pattern": [10.0, 12.0]}})).paths[0].dashes,
             Some(vec![10.0, 12.0])
         );
+    }
+
+    #[test]
+    fn morph_interpolates_midpoint_between_paths() {
+        let l = look(json!({
+            "d": "M0 0L10 0",
+            "stroke": "#fff",
+            "morph_keys": [{"t": 10.0, "d": "M0 10L10 10"}]
+        }));
+        let mid = l.paths[0].path_at(5.0);
+        let b = mid.bounding_box();
+        assert!((b.y0 - 5.0).abs() < 0.2 && (b.y1 - 5.0).abs() < 0.2, "{b:?}");
     }
 
     #[test]

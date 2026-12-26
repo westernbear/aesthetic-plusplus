@@ -18,10 +18,10 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 | Code | Severity | Meaning | Repair hint |
 |---|---|---|---|
 | `DSL001` | error | Type error | Match the signatures in the language reference; units are cm(), deg(), s() calls. |
-| `DSL002` | error | Import not allowed | Import only `aesthetic` (as ae) and `math`. |
+| `DSL002` | error | Import not allowed | Import only `aesthetic` (as ae), `math`, or local sibling modules in the program's folder. |
 | `DSL003` | error | The program raised an exception | Fix the value the message and line point at. |
 | `DSL004` | error | Step, depth or size budget exceeded | Build fewer values; every loop must end. |
-| `DSL005` | error | No `scene` value | Bind the result of ae.scene(...), or of ae.edit(...) on a scene the program is given, to the module-level name `scene`. |
+| `DSL005` | error | No `scene` value | Bind the result of ae.scene(...), ae.comp(...), or ae.edit(...) on a scene the program is given, to the module-level name `scene`. |
 | `DSL006` | error | NaN or infinite number | Check divisions and math calls; every number must be finite. |
 | `DSL007` | error | Syntax error | Use only the constructs the language has; the message names the one that is not. |
 
@@ -78,7 +78,7 @@ a stage may give a more specific one. `aes_ir::Severity` says what each severity
 
 | Code | Severity | Meaning | Repair hint |
 |---|---|---|---|
-| `COMP001` | error | Scene does not match keepframe.scene/1 or /2 | Save the scene again with Keepframe; this engine reads the schema named in docs/cli.md. |
+| `COMP001` | error | Scene does not match keepframe.scene/1, /2 or /3 | Save the scene again with Keepframe or compile with aes; this engine reads the schema named in docs/cli.md. |
 | `COMP002` | error | File of the scene cannot be read | Put it back beside the scene: paths in a scene are relative to its folder and stay inside it. |
 | `COMP003` | error | No font to draw a text with | Name the folders that hold the scene's fonts with --fonts: the project's own first, then Keepframe's. |
 | `COMP004` | warning | Text is drawn with another font | The scene names a font no folder has. Give the element one of the fonts listed there to choose its looks. |

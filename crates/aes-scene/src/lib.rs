@@ -333,6 +333,11 @@ impl Resolved {
         let number = |id: &NodeId, p| motion::value(&self.tracks, id, p, t).map(|v| v[0]);
         camera.lens = number(cam, Prop::Lens).unwrap_or(camera.lens);
         camera.fstop = number(cam, Prop::Fstop).or(camera.fstop);
+        camera.roll = number(cam, Prop::CameraRoll).unwrap_or(camera.roll);
+        camera.shift = [
+            number(cam, Prop::CameraShiftX).unwrap_or(camera.shift[0]),
+            number(cam, Prop::CameraShiftY).unwrap_or(camera.shift[1]),
+        ];
         if let Some(height) = number(cam, Prop::Height) {
             camera.projection = Projection::Orthographic { height: Length(height) };
         }
@@ -357,6 +362,22 @@ impl Resolved {
             self.rig.order.iter().filter_map(|id| Some((id.clone(), self.keyed_materials(id, t)?))).collect();
         let overlays = self.scene.overlays.iter().map(|o| (o.id.clone(), self.overlay(o, t))).collect();
         Frame { t, nodes, camera, overlays, lights, environment, materials }
+    }
+
+    /// Post-process grade at time `t`, with any `GradeKeys` applied over `look.grade`.
+    pub fn grade_at(&self, t: f64) -> aes_ir::Grade {
+        let mut g = self.scene.look.grade.clone();
+        let grade_id = NodeId(motion::GRADE.into());
+        if let Some(v) = motion::value(&self.tracks, &grade_id, Prop::GradeExposure, t) {
+            g.exposure = v[0];
+        }
+        if let Some(v) = motion::value(&self.tracks, &grade_id, Prop::GradeContrast, t) {
+            g.contrast = v[0];
+        }
+        if let Some(v) = motion::value(&self.tracks, &grade_id, Prop::GradeSaturation, t) {
+            g.saturation = v[0];
+        }
+        g
     }
 
     /// `id`'s materials with its keys on them, or its nearest container's; None without keys.

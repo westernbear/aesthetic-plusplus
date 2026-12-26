@@ -38,7 +38,7 @@ pub fn check<'a>(main: &'a Module, prelude: &'a Prelude, source: &'a str) -> Res
         funcs: vec![],
         hinted: 0,
         frames: vec![],
-        place: Place { module: "__main__".into(), source, main: true },
+        place: Place { module: "__main__".into(), source, main: true, is_prelude: false },
         findings: vec![],
     };
     checker.module(main);
@@ -67,8 +67,10 @@ struct Checker<'a> {
 struct Place<'a> {
     module: String,
     source: &'a str,
-    /// The program, not the prelude.
+    /// The top-level program (`__main__`), not an imported prelude or user module.
     main: bool,
+    /// A built-in prelude module (may import `typing`).
+    is_prelude: bool,
 }
 
 struct Func<'a> {
@@ -211,8 +213,13 @@ impl<'a> Checker<'a> {
         let allowed = name == builtins::MATH_MODULE
             || name == "aesthetic"
             || name.starts_with("aesthetic.")
-            || (name == builtins::TYPING && !self.place.main);
-        if allowed && prelude::is_module(name) {
+            || (name == builtins::TYPING && self.place.is_prelude)
+            || self.prelude.is_user(name);
+        if allowed && self.prelude.is_known(name) {
+            if self.prelude.is_user(name) && matches!(self.modules.get(name), Some(None)) {
+                self.error(span, format!("circular import of `{name}`"));
+                return false;
+            }
             self.load(name);
             return true;
         }
@@ -241,9 +248,12 @@ impl<'a> Checker<'a> {
             _ => {
                 let prelude = self.prelude;
                 let module = prelude.module(name).expect("`import` checked that it is a module");
-                let source =
-                    prelude::MODULES.iter().find(|(n, _)| *n == name).expect("a prelude module has a source").1;
-                let outer = std::mem::replace(&mut self.place, Place { module: name.into(), source, main: false });
+                let source = prelude.source(name).expect("a known module has a source");
+                let is_user = prelude.is_user(name);
+                let outer = std::mem::replace(
+                    &mut self.place,
+                    Place { module: name.into(), source, main: false, is_prelude: !is_user },
+                );
                 let exports = self.module(module);
                 self.place = outer;
                 exports
@@ -255,7 +265,7 @@ impl<'a> Checker<'a> {
     /// `name` of a module: one of its exports, else its submodule.
     fn export(&mut self, module: &str, name: &str) -> Option<Ty> {
         let binding = self.modules.get(module).and_then(Option::as_ref).and_then(|m| m.get(name).cloned());
-        prelude::member(binding, module, name, |full| {
+        prelude::member_in(self.prelude, binding, module, name, |full| {
             self.load(full);
             Ty::Module(full.into())
         })

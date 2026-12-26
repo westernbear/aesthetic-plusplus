@@ -234,6 +234,26 @@ pub fn nvenc() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// One audio clip mixed into an encoded video by ffmpeg `-filter_complex`.
+#[derive(Debug, Clone)]
+pub struct AudioInput {
+    pub path: PathBuf,
+    /// Timeline start time in seconds.
+    pub start_sec: f64,
+    /// Trim start inside the source audio file, in seconds.
+    pub trim_start: f64,
+    /// Optional trim end inside the source audio file, in seconds.
+    pub trim_end: Option<f64>,
+    /// Linear volume multiplier (1.0 = unity).
+    pub volume: f64,
+    /// Fade-in duration in seconds.
+    pub fade_in: f64,
+    /// Fade-out duration in seconds.
+    pub fade_out: f64,
+    /// Repeat source audio to fill the video duration.
+    pub loop_audio: bool,
+}
+
 /// Raw frames on ffmpeg's stdin. The video is `<name>.part.<extension>` until
 /// `finish`, so a file under its own name is whole.
 // ponytail: the ffmpeg CLI keeps codec licensing out of the binary; review it before shipping a product.
@@ -247,15 +267,47 @@ pub struct Encoder {
 impl Encoder {
     /// Of frames that `push` takes.
     pub fn start(path: &Path, codec: Codec, fps: f64, size: [u32; 2]) -> io::Result<Self> {
-        Self::open(path, codec, fps, size, "gbrapf32le")
+        Self::open_with_audio(path, codec, fps, size, "gbrapf32le", 0.0, &[])
+    }
+
+    /// Of frames that `push` takes, with mixed audio clips muxed in.
+    pub fn start_with_audio(
+        path: &Path,
+        codec: Codec,
+        fps: f64,
+        size: [u32; 2],
+        duration_sec: f64,
+        audio: &[AudioInput],
+    ) -> io::Result<Self> {
+        Self::open_with_audio(path, codec, fps, size, "gbrapf32le", duration_sec, audio)
     }
 
     /// Of frames that `push_bytes` takes.
     pub fn start_bytes(path: &Path, codec: Codec, fps: f64, size: [u32; 2]) -> io::Result<Self> {
-        Self::open(path, codec, fps, size, "rgb0")
+        Self::open_with_audio(path, codec, fps, size, "rgb0", 0.0, &[])
     }
 
-    fn open(path: &Path, codec: Codec, fps: f64, size: [u32; 2], pixels: &str) -> io::Result<Self> {
+    /// Of frames that `push_bytes` takes, with mixed audio clips muxed in.
+    pub fn start_bytes_with_audio(
+        path: &Path,
+        codec: Codec,
+        fps: f64,
+        size: [u32; 2],
+        duration_sec: f64,
+        audio: &[AudioInput],
+    ) -> io::Result<Self> {
+        Self::open_with_audio(path, codec, fps, size, "rgb0", duration_sec, audio)
+    }
+
+    fn open_with_audio(
+        path: &Path,
+        codec: Codec,
+        fps: f64,
+        size: [u32; 2],
+        pixels: &str,
+        duration_sec: f64,
+        audio: &[AudioInput],
+    ) -> io::Result<Self> {
         let codec_args: &[&str] = match codec {
             Codec::ProRes4444 => &["-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le"],
             Codec::H264 => &["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18"],
@@ -264,14 +316,98 @@ impl Encoder {
         };
         let extension = path.extension().unwrap_or_default().display();
         let part = path.with_extension(format!("part.{extension}"));
-        let child = Command::new("ffmpeg")
-            .args(["-y", "-loglevel", "error", "-nostats", "-f", "rawvideo", "-pix_fmt", pixels])
-            .args(["-s", &format!("{}x{}", size[0], size[1]), "-r", &fps.to_string(), "-i", "-"])
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-y", "-loglevel", "error", "-nostats", "-f", "rawvideo", "-pix_fmt", pixels]).args([
+            "-s",
+            &format!("{}x{}", size[0], size[1]),
+            "-r",
+            &fps.to_string(),
+            "-i",
+            "-",
+        ]);
+
+        if !audio.is_empty() {
+            let dur = duration_sec.max(0.05);
+            let mut chains = Vec::with_capacity(audio.len() + 1);
+            let mut labels = Vec::with_capacity(audio.len());
+            for (i, clip) in audio.iter().enumerate() {
+                let idx = i + 1;
+                cmd.args([
+                    "-protocol_whitelist",
+                    "file",
+                    "-format_whitelist",
+                    "wav,mp3,aac,ogg,flac,m4a,mov,mp4,matroska,webm,aiff,caf,opus",
+                ]);
+                if clip.loop_audio {
+                    cmd.args(["-stream_loop", "-1"]);
+                }
+                cmd.arg("-i").arg(&clip.path);
+
+                let mut steps = vec![];
+                if let Some(end) = clip.trim_end
+                    && end > clip.trim_start
+                {
+                    steps.push(format!("atrim=start={:.6}:end={:.6}", clip.trim_start.max(0.0), end));
+                } else if clip.trim_start > 0.0 {
+                    steps.push(format!("atrim=start={:.6}", clip.trim_start));
+                }
+                steps.push("asetpts=PTS-STARTPTS".to_string());
+                steps.push("aresample=48000,aformat=channel_layouts=stereo".to_string());
+                if clip.fade_in > 0.0 {
+                    steps.push(format!("afade=t=in:st=0:d={:.6}", clip.fade_in));
+                }
+                if clip.fade_out > 0.0 {
+                    let clip_len = clip
+                        .trim_end
+                        .map(|e| (e - clip.trim_start).max(0.0))
+                        .unwrap_or_else(|| (dur - clip.start_sec).max(0.0));
+                    let st = (clip_len - clip.fade_out).max(0.0);
+                    steps.push(format!("afade=t=out:st={st:.6}:d={:.6}", clip.fade_out));
+                }
+                if (clip.volume - 1.0).abs() > 1e-6 {
+                    steps.push(format!("volume={:.6}", clip.volume.max(0.0)));
+                }
+                if clip.start_sec > 0.0 {
+                    let ms = (clip.start_sec * 1000.0).round() as u64;
+                    if ms > 0 {
+                        steps.push(format!("adelay={ms}:all=1"));
+                    }
+                }
+                let lbl = format!("[a{idx}]");
+                chains.push(format!("[{idx}:a]{}{lbl}", steps.join(",")));
+                labels.push(lbl);
+            }
+            if labels.len() == 1 {
+                chains
+                    .push(format!("{}apad=whole_dur={dur:.6},atrim=0:{dur:.6},asetpts=PTS-STARTPTS[aout]", labels[0]));
+            } else {
+                chains.push(format!(
+                    "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,apad=whole_dur={dur:.6},atrim=0:{dur:.6},asetpts=PTS-STARTPTS[aout]",
+                    labels.concat(),
+                    labels.len()
+                ));
+            }
+            let audio_codec: &[&str] = match codec {
+                Codec::ProRes4444 => &["-c:a", "pcm_s24le"],
+                Codec::H264 | Codec::H264Nvenc => &["-c:a", "aac", "-b:a", "192k"],
+            };
+            cmd.args(["-filter_complex", &chains.join(";")])
+                .args(["-map", "0:v:0", "-map", "[aout]"])
+                // Display sRGB in, BT.709 out, tagged so players decode it the same way.
+                .args(["-vf", "scale=out_color_matrix=bt709"])
+                .args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
+                .args(codec_args)
+                .args(audio_codec)
+                .arg(&part);
+        } else {
             // Display sRGB in, BT.709 out, tagged so players decode it the same way.
-            .args(["-vf", "scale=out_color_matrix=bt709"])
-            .args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
-            .args(codec_args)
-            .arg(&part)
+            cmd.args(["-vf", "scale=out_color_matrix=bt709"])
+                .args(["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"])
+                .args(codec_args)
+                .arg(&part);
+        }
+
+        let child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

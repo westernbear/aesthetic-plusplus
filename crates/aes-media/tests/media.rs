@@ -1,6 +1,6 @@
 use aes_assets::{Asset, Kind, License, Registry};
 use aes_ir::{DisplayRgb, FontKey, NodeId, RevealStyle, RevealUnit, Slot, TextAlign, TextOverlay};
-use aesthetic_plusplus_media::{Codec, Encoder, Image, OverlayState, draw, layout};
+use aesthetic_plusplus_media::{AudioInput, Codec, Encoder, Image, OverlayState, draw, layout};
 
 fn registry() -> Registry {
     let root = std::env::temp_dir().join(format!("aes-media-{}-{:?}", std::process::id(), std::thread::current().id()));
@@ -190,4 +190,60 @@ fn a_video_of_bytes_keeps_their_colors_and_a_rate_that_is_not_whole() {
     // libx264 writes down how it was asked to encode.
     let file = std::fs::read(&path).unwrap();
     assert!(file.windows(8).any(|w| w == b"crf=18.0"), "the quality of Keepframe's own videos");
+}
+
+#[test]
+fn audio_clips_mix_and_mux_into_mp4() {
+    let dir = std::env::temp_dir().join(format!("aes-media-audio-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav1 = dir.join("bgm.wav");
+    let wav2 = dir.join("sfx.wav");
+    for (freq, dur, out) in [(440, "1", &wav1), (880, "0.3", &wav2)] {
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "lavfi", "-i", &format!("sine=frequency={freq}:duration={dur}")])
+            .arg(out)
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+    let video = dir.join("muxed.mp4");
+    let audio = vec![
+        AudioInput {
+            path: wav1,
+            start_sec: 0.0,
+            trim_start: 0.0,
+            trim_end: None,
+            volume: 0.8,
+            fade_in: 0.1,
+            fade_out: 0.1,
+            loop_audio: false,
+        },
+        AudioInput {
+            path: wav2,
+            start_sec: 0.25,
+            trim_start: 0.0,
+            trim_end: None,
+            volume: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            loop_audio: false,
+        },
+    ];
+    let mut enc = Encoder::start_bytes_with_audio(&video, Codec::H264, 30.0, [64, 48], 0.5, &audio).unwrap();
+    for _ in 0..15 {
+        enc.push_bytes(&[40, 80, 180, 255].repeat(64 * 48)).unwrap();
+    }
+    enc.finish().unwrap();
+
+    let probe = std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "csv=p=0"])
+        .arg(&video)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    let streams = String::from_utf8_lossy(&probe.stdout);
+    assert!(streams.contains("h264,video") || streams.contains("video"), "{streams}");
+    assert!(streams.contains("aac,audio") || streams.contains("audio"), "{streams}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

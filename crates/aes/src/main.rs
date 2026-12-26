@@ -293,11 +293,23 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
                 Ok((name.to_owned(), read_ir(Path::new(ir))?))
             };
             let bases = bases.iter().map(named).collect::<Result<BTreeMap<_, _>, Fail>>()?;
-            let scene = aes_dsl::compile_on(&read(&program)?, &bases).map_err(Fail::Found)?;
-            println!("{}", canonical_json(&scene));
+            match aes_dsl::compile_file(&program, &bases).map_err(Fail::Found)? {
+                aes_dsl::Compiled::Scene(scene) => println!("{}", canonical_json(&scene)),
+                aes_dsl::Compiled::Comp(comp) => {
+                    let val = serde_json::to_value(&comp).expect("CompScene serializes");
+                    aes_comp::Scene::from_value(val).map_err(Fail::Found)?;
+                    println!("{}", canonical_json(&comp));
+                }
+            }
         }
         Cmd::Validate { ir } => {
-            verdict(read_ir(&ir)?.validate())?;
+            let file = read_json(&ir)?;
+            if file.get("schema").is_some() {
+                aes_comp::Scene::from_value(file).map_err(Fail::Found)?;
+                verdict(vec![])?;
+            } else {
+                verdict(Scene::from_value(file).map_err(Fail::Found)?.validate())?;
+            }
         }
         Cmd::Diff { before, after } => {
             for key in read_ir(&before)?.diff(&read_ir(&after)?).map_err(Fail::Found)? {

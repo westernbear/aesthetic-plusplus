@@ -25,15 +25,19 @@ pub(crate) struct Playing {
     pub rate: f64,
 }
 
-/// What the clips and models of a scene show on one frame.
+/// What the clips and models of a scene show on one frame (plus per-shot pictures for multi-shot timelines).
 #[derive(Default)]
-pub struct Pictures(pub(crate) BTreeMap<Layer, Arc<Picture>>);
+pub struct Pictures {
+    pub(crate) layers: BTreeMap<Layer, Arc<Picture>>,
+    pub(crate) shots: BTreeMap<usize, Pictures>,
+}
 
 /// Reads the clips of a scene and traces its models. Frames asked for in order are decoded once.
 pub struct Reel<'a> {
     stage: &'a Stage,
     clips: BTreeMap<Layer, Clip>,
     models: BTreeMap<usize, Turned<'a>>,
+    shots: Vec<Reel<'a>>,
 }
 
 /// A model, and how it looks at the last `rx` and `ry` it was traced at.
@@ -44,14 +48,21 @@ struct Turned<'a> {
 
 impl<'a> Reel<'a> {
     pub fn new(stage: &'a Stage) -> Reel<'a> {
-        Reel { stage, clips: BTreeMap::new(), models: BTreeMap::new() }
+        let shots = stage.shots.iter().map(|s| Reel::new(&s.stage)).collect();
+        Reel { stage, clips: BTreeMap::new(), models: BTreeMap::new(), shots }
     }
 
     /// What `Stage::draw` needs besides the stage to draw frame `f`.
     pub fn at(&mut self, f: f64) -> io::Result<Pictures> {
         let mut pictures = Pictures::default();
+        if !self.shots.is_empty() {
+            for (si, local_f) in self.stage.active_shots(f) {
+                pictures.shots.insert(si, self.shots[si].at(local_f)?);
+            }
+            return Ok(pictures);
+        }
         for playing in &self.stage.playing {
-            let element = playing.layer.map(|i| &self.stage.scene().elements[i]);
+            let element = playing.layer.map(|id| self.stage.element_by_layer(id));
             if element.is_some_and(|e| !e.shows(f)) {
                 continue;
             }
@@ -63,24 +74,25 @@ impl<'a> Reel<'a> {
                 self.clips.insert(playing.layer, Clip::open(&playing.file).map_err(named)?);
             }
             let clip = self.clips.get_mut(&playing.layer).expect("inserted above");
-            pictures.0.insert(playing.layer, clip.at(n).map_err(named)?);
+            pictures.layers.insert(playing.layer, clip.at(n).map_err(named)?);
         }
         for model in &self.stage.models {
-            let e = &self.stage.scene().elements[model.layer];
+            let e = self.stage.element_by_layer(model.layer);
             if !e.shows(f) {
                 continue;
             }
+            let gpu = self.stage.gpu()?;
             let turned = match self.models.entry(model.layer) {
                 Entry::Occupied(turned) => turned.into_mut(),
-                Entry::Vacant(new) => new.insert(Turned { tracer: model.tracer(self.stage.gpu()?)?, last: None }),
+                Entry::Vacant(new) => new.insert(Turned { tracer: model.tracer(gpu)?, last: None }),
             };
             let turn = [e.prop(Prop::Rx, f), e.prop(Prop::Ry, f)];
             let picture = match &turned.last {
-                Some((last, picture)) if *last == turn => picture.clone(),
-                _ => model.at(&turned.tracer, f, self.stage.samples)?,
+                Some((last, picture)) if !model.full_scene && *last == turn => picture.clone(),
+                _ => model.at_with_gpu(gpu, &turned.tracer, f, self.stage.samples)?,
             };
             turned.last = Some((turn, picture.clone()));
-            pictures.0.insert(Some(model.layer), picture);
+            pictures.layers.insert(Some(model.layer), picture);
         }
         Ok(pictures)
     }

@@ -19,7 +19,7 @@ use std::sync::Arc;
 const STAND_IN: &str = "Inter";
 
 /// Font files by family.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Fonts {
     /// In the order of the folders: the first folder that has a family has all of it.
     files: Vec<File>,

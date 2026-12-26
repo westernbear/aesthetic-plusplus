@@ -631,3 +631,140 @@ fn a_scene_two_render_reports_motion_blur_and_its_overrides() {
     assert_eq!(ran.status.code(), Some(2), "{}", String::from_utf8_lossy(&ran.stderr));
     assert!(String::from_utf8_lossy(&ran.stderr).contains("--shutter"));
 }
+
+#[test]
+fn a_comp_v3_program_compiles_validates_and_renders_video_with_audio() {
+    let d = dir("comp3-e2e");
+    let wav = d.join("tone.wav");
+    let synth = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.4"])
+        .arg(&wav)
+        .output()
+        .unwrap();
+    assert!(synth.status.success(), "{}", String::from_utf8_lossy(&synth.stderr));
+
+    // Sibling helper module imported by main.py.
+    std::fs::write(
+        d.join("theme.py"),
+        r##"
+import aesthetic as ae
+import aesthetic.comp as c
+
+def card(cid: str, x: float, y: float, color: str):
+    return ae.layer.shape(
+        cid,
+        90.0,
+        56.0,
+        fill=color,
+        corner_radius=12.0,
+        visible=(0, 11),
+        tracks=c.tracks(x=c.track([(0, x)]), y=c.track([(0, y)])),
+        z=c.track([(0, 1)]),
+    )
+"##,
+    )
+    .unwrap();
+
+    let main_py = d.join("main.py");
+    std::fs::write(
+        &main_py,
+        r##"
+import aesthetic as ae
+import aesthetic.comp as c
+import theme
+
+shot1 = ae.shot(
+    "intro",
+    6,
+    background=c.bg_color("#101422"),
+    camera=c.camera(zoom=c.track([(0, 1.0), (5, 1.08)])),
+    elements=[
+        ae.layer.viewport(
+            "viewport",
+            120.0,
+            72.0,
+            corner_radius=14.0,
+            visible=(0, 5),
+            tracks=c.tracks(x=c.track([(0, 80.0)]), y=c.track([(0, 45.0)])),
+            z=c.track([(0, 1)]),
+            children=[theme.card("c1", 60.0, 36.0, "#ff5566")],
+        ),
+    ],
+)
+
+shot2 = ae.shot(
+    "outro",
+    6,
+    background=c.bg_color("#1a1026"),
+    transition_in=ae.transition("crossfade", duration=2),
+    elements=[
+        theme.card("c2", 80.0, 45.0, "#44ccff"),
+    ],
+)
+
+scene = ae.comp(
+    "e2e_demo",
+    size=(160, 90),
+    fps=30,
+    shots=[shot1, shot2],
+    audio=[ae.audio.track("bgm", "tone.wav", start=0.0, volume=0.7, fade_in=0.05, fade_out=0.05)],
+)
+"##,
+    )
+    .unwrap();
+
+    // 1. Compile multi-file .py -> scene.json
+    let compiled = Command::new(env!("CARGO_BIN_EXE_aes")).arg("compile").arg(&main_py).output().unwrap();
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let scene_json = d.join("scene.json");
+    std::fs::write(&scene_json, &compiled.stdout).unwrap();
+    let parsed: Value = serde_json::from_slice(&compiled.stdout).unwrap();
+    assert_eq!(parsed["schema"], "keepframe.scene/3");
+    assert_eq!(parsed["frames"], 10); // 6 + 6 - 2 overlap
+
+    // 2. Validate scene.json
+    let validated = Command::new(env!("CARGO_BIN_EXE_aes")).arg("validate").arg(&scene_json).output().unwrap();
+    assert!(validated.status.success(), "{}", String::from_utf8_lossy(&validated.stderr));
+
+    // 3. Render scene.json -> out.mp4 with muxed AAC audio
+    let mp4 = d.join("out.mp4");
+    let rendered = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args(["render", scene_json.to_str().unwrap(), "--out", mp4.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(rendered.status.success(), "{}", String::from_utf8_lossy(&rendered.stderr));
+
+    let vprobe = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-count_frames",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_read_frames,width,height",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&mp4)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&vprobe.stdout).trim(), "160,90,10");
+
+    let aprobe = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0"])
+        .arg(&mp4)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&aprobe.stdout).trim(), "aac");
+
+    // 4. Direct render from .py -> single frame PNG
+    let png_path = d.join("frame5.png");
+    let direct = Command::new(env!("CARGO_BIN_EXE_aes"))
+        .args(["render", main_py.to_str().unwrap(), "--frame", "5", "--out", png_path.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(direct.status.success(), "{}", String::from_utf8_lossy(&direct.stderr));
+    let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&png_path).unwrap())).read_info().unwrap();
+    assert_eq!((dec.info().width, dec.info().height), (160, 90));
+}

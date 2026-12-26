@@ -1,7 +1,8 @@
-//! The post pass: a deterministic vignette and seeded grain canvas drawn once over a finished
-//! frame. Both are optional and deterministic, so every machine draws the same bytes.
+//! The post pass: deterministic vignette, seeded grain, 2D optical bloom, chromatic aberration,
+//! and animated color grade drawn once over a finished frame.
 
-use crate::scene::{Blend, Post};
+use crate::scene::{Blend, Bloom, Post, Track};
+use crate::vfx::{ColorAdjust, apply_bloom, apply_chromatic, apply_color_adjust, blend_channel};
 use vello_cpu::Pixmap;
 
 /// A grain canvas a tile of 256 pixels on a side, repeated over a half-resolution stage.
@@ -9,10 +10,16 @@ const TILE: usize = 256;
 /// Most variants a scene can ask for.
 const MAX_VARIANTS: u32 = 32;
 
-/// Prepared grain tiles and vignette amount. Built once when a stage opens.
+/// Prepared grain tiles and post parameters. Built once when a stage opens.
 pub(crate) struct PostPass {
     grain: Option<GrainPass>,
     vignette: f64,
+    bloom: Option<Bloom>,
+    chromatic_aberration: Option<Track>,
+    invert: Option<Track>,
+    contrast: Option<Track>,
+    saturation: Option<Track>,
+    brightness: Option<Track>,
 }
 
 struct GrainPass {
@@ -29,11 +36,39 @@ impl PostPass {
             blend: g.blend.unwrap_or(Blend::Overlay),
         });
         let vignette = post.vignette.as_ref().map_or(0.0, |v| v.amount.clamp(0.0, 1.0));
-        PostPass { grain, vignette }
+        PostPass {
+            grain,
+            vignette,
+            bloom: post.bloom.clone(),
+            chromatic_aberration: post.chromatic_aberration.clone(),
+            invert: post.invert.clone(),
+            contrast: post.contrast.clone(),
+            saturation: post.saturation.clone(),
+            brightness: post.brightness.clone(),
+        }
     }
 
-    /// Paints the vignette, then the grain.
+    /// Applies bloom, chromatic aberration, color grade, vignette, and grain in order.
     pub(crate) fn apply(&self, pix: &mut Pixmap, f: f64) {
+        if let Some(bloom) = &self.bloom {
+            apply_bloom(pix, bloom);
+        }
+        if let Some(ca) = &self.chromatic_aberration {
+            let amount = ca.at(f);
+            if amount.abs() > 0.05 {
+                apply_chromatic(pix, amount, 0.0, true);
+            }
+        }
+        let adj = ColorAdjust {
+            brightness: self.brightness.as_ref().map_or(1.0, |t| t.at(f)),
+            saturate: self.saturation.as_ref().map_or(1.0, |t| t.at(f)),
+            contrast: self.contrast.as_ref().map_or(1.0, |t| t.at(f)),
+            invert: self.invert.as_ref().map_or(0.0, |t| t.at(f)),
+            ..ColorAdjust::default()
+        };
+        if !adj.is_identity() {
+            apply_color_adjust(pix, adj);
+        }
         if self.vignette > 0.0 {
             paint_vignette(pix, self.vignette);
         }
@@ -47,8 +82,6 @@ impl PostPass {
 fn tiles(seed: u64, variants: u32) -> Vec<Vec<u8>> {
     let count = variants.clamp(1, MAX_VARIANTS) as usize;
     let mut out = Vec::with_capacity(count);
-    // `seed * 1103515245` leaves a double's exact integers from the first step, so evaluate it
-    // as f64 and truncate before masking, as a browser's `(seed * 1103515245 + 12345) & 0x7fffffff` does.
     let mut state = seed as f64;
     let mut rnd = || {
         state = (state * 1_103_515_245.0 + 12_345.0).trunc();
@@ -59,7 +92,6 @@ fn tiles(seed: u64, variants: u32) -> Vec<Vec<u8>> {
     for _ in 0..count {
         let mut tile = vec![0u8; TILE * TILE];
         for pixel in &mut tile {
-            // Uint8ClampedArray rounds half to even.
             *pixel = (rnd() * 255.0).round_ties_even().clamp(0.0, 255.0) as u8;
         }
         out.push(tile);
@@ -70,8 +102,6 @@ fn tiles(seed: u64, variants: u32) -> Vec<Vec<u8>> {
 fn paint_vignette(pix: &mut Pixmap, amount: f64) {
     let (w, h) = (f64::from(pix.width()), f64::from(pix.height()));
     let (cx, cy) = (w / 2.0, h / 2.0);
-    // `radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,A) 100%)` uses the
-    // farthest-corner ellipse: half the box diagonal along each axis.
     let rx = cx * std::f64::consts::SQRT_2;
     let ry = cy * std::f64::consts::SQRT_2;
     let across = usize::from(pix.width());
@@ -94,8 +124,6 @@ fn paint_grain(pix: &mut Pixmap, grain: &GrainPass, f: f64) {
     let frame = f.round().max(0.0) as usize;
     let tile = &tiles[frame % tiles.len()];
     let (w, h) = (usize::from(pix.width()), usize::from(pix.height()));
-    // The grain canvas has GRAIN_W = W // 2 by GRAIN_H = H // 2 and CSS stretches it back to the
-    // stage; bilinear filtering at that 2x scale is how Chromium samples it.
     let (gw, gh) = ((w / 2).max(1), (h / 2).max(1));
     let across = w;
     let data = pix.data_mut();
@@ -114,7 +142,7 @@ fn paint_grain(pix: &mut Pixmap, grain: &GrainPass, f: f64) {
             let (r, g, b) = (p.r, p.g, p.b);
             let channel = |backdrop: u8| {
                 let cb = f64::from(backdrop) / 255.0;
-                let blended = blend(grain.blend, cb, source);
+                let blended = blend_channel(grain.blend, cb, source);
                 let out = cb + (blended - cb) * grain.amount;
                 (out * 255.0).round().clamp(0.0, 255.0) as u8
             };
@@ -124,7 +152,6 @@ fn paint_grain(pix: &mut Pixmap, grain: &GrainPass, f: f64) {
 }
 
 fn texel(tile: &[u8], gw: usize, gh: usize, x: i32, y: i32) -> f64 {
-    // Chromium clamps to the canvas edge, then the repeating pattern wraps every 256 pixels.
     let x = x.clamp(0, gw as i32 - 1) as usize % TILE;
     let y = y.clamp(0, gh as i32 - 1) as usize % TILE;
     f64::from(tile[y * TILE + x])
@@ -134,29 +161,12 @@ fn mix(a: f64, b: f64, u: f64) -> f64 {
     a + (b - a) * u
 }
 
-/// CSS `mix-blend-mode` on one sRGB channel, in 0 to 1.
-fn blend(mode: Blend, backdrop: f64, source: f64) -> f64 {
-    match mode {
-        Blend::Normal => source,
-        Blend::Multiply => backdrop * source,
-        Blend::Screen => 1.0 - (1.0 - backdrop) * (1.0 - source),
-        Blend::Overlay => {
-            if backdrop <= 0.5 {
-                2.0 * backdrop * source
-            } else {
-                1.0 - 2.0 * (1.0 - backdrop) * (1.0 - source)
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn grain_tiles_follow_the_lcg_sequence() {
-        // The LCG evaluates `seed * 1103515245` as a double before masking.
         let tiles = tiles(1_234_567, 1);
         assert_eq!(&tiles[0][..6], &[241, 128, 143, 96, 152, 159]);
     }

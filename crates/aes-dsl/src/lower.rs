@@ -10,6 +10,8 @@ pub enum Lowered {
     Scene(Json),
     /// `aes_ir::Edits`.
     Edits(Json),
+    /// `aes_ir::CompScene` (`keepframe.scene/3`).
+    Comp(Json),
 }
 
 /// IR generation: runs a checked program and returns the JSON of its `scene` value
@@ -22,10 +24,11 @@ pub fn lower(checked: &Checked, source: &str) -> Result<Lowered, Vec<Diagnostic>
     match scene {
         Some(v) if is(&v, "Scene") => json(&v, &mut "scene".into(), None).map(Lowered::Scene),
         Some(v) if is(&v, "Edits") => json(&v, &mut "scene".into(), None).map(Lowered::Edits),
+        Some(v) if is(&v, "CompScene") => json(&v, &mut "scene".into(), None).map(Lowered::Comp),
         Some(other) => Err(vec![Diagnostic::new(
             &NO_SCENE,
             None,
-            format!("`scene` is {}, not the result of ae.scene(...) or ae.edit(...)", type_name(&other)),
+            format!("`scene` is {}, not the result of ae.scene(...), ae.comp(...) or ae.edit(...)", type_name(&other)),
         )]),
         None => Err(vec![Diagnostic::new(&NO_SCENE, None, "the program binds no module-level `scene`")]),
     }

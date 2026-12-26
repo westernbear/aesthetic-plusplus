@@ -5,17 +5,19 @@ registry, and gives back JSON and files. `aes <command> --help` lists every opti
 
 | Command | Prints or writes |
 |---|---|
-| `compile <program.py>` | The scene as IR JSON, or the diagnostics. `--base NAME=ir.json` gives it a scene to change with `ae.edit("NAME", ...)` |
+| `compile <program.py>` | The scene as IR JSON (`Scene` or `keepframe.scene/3` `CompScene`), or the diagnostics. `--base NAME=ir.json` gives it a scene to change with `ae.edit("NAME", ...)` |
 | `validate <ir.json>` | Diagnostics about the file's structure; needs no assets |
 | `check <ir.json>` | Diagnostics about the resolved scene: assets, geometry, physics, composition, motion, text |
-| `inspect <ir.json or scene.json>` | Where everything is on each frame |
-| `render <ir.json or scene.json> --out <path>` | Pictures or a video |
+| `inspect <ir.json, scene.json, or comp.py>` | Where everything is on each frame |
+| `render <ir.json, scene.json, or comp.py> --out <path>` | Pictures or a video (with audio when `audio` tracks are present) |
 | `asset ingest <key> <file> --license <terms>`, `asset list` | The asset registry |
 | `export <ir.json> --out <scene.glb>` | The rest pose as glTF |
 | `diff <a.json> <b.json>` | What differs between two scenes |
 | `agent`, `eval` | [Below](#directing-and-measuring); providers and keys are in the [README](../README.md) |
 
-The IR has no size limit; the 32 KiB limit is a DSL program's.
+The IR has no size limit. Single-file 3D `ae.scene` DSL programs are capped at 32 KiB; multi-file
+`ae.comp` composition programs (with local sibling `.py` imports in the same directory) allow up to
+512 KiB total source.
 
 ## Rendering
 
@@ -120,7 +122,8 @@ picture scores.
 ## Keepframe scenes
 
 `render` and `inspect` also take a Keepframe `scene.json`, told by its `"schema":
-"keepframe.scene/1"` or `"keepframe.scene/2"`, and draw it without a browser:
+"keepframe.scene/1"`, `"keepframe.scene/2"`, or `"keepframe.scene/3"` (or an `ae.comp(...)` `.py`
+program compiled directly), and draw it without a browser:
 
 ```sh
 aes render project/scene.json --fonts project/fonts --fonts keepframe/fonts --out out.mp4 --json
@@ -158,6 +161,25 @@ and `render` read it as they do `/1`; a `/1` scene draws unchanged:
 | `--shutter F`, `--samples N` | Override the scene's `motion_blur`. `--samples 1` turns motion blur off; `--samples` is 1 to 256; either option only goes with a scene and exits 2 on an IR |
 | `inspect` | Also emits a text element's effective rendered `size_px` (its font size scaled by the larger of `|sx|` and `|sy|`) |
 | `render --json` | Each `frame` event adds `samples` and `blurred`; the final `done` event adds `frames`, `samples` and `blurred` totals |
+
+### Scene v3 features (`keepframe.scene/3` & `ae.comp`)
+
+`"schema": "keepframe.scene/3"` (authored via `ae.comp(...)` in `aes-dsl` or passed as JSON)
+extends `/2` with multi-shot motion graphics, procedural VFX, reactive UI, audio muxing, and full
+3D scene embedding while keeping `/1` and `/2` scenes unchanged:
+
+| Feature | Details |
+|---|---|
+| Multi-shot timeline & transitions | `shots[]` with `transition_in`: `cut`, `crossfade`, `match_move`, `slide`, `whip_pan`, `zoom_through`, `wipe`, `flash`, `dip`, `tile_matrix`, `halftone_wave`, `mosaic_ring`, `iris` |
+| 2D/2.5D virtual camera | Per-shot `camera` tracks (`x`, `y`, `zoom`, `roll`, `rx`, `ry`) and deterministic `shake` |
+| Groups, viewports, mattes & adjustments | Real `group` hierarchy with `overflow_clip`/`corner_radius`/scroll tracks; `matte` (`alpha`, `alpha_invert`, `luma`, `luma_invert`); animated inset, SVG path, and gradient `clip`; region `adjustment` layers (`blur`, `grayscale`, `invert`, `tint`, `chromatic_aberration`) |
+| Extended blends, VFX & shaders | `add`, `color_dodge`, `difference`, `exclusion` blends; `vfx` stack (`bloom`, `sheen`, `chromatic`, `refract`, `barrel`, `halftone`, `mosaic`, `echo`); procedural `shader` (`aurora`, `swirl`, `noise`, `dot_grid`, `crosshair_grid`, `checkerboard`, `radial_glow`, `liquid_wave`) |
+| Kinetic & rich typography | Multi-span `rich_text` (per-span font/color/inline highlight progress), per-word/char/line `kinetic` animation, `typewriter`, `scramble`, `counter`, `path_text`, and `slot_wheel` modes |
+| Reactive UI, charts, code & cursor | Flex/Grid UI layout (`flex_row`, `flex_col`, `grid`), animated charts (`gauge`, `bar`, `spline`, `equalizer`), syntax-highlighted `code` blocks with glyph-accurate width measurement, and `cursor` rigs (`arrow`/`pointer`/`hand`, click ripples, multiplayer tag, velocity tilt) |
+| Shapes, morphing & particles | Animated `shape` dimensions/radii, rotating `beam` border glow, SVG `morph_keys`, track modifiers (`wiggle`, `loop_track`, `speed_ramp`, `path_follow`), and 2D `particles` (`bokeh`, `sparkle`, `petal`, `circle`, `ring`) with SVG silhouette attractors |
+| Audio timeline & muxing | `audio` (`track`, `sfx`, `vo`) mixed and muxed into `.mp4`/`.mov` via FFmpeg `amix` (restricted with `-protocol_whitelist file` and an explicit audio `-format_whitelist`) |
+| Full 3D embed & live textures | `scene3d` embeds a full `ae.scene(...)` (`aes-ir::Scene`) as a compositor layer, with `live_textures` rendering nested 2D `CompScene` frames into 3D material textures |
+| Multi-shot `inspect` | Evaluates each active shot's local frame (including transition overlaps) and reports per-element `bbox`, `opacity`, and effective text `size_px` |
 
 What it draws is what Chromium draws of Keepframe's page, compared pixel by pixel on one scene a
 feature (`fixtures/comp`), but for this:

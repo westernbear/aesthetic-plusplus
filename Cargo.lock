@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aesthetic_plusplus"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_agent",
  "aesthetic_plusplus_assets",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_agent"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
  "aesthetic_plusplus_check",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_assets"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_ir",
  "base64 0.22.1",
@@ -66,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_check"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
  "aesthetic_plusplus_dsl",
@@ -81,14 +81,16 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_comp"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
+ "aesthetic_plusplus_dsl",
  "aesthetic_plusplus_ir",
  "aesthetic_plusplus_render",
  "aesthetic_plusplus_scene",
  "harfrust",
  "image",
+ "png",
  "serde",
  "serde_json",
  "skrifa 0.50.0",
@@ -98,7 +100,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_dsl"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_ir",
  "lalrpop",
@@ -109,7 +111,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_dsl_derive"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -118,7 +120,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_geom"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
  "aesthetic_plusplus_dsl",
@@ -130,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_ir"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_dsl_derive",
  "blake3",
@@ -140,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_media"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
  "aesthetic_plusplus_ir",
@@ -151,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_render"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
  "aesthetic_plusplus_dsl",
@@ -170,7 +172,7 @@ dependencies = [
 
 [[package]]
 name = "aesthetic_plusplus_scene"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_assets",
  "aesthetic_plusplus_dsl",
@@ -4162,7 +4164,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "0.0.3"
 dependencies = [
  "aesthetic_plusplus_agent",
  "aesthetic_plusplus_assets",

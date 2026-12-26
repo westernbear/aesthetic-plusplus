@@ -182,6 +182,8 @@ pub struct ModuleValue<'a> {
     pub names: RefCell<HashMap<&'a str, Value<'a>>>,
     /// The program itself: a runtime error takes the line of its statement being run.
     main: bool,
+    /// An imported local user module: a runtime error reports `<module>: <message>` and its line.
+    user: bool,
 }
 
 pub struct Gen<'a> {
@@ -275,7 +277,8 @@ impl<'a> Interp<'a> {
 
     /// Runs the program and returns its module, whose names hold `scene`.
     pub fn run(&mut self, main: &'a Module) -> R<Rc<ModuleValue<'a>>> {
-        let module = Rc::new(ModuleValue { name: "__main__".into(), names: RefCell::default(), main: true });
+        let module =
+            Rc::new(ModuleValue { name: "__main__".into(), names: RefCell::default(), main: true, user: false });
         self.modules.insert(module.name.clone(), module.clone());
         self.block(&mut Env { layers: vec![], module: module.clone() }, &main.body)?;
         Ok(module)
@@ -341,7 +344,8 @@ impl<'a> Interp<'a> {
         if let Some(m) = self.modules.get(name) {
             return Ok(m.clone());
         }
-        let module = Rc::new(ModuleValue { name: name.into(), names: RefCell::default(), main: false });
+        let user = self.prelude.is_user(name);
+        let module = Rc::new(ModuleValue { name: name.into(), names: RefCell::default(), main: false, user });
         self.modules.insert(name.into(), module.clone());
         match name {
             builtins::IR => self.ir(&module),
@@ -381,9 +385,11 @@ impl<'a> Interp<'a> {
     /// `package.name`: a binding of the module, else its submodule.
     fn member(&mut self, module: &ModuleValue<'a>, name: &str) -> R<Value<'a>> {
         let binding = module.names.borrow().get(name).cloned();
-        prelude::member(binding.map(Ok), &module.name, name, |full| self.import(full).map(Value::Module))
-            .transpose()?
-            .ok_or_else(|| fail(&RUNTIME_ERROR, format!("ImportError: `{}` has no `{name}`", module.name)))
+        prelude::member_in(self.prelude, binding.map(Ok), &module.name, name, |full| {
+            self.import(full).map(Value::Module)
+        })
+        .transpose()?
+        .ok_or_else(|| fail(&RUNTIME_ERROR, format!("ImportError: `{}` has no `{name}`", module.name)))
     }
 
     // --- Statements ---
@@ -399,9 +405,18 @@ impl<'a> Interp<'a> {
 
     fn stmt(&mut self, env: &mut Env<'a>, s: &'a Stmt) -> R<Flow<'a>> {
         let main = env.module.main;
+        let user = env.module.user;
+        let mod_name = if user { Some(env.module.name.clone()) } else { None };
         self.stmt_inner(env, s).map_err(|mut f| {
-            if main && f.line.is_none() {
-                f.line = Some(s.span.line(self.source));
+            if f.line.is_none() {
+                if main {
+                    f.line = Some(s.span.line(self.source));
+                } else if let Some(name) = mod_name {
+                    if let Some(src) = self.prelude.source(&name) {
+                        f.line = Some(s.span.line(src));
+                    }
+                    f.message = format!("{name}: {}", f.message);
+                }
             }
             f
         })
